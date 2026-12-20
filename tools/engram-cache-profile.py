@@ -57,10 +57,13 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import csv
 import gzip
 import hashlib
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -90,6 +93,12 @@ DEFAULT_CONCURRENCY = 16
 DEFAULT_MAX_TOKENS = 4
 DEFAULT_METRICS_PORT = 18000
 DEFAULT_SETTLE_S = 5.0
+DEFAULT_PASSES = 2
+DEFAULT_FILL_PROMPTS = 1536
+DEFAULT_STEADY_PROMPTS = 128
+PRODUCTION_RESERVE_CAP_KIB = 2 * 1024 * 1024
+PRODUCTION_FIXED_KIB = 64 * 1024
+SWAP_TRIGGER_KIB = 1024
 
 
 def sha256_text(text: str) -> str:
@@ -137,15 +146,8 @@ def engram_samples(samples: dict[str, float]) -> dict[str, float]:
     return {k: v for k, v in samples.items() if k.startswith("flare_engram_")}
 
 
-def summarize_metrics(before: dict[str, float], after: dict[str, float],
-                      elapsed_s: float, prompt_tokens: int) -> tuple[dict, dict]:
-    """Return (deltas, summary) from rank-0 Flare Prometheus samples."""
-    deltas: dict[str, float] = {}
-    for key, val in after.items():
-        if not key.startswith("flare_engram_"):
-            continue
-        if _is_counter(key):
-            deltas[key] = val - before.get(key, 0.0)
+def summary_from_deltas(deltas: dict[str, float], after: dict[str, float],
+                        elapsed_s: float, prompt_tokens: int) -> dict:
     h = deltas.get("flare_engram_row_cache_hits_total", 0.0)
     m = deltas.get("flare_engram_row_cache_misses_total", 0.0)
     ev = deltas.get("flare_engram_row_cache_evictions_total", 0.0)
@@ -181,7 +183,19 @@ def summarize_metrics(before: dict[str, float], after: dict[str, float],
     if reads:
         summary["bytes_per_disk_read"] = nbytes / reads
         summary["misses_per_disk_read"] = m / reads
-    return deltas, summary
+    return summary
+
+
+def summarize_metrics(before: dict[str, float], after: dict[str, float],
+                      elapsed_s: float, prompt_tokens: int) -> tuple[dict, dict]:
+    """Return (deltas, summary) from rank-0 Flare Prometheus samples."""
+    deltas: dict[str, float] = {}
+    for key, val in after.items():
+        if not key.startswith("flare_engram_"):
+            continue
+        if _is_counter(key):
+            deltas[key] = val - before.get(key, 0.0)
+    return deltas, summary_from_deltas(deltas, after, elapsed_s, prompt_tokens)
 
 
 def iter_docs(path: Path):
@@ -530,7 +544,10 @@ def _post_chat(url: str, model: str, text: str, max_tokens: int,
             prompt_tokens = usage.get("prompt_tokens")
             if not isinstance(prompt_tokens, int) or prompt_tokens <= 0:
                 raise RuntimeError(f"response missing positive usage.prompt_tokens: {usage!r}")
-            return prompt_tokens, data, attempt
+            completion_tokens = usage.get("completion_tokens")
+            if not isinstance(completion_tokens, int) or completion_tokens < 0:
+                completion_tokens = 0
+            return prompt_tokens, completion_tokens, data, attempt
         except urllib.error.HTTPError as exc:
             try:
                 detail = exc.read()[:300].decode("utf-8", "replace") if exc.fp else ""
@@ -558,21 +575,399 @@ def check_models(base_url: str, model: str, timeout: float = 30.0) -> list[str]:
     return ids
 
 
+def parse_cache_size_gib(value: str) -> float:
+    """Profile cache-size strings: 0 or an integer/float with GiB/GiB/MiB suffix."""
+    text = str(value).strip()
+    if not text:
+        raise ValueError("empty cache size")
+    lowered = text.lower()
+    units = (
+        ("gib", 1.0), ("gb", 1.0), ("g", 1.0),
+        ("mib", 1.0 / 1024), ("mb", 1.0 / 1024), ("m", 1.0 / 1024),
+        ("kib", 1.0 / 1048576), ("kb", 1.0 / 1048576), ("k", 1.0 / 1048576),
+        ("b", 1.0 / 1073741824),
+    )
+    number = lowered
+    scale = 1.0  # bare numbers are GiB in this profile (0 is the disk baseline)
+    for suffix, factor in units:
+        if lowered.endswith(suffix):
+            number = lowered[:-len(suffix)]
+            scale = factor
+            break
+    if not number:
+        raise ValueError(f"bad cache size: {value!r}")
+    result = float(number) * scale
+    if result < 0:
+        raise ValueError(f"negative cache size: {value!r}")
+    return result
+
+
+def steady_indices(fill_count: int, steady_count: int) -> list[int]:
+    """Deterministic evenly-spaced sample of prompt indices across the fill pass."""
+    if fill_count <= 0 or steady_count <= 0:
+        return []
+    steady_count = min(steady_count, fill_count)
+    return [((2 * i + 1) * fill_count) // (2 * steady_count) for i in range(steady_count)]
+
+
+def build_pass_schedule(manifest: dict, fill_prompts: int, steady_prompts: int,
+                        passes: int, limit: int | None = None) -> dict:
+    total = len(manifest["prompts"])
+    if passes < 1:
+        raise ValueError("passes must be >= 1")
+    fill_n = min(total, fill_prompts)
+    if limit is not None:
+        fill_n = min(fill_n, limit)
+    if fill_n < 1:
+        raise ValueError("no prompts selected")
+    steady_n = min(steady_prompts, fill_n)
+    steady_idx = steady_indices(fill_n, steady_n)
+    fill_idx = list(range(fill_n))
+    pass_specs = [{"pass": 1, "role": "fill", "indices": fill_idx}]
+    for number in range(2, passes + 1):
+        pass_specs.append({"pass": number, "role": "steady", "indices": list(steady_idx)})
+
+    def checksum(indices: list[int]) -> str:
+        entries = [{"sha256": manifest["prompts"][i]["sha256"],
+                    "rows": manifest["prompts"][i]["rows"],
+                    "chars": manifest["prompts"][i]["chars"]} for i in indices]
+        return prompts_checksum(entries)
+
+    return {
+        "passes": passes,
+        "fill_prompts": fill_n,
+        "steady_prompts": steady_n,
+        "steady_indices": steady_idx,
+        "fill_checksum": checksum(fill_idx),
+        "steady_checksum": checksum(steady_idx),
+        "order": "manifest order; steady pass repeats evenly spaced fill indices",
+        "specs": pass_specs,
+    }
+
+
+def latency_summary(values_s: list[float]) -> dict:
+    if not values_s:
+        return {"count": 0, "mean_ms": None, "p50_ms": None, "p95_ms": None, "max_ms": None}
+    vals = sorted(v * 1000.0 for v in values_s)
+    n = len(vals)
+
+    def pct(p: float) -> float:
+        return vals[min(n - 1, max(0, math.ceil(p * n) - 1))]
+
+    return {
+        "count": n,
+        "mean_ms": sum(vals) / n,
+        "p50_ms": pct(0.50),
+        "p95_ms": pct(0.95),
+        "max_ms": vals[-1],
+    }
+
+
+def parse_engine_log(path: Path) -> dict:
+    """Extract engine-reported KV/page/limiting-cause evidence from a run log."""
+    info = {
+        "path": str(path),
+        "plan": [],
+        "allocate": [],
+        "kv_auto_capped_contexts": [],
+        "kv_pages": [],
+        "kv_tokens": [],
+        "limiting_causes": [],
+    }
+    if not path.is_file():
+        return info
+    plan_re = re.compile(
+        r"Plan cache\.\s+per GPU: ([\d.]+) GiB loaded · ([\d.]+) GiB cache budget · "
+        r"KV auto-capped at (\d+) contexts · (\d+) KV pages · (\d+) shared snapshot slots · "
+        r"MemFree ([\d.]+) GiB / MemAvailable ([\d.]+) GiB"
+    )
+    alloc_re = re.compile(
+        r"Allocate cache\.\s+([\d.]+) GiB · (\d+) KV tokens · (\d+) shared snapshot slots · "
+        r"limited by ([\w-]+)"
+    )
+    src_re = re.compile(r"\[(serve:[^\]]+|launch)\]")
+    seen_plan: set[tuple] = set()
+    seen_alloc: set[tuple] = set()
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = plan_re.search(line)
+        if m:
+            src_m = src_re.search(line)
+            src = src_m.group(1) if src_m else ""
+            item = {
+                "source": src,
+                "loaded_gib": float(m.group(1)),
+                "cache_budget_gib": float(m.group(2)),
+                "kv_auto_capped_contexts": int(m.group(3)),
+                "kv_pages": int(m.group(4)),
+                "snapshot_slots": int(m.group(5)),
+                "mem_free_gib": float(m.group(6)),
+                "mem_available_gib": float(m.group(7)),
+            }
+            key = tuple(sorted(item.items()))
+            if key not in seen_plan:
+                seen_plan.add(key)
+                item["line"] = line.strip()[:400]
+                info["plan"].append(item)
+            info["kv_auto_capped_contexts"] = sorted(
+                set(info["kv_auto_capped_contexts"]) | {item["kv_auto_capped_contexts"]})
+            info["kv_pages"] = sorted(set(info["kv_pages"]) | {item["kv_pages"]})
+            continue
+        m = alloc_re.search(line)
+        if m:
+            src_m = src_re.search(line)
+            src = src_m.group(1) if src_m else ""
+            item = {
+                "source": src,
+                "cache_gib": float(m.group(1)),
+                "kv_tokens": int(m.group(2)),
+                "snapshot_slots": int(m.group(3)),
+                "limiting_cause": m.group(4),
+            }
+            key = tuple(sorted(item.items()))
+            if key not in seen_alloc:
+                seen_alloc.add(key)
+                item["line"] = line.strip()[:400]
+                info["allocate"].append(item)
+            info["kv_tokens"] = sorted(set(info["kv_tokens"]) | {item["kv_tokens"]})
+            info["limiting_causes"] = sorted(
+                set(info["limiting_causes"]) | {item["limiting_cause"]})
+    return info
+
+
+def production_floor_kib(total_mem_kb: float) -> int:
+    """Engine's implicit host reserve: min(2 GiB, total/32) + total/20 + 64 MiB."""
+    total = float(total_mem_kb)
+    return int(min(PRODUCTION_RESERVE_CAP_KIB, total / 32.0) + total / 20.0 + PRODUCTION_FIXED_KIB)
+
+
+def parse_floor_per_host(value: str | None) -> dict[str, int]:
+    floors: dict[str, int] = {}
+    if not value:
+        return floors
+    for part in value.split(","):
+        host, sep, kib = part.partition(":")
+        if not sep:
+            continue
+        try:
+            floors[host.strip()] = int(kib)
+        except ValueError:
+            continue
+    return floors
+
+
+def collect_mem_series(hosts: str | None, remote_dir: str | None, local_dir: str,
+                       ssh_user: str = "red") -> list[str]:
+    """Copy rank-local mem-series CSVs and stop triggers into the head window dir."""
+    copied: list[str] = []
+    if not hosts or not remote_dir:
+        return copied
+    root = Path(local_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    for host in [h.strip() for h in hosts.split(",") if h.strip()]:
+        for name in (f"mem-series-{host}.csv", f"mem-stop-trigger-{host}"):
+            cp = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                 f"{ssh_user}@{host}", "cat", f"{remote_dir}/{name}"],
+                capture_output=True, text=True, timeout=30)
+            if cp.returncode == 0 and (name.startswith("mem-stop-trigger") or cp.stdout.strip()):
+                (root / name).write_text(cp.stdout, encoding="utf-8")
+                copied.append(name)
+    return copied
+
+
+def summarize_mem_series(directory: str | None, floor_per_host: dict[str, int] | None = None,
+                         floor_kib: int | None = None,
+                         below_floor_expected: bool = False) -> dict | None:
+    if not directory:
+        return None
+    root = Path(directory)
+    if not root.is_dir():
+        return {"dir": str(root), "error": "directory missing"}
+    floor_per_host = floor_per_host or {}
+    hosts: dict[str, dict] = {}
+    for path in sorted(root.glob("mem-series-*.csv")):
+        ip = path.name[len("mem-series-"):-len(".csv")]
+        avail: list[int] = []
+        swaps: list[int] = []
+        totals: list[int] = []
+        samples = 0
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                try:
+                    a = int(float(row.get("MemAvailable_kB", "")))
+                    s = int(float(row.get("SwapFree_kB", "")))
+                    t = int(float(row.get("MemTotal_kB", "")))
+                except (TypeError, ValueError):
+                    continue
+                avail.append(a)
+                swaps.append(s)
+                if t > 0:
+                    totals.append(t)
+                samples += 1
+        if not avail:
+            hosts[ip] = {"samples": 0}
+            continue
+        min_avail_kb = min(avail)
+        first_swap_kb = swaps[0]
+        min_swap_kb = min(swaps)
+        swap_drop_kb = max(0, first_swap_kb - min_swap_kb)
+        mem_total_kb = totals[0] if totals else None
+        prod_floor = production_floor_kib(mem_total_kb) if mem_total_kb else None
+        used_floor = floor_kib
+        if used_floor is None:
+            used_floor = floor_per_host.get(ip, prod_floor)
+        hosts[ip] = {
+            "samples": samples,
+            "mem_total_kb": mem_total_kb,
+            "production_floor_kib": prod_floor,
+            "production_floor_gib": (prod_floor / (1024 ** 2)) if prod_floor is not None else None,
+            "floor_kib": used_floor,
+            "floor_gib": (used_floor / (1024 ** 2)) if used_floor is not None else None,
+            "min_mem_available_kb": min_avail_kb,
+            "min_mem_available_bytes": min_avail_kb * 1024,
+            "min_mem_available_gib": min_avail_kb / (1024 ** 2),
+            "swap_drop_kib": swap_drop_kb,
+            "swap_drop_bytes": swap_drop_kb * 1024,
+            "below_production_floor": (min_avail_kb < prod_floor) if prod_floor is not None else None,
+            "below_floor": (min_avail_kb < used_floor) if used_floor is not None else None,
+        }
+    if not hosts:
+        return {"dir": str(root), "hosts": {}, "error": "no mem-series-*.csv files"}
+    triggers: dict[str, str] = {}
+    for tpath in sorted(root.glob("mem-stop-trigger-*")):
+        try:
+            if tpath.is_file() and tpath.stat().st_size > 0:
+                triggers[tpath.name[len("mem-stop-trigger-"):]] = (
+                    tpath.read_text(encoding="utf-8", errors="replace").strip()[:400])
+        except OSError:
+            continue
+    mins = [h["min_mem_available_gib"] for h in hosts.values() if "min_mem_available_gib" in h]
+    swaps = [h["swap_drop_kib"] for h in hosts.values() if "swap_drop_kib" in h]
+    prod_floors = [h["production_floor_kib"] for h in hosts.values()
+                   if h.get("production_floor_kib") is not None]
+    used_floors = [h["floor_kib"] for h in hosts.values() if h.get("floor_kib") is not None]
+    if floor_kib == 0:
+        source = "disabled-below-floor-expected"
+    elif floor_kib is not None:
+        source = "override"
+    else:
+        source = "production"
+    return {
+        "dir": str(root),
+        "hosts": hosts,
+        "min_mem_available_gib": min(mins) if mins else None,
+        "min_mem_available_bytes": min(h["min_mem_available_bytes"] for h in hosts.values()
+                                       if "min_mem_available_bytes" in h) if mins else None,
+        "max_swap_drop_kib": max(swaps) if swaps else None,
+        "production_floor_kib_by_host": {
+            ip: h.get("production_floor_kib") for ip, h in hosts.items()
+            if h.get("production_floor_kib") is not None},
+        "floor_kib_by_host": {
+            ip: h.get("floor_kib") for ip, h in hosts.items()
+            if h.get("floor_kib") is not None},
+        "min_production_floor_kib": min(prod_floors) if prod_floors else None,
+        "min_production_floor_gib": min(prod_floors) / (1024 ** 2) if prod_floors else None,
+        "min_floor_kib": min(used_floors) if used_floors else None,
+        "min_floor_gib": min(used_floors) / (1024 ** 2) if used_floors else None,
+        "floor_source": source,
+        "below_floor": any(h.get("below_floor") for h in hosts.values()),
+        "below_production_floor": any(h.get("below_production_floor") for h in hosts.values()),
+        "below_floor_expected": below_floor_expected,
+        "swap_trigger_kib": SWAP_TRIGGER_KIB,
+        "guard_triggered": bool(triggers),
+        "guard_triggers": triggers,
+    }
+
+
+def _record_environment(result: dict, args, out_path: Path) -> None:
+    try:
+        if getattr(args, "engine_log", None):
+            log_path = Path(args.engine_log)
+        else:
+            candidates = [out_path.parent / "run.log", out_path.parent / "launch.log"]
+            log_path = next((p for p in candidates if p.is_file()), candidates[0])
+        engine = parse_engine_log(log_path)
+        if result.get("passes"):
+            after = result["passes"][-1]["metrics"]["after"]
+            engine["metrics_after"] = {
+                key: after.get(key) for key in (
+                    "flare_total_kv_pages", "flare_total_kv_tokens",
+                    "flare_kv_page_tokens", "flare_free_request_slots",
+                    "flare_free_kv_pages", "flare_free_device_kv_pages",
+                )
+            }
+        result["engine"] = engine
+    except Exception as exc:
+        result["engine"] = {"error": f"{type(exc).__name__}: {exc}"}
+    try:
+        mem_dir = getattr(args, "mem_series_dir", None)
+        if not mem_dir and os.environ.get("ARM_WINDOW"):
+            mem_dir = str(Path.home() / "benchmarks" / os.environ["ARM_WINDOW"])
+        if mem_dir:
+            collect_mem_series(
+                getattr(args, "mem_series_hosts", None),
+                getattr(args, "mem_series_remote_dir", None),
+                mem_dir,
+                getattr(args, "ssh_user", "red"))
+        floor_per_host = parse_floor_per_host(getattr(args, "floor_per_host", None))
+        if not floor_per_host:
+            floor_per_host = parse_floor_per_host(os.environ.get("ENGRAM_FLOOR_PER_HOST"))
+        floor_kib = getattr(args, "floor_kib", None)
+        if floor_kib is None:
+            env_floor = os.environ.get("TP4_FLOOR_KB", "")
+            if env_floor.isdigit():
+                floor_kib = int(env_floor)
+        result["memory"] = summarize_mem_series(
+            mem_dir, floor_per_host=floor_per_host, floor_kib=floor_kib,
+            below_floor_expected=bool(getattr(args, "below_floor_expected", False)))
+    except Exception as exc:
+        result["memory"] = {"error": f"{type(exc).__name__}: {exc}"}
+    mem = result.get("memory") or {}
+    oom: dict = {}
+    oom_path = out_path.parent / "oom-watchdog.txt"
+    try:
+        if oom_path.is_file():
+            lines = oom_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            oom = {"path": str(oom_path), "lines": lines[:6], "line_count": len(lines)}
+    except OSError as exc:
+        oom = {"path": str(oom_path), "error": str(exc)}
+    result["safety"] = {
+        "floor_source": mem.get("floor_source"),
+        "production_floor_kib_by_host": mem.get("production_floor_kib_by_host"),
+        "production_floor_gib_by_host": {
+            ip: round(kib / (1024 ** 2), 4)
+            for ip, kib in (mem.get("production_floor_kib_by_host") or {}).items()},
+        "floor_kib_by_host": mem.get("floor_kib_by_host"),
+        "min_production_floor_kib": mem.get("min_production_floor_kib"),
+        "min_production_floor_gib": mem.get("min_production_floor_gib"),
+        "min_floor_kib": mem.get("min_floor_kib"),
+        "min_floor_gib": mem.get("min_floor_gib"),
+        "below_floor_expected": bool(getattr(args, "below_floor_expected", False)),
+        "swap_trigger_kib": SWAP_TRIGGER_KIB,
+        "below_floor": mem.get("below_floor"),
+        "below_production_floor": mem.get("below_production_floor"),
+        "min_mem_available_gib": mem.get("min_mem_available_gib"),
+        "max_swap_drop_kib": mem.get("max_swap_drop_kib"),
+        "guard_triggered": mem.get("guard_triggered"),
+        "guard_triggers": mem.get("guard_triggers"),
+        "oom_watchdog": oom,
+    }
+
+
 def run_profile(args) -> int:
     manifest_path = Path(args.manifest)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     cache_path = Path(args.prompts_cache)
-    prompts = load_prompt_cache(cache_path, manifest, limit=args.limit)
-    used_entries = [{"sha256": p["sha256"], "rows": manifest["prompts"][p["id"]]["rows"],
-                     "chars": len(p["text"])} for p in prompts]
-    used_checksum = prompts_checksum(used_entries)
-    if args.limit is None and used_checksum != manifest["prompts_checksum"]:
-        raise RuntimeError("loaded prompt list does not match manifest checksum")
+    schedule = build_pass_schedule(manifest, args.fill_prompts, args.steady_prompts,
+                                   args.passes, limit=args.limit)
+    max_index = max(max(spec["indices"]) for spec in schedule["specs"])
+    prompts_by_index = load_prompt_cache(cache_path, manifest, limit=max_index + 1)
+    if not prompts_by_index:
+        raise RuntimeError("no prompts loaded")
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    metrics_before_path = out_path.with_name(out_path.stem + ".metrics-before.prom")
-    metrics_after_path = out_path.with_name(out_path.stem + ".metrics-after.prom")
     result = {
         "tool": "engram-cache-profile",
         "ok": False,
@@ -585,9 +980,17 @@ def run_profile(args) -> int:
             "prompts_checksum": manifest["prompts_checksum"],
             "prompt_build": manifest["prompt_build"],
         },
-        "prompts_used": len(prompts),
-        "prompts_limit": args.limit,
-        "prompts_used_checksum": used_checksum,
+        "schedule": {
+            "passes": schedule["passes"],
+            "fill_prompts": schedule["fill_prompts"],
+            "steady_prompts": schedule["steady_prompts"],
+            "steady_indices": schedule["steady_indices"],
+            "fill_checksum": schedule["fill_checksum"],
+            "steady_checksum": schedule["steady_checksum"],
+            "order": schedule["order"],
+            "limit": args.limit,
+        },
+        "passes": [],
         "requests": {
             "model": args.model,
             "base_url": args.base_url,
@@ -596,10 +999,9 @@ def run_profile(args) -> int:
             "max_tokens": args.max_tokens,
             "temperature": args.temperature,
             "timeout_s": args.timeout,
-            "prompts": len(prompts),
-            "batch_count": (len(prompts) + args.concurrency - 1) // args.concurrency,
+            "settle_s": args.settle_s,
+            "passes": args.passes,
         },
-        "metrics": {},
         "summary": {},
         "error": None,
     }
@@ -613,134 +1015,254 @@ def run_profile(args) -> int:
 
     try:
         check_models(args.base_url, args.model)
-        before_text = scrape_metrics(args.metrics_url, args.metrics_host,
-                                     args.metrics_port, args.ssh_user)
-        metrics_before_path.write_text(before_text, encoding="utf-8")
-        before = parse_prom(before_text)
-
         url = args.base_url.rstrip("/") + "/v1/chat/completions"
-        nonlocal_retries = [0]
-        lock = threading.Lock()
+        source = args.metrics_url or f"ssh://{args.ssh_user}@{args.metrics_host}:{args.metrics_port}"
+        total_prompt_tokens = 0
+        total_completion_tokens = 0
+        total_elapsed = 0.0
+        total_requests = 0
+        total_retries = 0
+        all_latencies: list[float] = []
+        combined_deltas: dict[str, float] = {}
+        last_after: dict[str, float] = {}
+        for spec in schedule["specs"]:
+            pass_no = spec["pass"]
+            role = spec["role"]
+            indices = spec["indices"]
+            selected = [prompts_by_index[i] for i in indices]
+            pass_checksum = prompts_checksum([
+                {"sha256": manifest["prompts"][i]["sha256"],
+                 "rows": manifest["prompts"][i]["rows"],
+                 "chars": manifest["prompts"][i]["chars"]} for i in indices
+            ])
+            before_path = out_path.with_name(f"{out_path.stem}.pass{pass_no}-before.prom")
+            after_path = out_path.with_name(f"{out_path.stem}.pass{pass_no}-after.prom")
+            before_text = scrape_metrics(args.metrics_url, args.metrics_host,
+                                         args.metrics_port, args.ssh_user)
+            before_path.write_text(before_text, encoding="utf-8")
+            before = parse_prom(before_text)
+            pass_retries = [0]
+            lock = threading.Lock()
+            tokens_by_id: dict[int, int] = {}
+            completion_by_id: dict[int, int] = {}
+            latency_by_id: dict[int, float] = {}
 
-        tokens_by_id: dict[int, int] = {}
+            def post_one(item_id, item_text, barrier):
+                barrier.wait(timeout=60)
+                start = time.monotonic()
+                try:
+                    ptok, ctok, _, attempts_used = _post_chat(
+                        url, args.model, item_text, args.max_tokens,
+                        args.temperature, args.timeout)
+                except Exception as exc:
+                    raise RuntimeError(f"pass {pass_no} prompt {item_id}: {exc}") from exc
+                duration = time.monotonic() - start
+                with lock:
+                    tokens_by_id[item_id] = ptok
+                    completion_by_id[item_id] = ctok
+                    latency_by_id[item_id] = duration
+                    if attempts_used > 1:
+                        pass_retries[0] += attempts_used - 1
+                return item_id, ptok
 
-        def post_one(item, barrier):
-            barrier.wait(timeout=60)
-            try:
-                ptok, _, attempts_used = _post_chat(url, args.model, item["text"], args.max_tokens,
-                                                    args.temperature, args.timeout)
-            except Exception as exc:
-                raise RuntimeError(f"prompt {item['id']}: {exc}") from exc
-            with lock:
-                tokens_by_id[item["id"]] = ptok
-                if attempts_used > 1:
-                    nonlocal_retries[0] += attempts_used - 1
-            return item["id"], ptok
-
-        t0 = time.monotonic()
-        for start in range(0, len(prompts), args.concurrency):
-            batch = prompts[start:start + args.concurrency]
-            barrier = threading.Barrier(len(batch))
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as pool:
-                futures = [pool.submit(post_one, item, barrier) for item in batch]
-                for fut in futures:
-                    fut.result()
-        t1 = time.monotonic()
-        elapsed_s = t1 - t0
-        if args.settle_s > 0:
-            time.sleep(args.settle_s)
-        after_text = scrape_metrics(args.metrics_url, args.metrics_host,
-                                    args.metrics_port, args.ssh_user)
-        metrics_after_path.write_text(after_text, encoding="utf-8")
-        after = parse_prom(after_text)
-        if len(tokens_by_id) != len(prompts):
-            raise RuntimeError(f"got {len(tokens_by_id)} prompt token counts for {len(prompts)} prompts")
-        prompt_tokens = [tokens_by_id[i] for i in range(len(prompts))]
-        retries = nonlocal_retries[0]
-        tokens_json = json.dumps(prompt_tokens, separators=(",", ":"))
-        total_tokens = sum(prompt_tokens)
-        deltas, summary = summarize_metrics(before, after, elapsed_s, total_tokens)
+            t0 = time.monotonic()
+            for start in range(0, len(selected), args.concurrency):
+                batch = list(enumerate(selected[start:start + args.concurrency], start=start))
+                barrier = threading.Barrier(len(batch))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                    futures = [pool.submit(post_one, i, item["text"], barrier)
+                               for i, item in batch]
+                    for fut in futures:
+                        fut.result()
+            t1 = time.monotonic()
+            elapsed_s = t1 - t0
+            if args.settle_s > 0:
+                time.sleep(args.settle_s)
+            after_text = scrape_metrics(args.metrics_url, args.metrics_host,
+                                        args.metrics_port, args.ssh_user)
+            after_path.write_text(after_text, encoding="utf-8")
+            after = parse_prom(after_text)
+            if len(tokens_by_id) != len(selected):
+                raise RuntimeError(f"pass {pass_no}: got {len(tokens_by_id)} prompt token counts "
+                                   f"for {len(selected)} prompts")
+            prompt_tokens = [tokens_by_id[i] for i in range(len(selected))]
+            completion_tokens = [completion_by_id.get(i, 0) for i in range(len(selected))]
+            latencies = [latency_by_id[i] for i in range(len(selected))]
+            tokens_json = json.dumps(prompt_tokens, separators=(",", ":"))
+            pass_total_tokens = sum(prompt_tokens)
+            pass_total_completion = sum(completion_tokens)
+            deltas, summary = summarize_metrics(before, after, elapsed_s, pass_total_tokens)
+            pass_rec = {
+                "pass": pass_no,
+                "role": role,
+                "prompts": len(selected),
+                "prompts_checksum": pass_checksum,
+                "prompt_tokens_total": pass_total_tokens,
+                "prompt_tokens_min": min(prompt_tokens),
+                "prompt_tokens_max": max(prompt_tokens),
+                "prompt_tokens_mean": pass_total_tokens / len(prompt_tokens),
+                "prompt_tokens_sha256": hashlib.sha256(tokens_json.encode("utf-8")).hexdigest(),
+                "completion_tokens_total": pass_total_completion,
+                "retries": pass_retries[0],
+                "elapsed_s": elapsed_s,
+                "requests_per_s": (len(selected) / elapsed_s) if elapsed_s else None,
+                "prompt_tokens_per_s": (pass_total_tokens / elapsed_s) if elapsed_s else None,
+                "aggregate_tokens_per_s": ((pass_total_tokens + pass_total_completion) / elapsed_s)
+                if elapsed_s else None,
+                "completion_tokens_per_s": (pass_total_completion / elapsed_s) if elapsed_s else None,
+                "latency_ms": latency_summary(latencies),
+                "metrics": {
+                    "source": source,
+                    "before_file": str(before_path),
+                    "after_file": str(after_path),
+                    "before": engram_samples(before),
+                    "after": engram_samples(after),
+                    "deltas": deltas,
+                },
+                "summary": summary,
+            }
+            result["passes"].append(pass_rec)
+            total_prompt_tokens += pass_total_tokens
+            total_completion_tokens += pass_total_completion
+            total_elapsed += elapsed_s
+            total_requests += len(selected)
+            total_retries += pass_retries[0]
+            all_latencies.extend(latencies)
+            for key, value in deltas.items():
+                combined_deltas[key] = combined_deltas.get(key, 0.0) + value
+            last_after = after
+            print(f"pass={pass_no} role={role} prompts={len(selected)} "
+                  f"tokens={pass_total_tokens} hit_rate="
+                  f"{'n/a' if summary.get('hit_rate') is None else format(summary['hit_rate'] * 100, '.2f') + '%'} "
+                  f"misses={summary.get('misses')} disk_GiB={summary.get('disk_gib', 0):.2f} "
+                  f"tok/s={pass_rec['prompt_tokens_per_s']:.0f} "
+                  f"lat_ms={pass_rec['latency_ms']['mean_ms']:.0f} elapsed_s={elapsed_s:.1f}",
+                  flush=True)
         result["requests"].update({
-            "prompt_tokens_total": total_tokens,
-            "prompt_tokens_min": min(prompt_tokens),
-            "prompt_tokens_max": max(prompt_tokens),
-            "prompt_tokens_mean": total_tokens / len(prompt_tokens),
-            "prompt_tokens_sha256": hashlib.sha256(tokens_json.encode("utf-8")).hexdigest(),
-            "retries": retries,
-            "elapsed_s": elapsed_s,
-            "settle_s": args.settle_s,
-            "prompt_tokens_per_request": prompt_tokens,
+            "prompts_sent": total_requests,
+            "prompt_tokens_total": total_prompt_tokens,
+            "completion_tokens_total": total_completion_tokens,
+            "elapsed_s": total_elapsed,
+            "retries": total_retries,
+            "latency_ms": latency_summary(all_latencies),
+            "prompt_tokens_per_s": (total_prompt_tokens / total_elapsed) if total_elapsed else None,
+            "aggregate_tokens_per_s": ((total_prompt_tokens + total_completion_tokens) / total_elapsed)
+            if total_elapsed else None,
+            "completion_tokens_per_s": (total_completion_tokens / total_elapsed)
+            if total_elapsed else None,
         })
-        result["metrics"] = {
-            "source": args.metrics_url or f"ssh://{args.ssh_user}@{args.metrics_host}:{args.metrics_port}",
-            "before_file": str(metrics_before_path),
-            "after_file": str(metrics_after_path),
-            "before": engram_samples(before),
-            "after": engram_samples(after),
-            "deltas": deltas,
-        }
-        result["summary"] = summary
+        result["summary"] = summary_from_deltas(
+            combined_deltas, last_after, total_elapsed, total_prompt_tokens)
         result["ok"] = True
     except Exception as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"
     finally:
+        _record_environment(result, args, out_path)
         write_result()
     if result["ok"]:
         s = result["summary"]
         r = result["requests"]
         rate = "n/a" if s.get("hit_rate") is None else f"{s['hit_rate'] * 100:.2f}%"
-        iops = "n/a" if s.get("disk_iops") is None else f"{s['disk_iops']:.1f}"
-        print(f"ok leg={args.leg} prompts={result['prompts_used']} tokens={r.get('prompt_tokens_total')} "
-              f"hits={s.get('hits')} misses={s.get('misses')} hit_rate={rate} "
-              f"evictions={s.get('evictions')} disk_reads={s.get('disk_reads')} iops={iops} "
+        print(f"ok leg={args.leg} passes={args.passes} prompts={r.get('prompts_sent')} "
+              f"tokens={r.get('prompt_tokens_total')} hit_rate={rate} "
+              f"misses={s.get('misses')} evictions={s.get('evictions')} "
               f"elapsed_s={r.get('elapsed_s'):.1f}")
         return 0
     print(f"FAILED: {result['error']}", file=sys.stderr)
     return 1
 
 
+def _fmt(value, fmt: str) -> str:
+    return format(value, fmt) if isinstance(value, (int, float)) else ""
+
+
 def compare_results(paths: list[str]) -> int:
-    results = [json.loads(Path(p).read_text(encoding="utf-8")) for p in paths]
-    cols = ["leg", "cache", "prompts", "tokens", "hits", "misses", "hit_rate",
-            "evictions", "disk_reads", "disk_GiB", "disk_wait_s", "IOPS", "MiB/s", "elapsed_s"]
+    loaded = [(p, json.loads(Path(p).read_text(encoding="utf-8"))) for p in paths]
+
+    def cache_gib(item):
+        try:
+            return parse_cache_size_gib(item[1].get("cache_size", "0"))
+        except Exception:
+            return float("inf")
+
+    loaded.sort(key=lambda item: (cache_gib(item), item[1].get("leg") or Path(item[0]).stem))
+    results = [r for _, r in loaded]
+    schedule_fields = ("passes", "fill_prompts", "steady_prompts", "fill_checksum", "steady_checksum")
+    schedules = set()
+    schedule_ok = True
+    for r in results:
+        sched = r.get("schedule") or {}
+        signatures = tuple(sched.get(k) for k in schedule_fields)
+        schedules.add(signatures)
+        if not r.get("ok"):
+            schedule_ok = False
+    if len(schedules) > 1:
+        print("WARNING: schedule differs across legs; delta is not cache size alone")
+        schedule_ok = False
+    baseline = None
+    for r in results:
+        try:
+            if parse_cache_size_gib(r.get("cache_size", "0")) == 0:
+                baseline = r
+                break
+        except Exception:
+            continue
+    base_rates: dict[int, float | None] = {}
+    if baseline is not None:
+        for p in baseline.get("passes") or []:
+            base_rates[p.get("pass")] = (p.get("summary") or {}).get("hit_rate")
+    cols = ["leg", "cache", "pass", "role", "prompts", "tokens", "hits", "misses",
+            "miss/tok", "hit_rate", "d_rate_0", "gain/GiB", "evictions", "rows res/cap",
+            "disk_reads", "disk_GiB", "wait_s", "IOPS", "MiB/s", "lat_ms", "tok/s"]
     print("| " + " | ".join(cols) + " |")
     print("|" + "|".join("---" for _ in cols) + "|")
-    ok_all = True
-    token_hashes = set()
-    prompt_hashes = set()
-    for path, r in zip(paths, results):
-        s = r.get("summary") or {}
-        req = r.get("requests") or {}
-        if not r.get("ok"):
-            ok_all = False
-        token_hashes.add(req.get("prompt_tokens_sha256"))
-        prompt_hashes.add(r.get("prompts_used_checksum"))
-        rate = s.get("hit_rate")
-        row = [
-            str(r.get("leg") or Path(path).stem),
-            str(r.get("cache_size") or ""),
-            str(r.get("prompts_used")),
-            str(req.get("prompt_tokens_total")),
-            str(int(s["hits"])) if s.get("hits") is not None else "",
-            str(int(s["misses"])) if s.get("misses") is not None else "",
-            f"{rate * 100:.3f}%" if rate is not None else "n/a",
-            str(int(s["evictions"])) if s.get("evictions") is not None else "",
-            str(int(s["disk_reads"])) if s.get("disk_reads") is not None else "",
-            f"{s['disk_gib']:.4f}" if s.get("disk_gib") is not None else "",
-            f"{s['disk_wait_s']:.3f}" if s.get("disk_wait_s") is not None else "",
-            f"{s['disk_iops']:.1f}" if s.get("disk_iops") is not None else "",
-            f"{s['disk_mib_per_s']:.2f}" if s.get("disk_mib_per_s") is not None else "",
-            f"{req['elapsed_s']:.1f}" if req.get("elapsed_s") is not None else "",
-        ]
-        print("| " + " | ".join(row) + " |")
-    if len(prompt_hashes) > 1:
-        print("WARNING: prompt lists differ across legs (" + ", ".join(
-            str(x) for x in sorted(prompt_hashes)) + "); delta is not cache size alone")
-        ok_all = False
-    if len(token_hashes) > 1:
-        print("WARNING: server tokenization differs across legs (prompt_tokens_sha256 mismatch)")
-        ok_all = False
-    return 0 if ok_all else 1
+    token_signatures: set[tuple] = set()
+    prompt_signatures: set[tuple] = set()
+    for path, r in loaded:
+        leg = str(r.get("leg") or Path(path).stem)
+        cache_label = str(r.get("cache_size") or "")
+        try:
+            gib = parse_cache_size_gib(cache_label)
+        except Exception:
+            gib = None
+        for p in r.get("passes") or []:
+            s = p.get("summary") or {}
+            rate = s.get("hit_rate")
+            base = base_rates.get(p.get("pass"))
+            delta = (rate - base) if rate is not None and base is not None else None
+            gain = (delta / gib) if delta is not None and gib and gib > 0 else None
+            token_signatures.add((p.get("pass"), p.get("prompt_tokens_sha256")))
+            prompt_signatures.add((p.get("pass"), p.get("prompts_checksum")))
+            rows = (f"{int(s['row_cache_resident_rows_after'])}/{int(s['row_cache_capacity_rows_after'])}"
+                    if s.get("row_cache_capacity_rows_after") is not None else "")
+            lat = (p.get("latency_ms") or {}).get("mean_ms")
+            row = [
+                leg, cache_label, str(p.get("pass")), str(p.get("role") or ""),
+                str(p.get("prompts")), str(p.get("prompt_tokens_total")),
+                str(int(s["hits"])) if s.get("hits") is not None else "",
+                str(int(s["misses"])) if s.get("misses") is not None else "",
+                _fmt(s.get("misses_per_prompt_token"), ".3f"),
+                f"{rate * 100:.3f}%" if rate is not None else "n/a",
+                f"{delta * 100:+.3f}%" if delta is not None else "n/a",
+                _fmt(gain, ".4f") if gain is not None else "n/a",
+                str(int(s["evictions"])) if s.get("evictions") is not None else "",
+                rows,
+                str(int(s["disk_reads"])) if s.get("disk_reads") is not None else "",
+                _fmt(s.get("disk_gib"), ".4f"),
+                _fmt(s.get("disk_wait_s"), ".3f"),
+                _fmt(s.get("disk_iops"), ".1f"),
+                _fmt(s.get("disk_mib_per_s"), ".2f"),
+                _fmt(lat, ".1f"),
+                _fmt(p.get("prompt_tokens_per_s"), ".0f"),
+            ]
+            print("| " + " | ".join(row) + " |")
+    if len(token_signatures) > 1:
+        print("WARNING: server tokenization differs across legs/passes (prompt_tokens_sha256 mismatch)")
+        schedule_ok = False
+    if len(prompt_signatures) > 1:
+        print("WARNING: prompt lists differ across legs/passes (prompts_checksum mismatch)")
+        schedule_ok = False
+    return 0 if schedule_ok else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -779,6 +1301,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--temperature", type=float, default=0.0)
     p_run.add_argument("--timeout", type=float, default=600.0)
     p_run.add_argument("--settle-s", type=float, default=DEFAULT_SETTLE_S)
+    p_run.add_argument("--passes", type=int, default=2)
+    p_run.add_argument("--fill-prompts", type=int, default=1536)
+    p_run.add_argument("--steady-prompts", type=int, default=128)
+    p_run.add_argument("--engine-log", help="engine run/launch log for KV evidence "
+                       "(default: <out dir>/run.log or launch.log)")
+    p_run.add_argument("--mem-series-dir", help="directory holding mem-series-*.csv "
+                       "(default: $HOME/benchmarks/$ARM_WINDOW)")
+    p_run.add_argument("--mem-series-hosts", help="comma-separated rank hosts whose local "
+                       "mem-series/trigger files are collected into --mem-series-dir")
+    p_run.add_argument("--mem-series-remote-dir", help="rank-local window dir holding "
+                       "mem-series-<host>.csv and mem-stop-trigger-<host>")
+    p_run.add_argument("--floor-per-host", help="host:floor_kib[,host:floor_kib] production "
+                       "floors computed per rank from MemTotal")
+    p_run.add_argument("--floor-kib", type=int, default=None,
+                       help="guard floor actually passed to TP4_FLOOR_KB (0 disables only "
+                            "the low-memory trigger for an explicit below-floor leg)")
+    p_run.add_argument("--below-floor-expected", action="store_true",
+                       help="document that this capability leg is expected below the "
+                            "production floor (14-16 GiB); swap/OOM checks stay armed")
     p_run.add_argument("--limit", type=int, default=None,
                        help="use only the first N prompts (smoke subset; not a sweep leg)")
 
