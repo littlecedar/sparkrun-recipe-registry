@@ -1,0 +1,76 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 47a8575ba467 for
+# hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.55v2 @
+# c1cf028313c84f4bb3489a7f40bbe55adc8f77c1, proposed against
+# recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml. The
+# recipe keeps its pinned deepseek-ai/DeepSeek-V4.1-Flash-1214 @
+# 1589ebaad349c28fa53ee02584ff0b48c1728522 and flare_glp.source core
+# littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless @
+# 94496e4adea3256a4b9f873fb67c5539b202fe20; see decline_reason below.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it. The 1-node shape below is an archival placeholder so the
+# tombstone renders under sparkrun's validation checks; the declined target arm
+# remains 4 nodes (tensor_parallel: 4).
+model: hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.55v2
+model_revision: c1cf028313c84f4bb3489a7f40bbe55adc8f77c1
+container: ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc
+runtime: flare-glp
+min_nodes: 1
+max_nodes: 1
+# Published-source block mirrors the target recipe's serving core; flare-glp
+# rejects a top-level model_revision without it. Never boot this tombstone.
+flare_glp:
+  source:
+    repository: littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
+    revision: 94496e4adea3256a4b9f873fb67c5539b202fe20
+    publisher_namespace: littlecedar
+    publisher_public_key: cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce
+    publisher_name: Little Cedar Group
+
+decline_reason: >-
+  Decline the repin for update finding 47a8575ba467 (rank 61) against
+  recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml; the
+  original recipe is unchanged. The candidate
+  hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.55v2 @
+  c1cf028313c84f4bb3489a7f40bbe55adc8f77c1 is a modular 1.5518 bpw HTR-W1.1
+  pack for a single 128 GB AMD Strix Halo (gfx1151) host (quarter-bit fractional
+  trellis routed MoE, custom encoding/encoding.py, dense/, draft/,
+  engram_ssd/*.lm4, hessians_dense/, and alloc_plan.json), not a standard fp8
+  checkpoint. Its config quant_method fp8 / tag fp8 is a class-D false
+  positive, and this recipe's flare-glp runtime on 4x GB10 SM121 cannot load
+  the Strix Halo HTR format. The recipe serves
+  littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless @
+  94496e4adea3256a4b9f873fb67c5539b202fe20 through flare_glp.source plus
+  msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 @
+  6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2; its top-level model:
+  deepseek-ai/DeepSeek-V4.1-Flash-1214 and model_revision:
+  1589ebaad349c28fa53ee02584ff0b48c1728522 intentionally fix sparkrun's
+  runtime-cache leaf
+  (~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077),
+  while served aliases come from defaults.served_model_name and
+  defaults.steered_model_name. Repointing model/revision to hstolte would
+  prefetch an unusable pack and desync metadata (model_dtype mxfp4 vs 1.55 bpw)
+  without changing the served weights.
+
+description: >-
+  Declined tombstone for update finding 47a8575ba467:
+  hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.55v2 @
+  c1cf028313c84f4bb3489a7f40bbe55adc8f77c1. Not adopted for
+  recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml;
+  archival only.
+metadata:
+  model_url: https://huggingface.co/hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.55v2
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: "1.5518 bpw HTR"
+  tags: declined, htr, strix-halo, fp8, deepseek-v4.1, do-not-boot
+
+defaults:
+  tensor_parallel: 1
+
+env:
+  PYTHONUNBUFFERED: '1'
