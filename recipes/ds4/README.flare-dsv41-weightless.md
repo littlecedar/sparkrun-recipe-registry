@@ -410,12 +410,15 @@ The recipe keeps Engram disk-backed (`embedding_table_storage: disk`) with a
 `1GiB` row cache (`embedding_table_cache_size: 1GiB`), resident scales
 (`embedding_table_resident_scales: true`, about 1.4 GiB host RAM per rank), and
 one disk worker (`embedding_table_workers: 1`); prefetch remains at its engine
-default. The plugin also accepts `embedding_table_storage: hybrid`, but one
-logical table costs 22.89 GiB per rank to promote, above the safe c10
-headroom, so the recipe stays on `disk`. The 2026-12-19 row-cache sweep, the
+default. The shipped recipe sets scheduler concurrency `max_num_seqs: 16`.
+The plugin also accepts `embedding_table_storage: hybrid`, but one logical
+table costs 22.89 GiB per rank to promote, above the safe headroom measured at
+c10, so the recipe stays on `disk`. The 2026-12-19 row-cache sweep, the
 2026-12-20 Engram RAM A/B sweep that retained these settings, and the hybrid
 geometry check are in
-[FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md).
+[FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md); those sweeps and
+the geometry check were measured at `max_num_seqs: 10`, before the shipped
+recipe was raised to 16.
 
 Render the recipe against the reserved hosts before starting containers, then
 launch it:
@@ -722,8 +725,9 @@ steered refusal behaviour is a pre-shipping risk for the owner to review.
 
 ### Row-cache sweep: cold vs pre-heated throughput (2026-12-19, t28)
 
-The ten-leg row-cache sweep at the recipe default (`max_num_seqs: 10`,
-`embedding_table_cache_size: 1GiB`) is in
+The ten-leg row-cache sweep was measured at `max_num_seqs: 10` and
+`embedding_table_cache_size: 1GiB` (the shipped recipe now sets
+`max_num_seqs: 16`; the sweep tables stay labeled c10). It is in
 [FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md); it retains the
 `1GiB` default and records the steered-refusal findings as a pre-shipping risk.
 The sweep measured throughput on the primary unsteered name

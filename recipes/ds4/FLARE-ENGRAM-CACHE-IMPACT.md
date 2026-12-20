@@ -6,7 +6,9 @@ distribution), image digest `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c4
 and published core revision `94496e4adea3256a4b9f873fb67c5539b202fe20`. The run used the exclusive
 cluster window with the factory paused; no Autofactory lease or fence was created. Each leg
 booted a fresh serve with `tools/run-arm.sh`, kept `embedding_table_storage: disk`, and varied
-only `-o embedding_table_cache_size=<value>`. The recipe defaults are unchanged.
+only `-o embedding_table_cache_size=<value>`. The recipe defaults were unchanged
+during the sweep. Every sweep and geometry measurement below ran at
+`max_num_seqs: 10`; the shipped recipe now sets `max_num_seqs: 16`.
 
 ## Method
 
@@ -612,7 +614,8 @@ and `verify-flare-dsv41-weightless.sh`.
 **Retain `embedding_table_cache_size: 1GiB` and
 `embedding_table_resident_scales: true`; set `embedding_table_workers: 1`
 (changed from PR #702's 4).** `embedding_table_storage: disk`, `max_num_seqs:
-10`, and no `memory_limit` remain unchanged.
+10` (the value measured here; the shipped recipe now sets `16`), and no
+`memory_limit` remain unchanged.
 
 - **Resident scales: retain true.** `flare_engram_resident_scale_bytes` =
   1,536,045,056 B (1.431 GiB) on scales-on legs vs 0 off; boot logs show
@@ -878,8 +881,10 @@ behaves as the disk row cache; `flare_engram_gather_outcomes_total{outcome=
 ### Decision and receipts
 
 Keep `embedding_table_storage: disk`, `embedding_table_cache_size: 1GiB`,
-`embedding_table_resident_scales: true`, `embedding_table_workers: 1`,
-`max_num_seqs: 10`, and no `memory_limit` in the recipe. No hybrid ABBA boot
+`embedding_table_resident_scales: true`, `embedding_table_workers: 1`, and no
+`memory_limit` in the recipe. The t41 geometry check ran at `max_num_seqs: 10`;
+the shipped recipe now sets `max_num_seqs: 16`, which lowers headroom further
+and leaves this conclusion unchanged. No hybrid ABBA boot
 or quality run was executed; a non-default hybrid recipe would need a lower
 concurrent KV footprint or a smaller Engram table geometry, which is an
 operator decision beyond the retained settings. Automated preflight confirmed

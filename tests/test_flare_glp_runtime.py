@@ -594,7 +594,7 @@ class RecipeMigrationTests(unittest.TestCase):
             "embedding_table_cache_size: 1GiB",
             "embedding_table_resident_scales: true",
             "embedding_table_workers: 1",
-            "max_num_seqs: 10",
+            "max_num_seqs: 16",
             "offline: true",
             "prestaged: true",
             "roce_switch_only: true",
