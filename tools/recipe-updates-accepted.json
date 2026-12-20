@@ -93,6 +93,12 @@
       "ref": "^matoaka/PaddleOCR-VL-1\\.8-int8-ov$",
       "reason": "matoaka/PaddleOCR-VL-1.8-int8-ov is an OpenVINO IR pack (library_name openvino; llm_embd/llm_stateful/vision .xml/.bin weights, no safetensors/PyTorch checkpoint) and cannot be loaded by this recipe's vLLM lane, which serves PaddlePaddle/PaddleOCR-VL-1.8 BF16 at ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
       "since": "2026-12-18"
+    },
+    {
+      "class": "quant",
+      "ref": "^hstolte/DeepSeek-V4[.]1-Flash-1214-HTR-W1[.]1-1[.]65bpw$",
+      "reason": "declined finding 2448f586a45d; hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.65bpw @ 317176d3894f4d3cd26b9ab7fc2d47d871cdb3af is a Strix-Halo/gfx1151 HTR-W1.1 1.65bpw rdna24 trellis quant of the base model, not a DGX Spark SM121 signed flare-glp core; this arm serves the pre-exported littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless@94496e4adea3256a4b9f873fb67c5539b202fe20 core whose weights and GLP vector are baked at export and whose distribution entries block top-level fallback; a model revision change requires a new export, so the deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522 pin stays unchanged",
+      "since": "2026-12-20"
     }
   ],
   "lint_baseline": {

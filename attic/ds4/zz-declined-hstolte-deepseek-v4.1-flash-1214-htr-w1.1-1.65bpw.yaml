@@ -1,0 +1,85 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — archival only; not a runnable arm, never booted, and
+# must not be wired into recipes/.
+#
+# Records the decline of update finding 2448f586a45d (D:newer-quantisation)
+# for recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml.
+# Proposed repo: hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.65bpw
+# (Hugging Face sha 317176d3894f4d3cd26b9ab7fc2d47d871cdb3af, last modified
+# 2026-12-19T20:01:09Z). It is a mixed-precision HTR-W1.1 1.65 bpw quarter-bit
+# trellis quant (generator rdna24, tags strix-halo/gfx1151, AMD RDNA;
+# base_model deepseek-ai/DeepSeek-V4.1-Flash-1214, relation quantized), not a
+# signed DGX Spark SM121 (GB10) FLARE core. The shipped recipe's served TP=4
+# core is the pre-exported littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
+# at 94496e4adea3256a4b9f873fb67c5539b202fe20 with baked weights and GLP vector,
+# and its distribution entries block top-level fallback. A model revision
+# change requires a new export, so the
+# deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522
+# pin stays unchanged. See recipes/ds4/README.flare-dsv41-weightless.md
+# (Declined updates) and tools/recipe-updates-accepted.json. The file exists
+# only so the update census treats this repo as already triaged; do not boot it.
+model: hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.65bpw
+model_revision: 317176d3894f4d3cd26b9ab7fc2d47d871cdb3af
+# Placeholder runtime/container for a non-runnable archive; the shipped arm's
+# runtime is flare-glp and its signed core cannot be replaced by this quant.
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+decline_reason: >-
+  Decline finding 2448f586a45d (D:newer-quantisation); keep the pinned model
+  deepseek-ai/DeepSeek-V4.1-Flash-1214 @
+  1589ebaad349c28fa53ee02584ff0b48c1728522. The finding proposed replacing it
+  with hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.65bpw (HF sha
+  317176d3894f4d3cd26b9ab7fc2d47d871cdb3af). That repository is a mixed-precision
+  HTR-W1.1 1.65 bpw quarter-bit trellis quant (generator rdna24, tags
+  strix-halo/gfx1151, AMD RDNA; base_model deepseek-ai/DeepSeek-V4.1-Flash-1214,
+  base_model_relation quantized), not a signed DGX Spark SM121 (GB10) flare-glp
+  core. This arm serves the pre-exported
+  littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless core at
+  94496e4adea3256a4b9f873fb67c5539b202fe20 whose weights and GLP vector are
+  baked at export, and its distribution_config.models.entries block top-level
+  checkpoint fallback. A model revision change requires a new export, so the
+  top-level pin stays unchanged. See
+  recipes/ds4/README.flare-dsv41-weightless.md and
+  tools/recipe-updates-accepted.json. Archival only; must not be booted.
+
+description: >-
+  Declined tombstone for update finding 2448f586a45d:
+  hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.65bpw at HF sha
+  317176d3894f4d3cd26b9ab7fc2d47d871cdb3af. A Strix-Halo/gfx1151 HTR-W1.1
+  1.65bpw rdna24 trellis quant of the base model, not a signed DGX Spark SM121
+  flare-glp core; the shipped arm serves the pre-exported signed
+  littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless core whose weights and
+  GLP vector are baked at export. Not adopted; archival only. See
+  recipes/ds4/README.flare-dsv41-weightless.md.
+metadata:
+  model_url: https://huggingface.co/hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.65bpw
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: htr-w1.1-1.65bpw
+  kv_dtype: bf16
+  tags: declined, do-not-boot, ds4, quant, strix-halo, gfx1151
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.65bpw
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+command: >
+  sglang serve
+  --model-path {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}

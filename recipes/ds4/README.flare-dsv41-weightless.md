@@ -856,6 +856,32 @@ rather than bypassed.
 
 ## Declined updates
 
+### Finding `2448f586a45d` (`D:newer-quantisation`, quant) — declined 2026-12-20
+
+The update census proposed replacing the top-level pin with
+`hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.65bpw` (Hugging Face repo sha
+`317176d3894f4d3cd26b9ab7fc2d47d871cdb3af`, last modified
+2026-12-19T20:01:09Z). The update is declined and
+`recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` is
+unchanged.
+
+The proposed repository is a mixed-precision HTR-W1.1 1.65 bpw quarter-bit
+trellis quant (generator `rdna24`, tags strix-halo/gfx1151, AMD RDNA; its card
+declares `base_model: deepseek-ai/DeepSeek-V4.1-Flash-1214` with
+`base_model_relation: quantized`). It is not a signed DGX Spark SM121 (GB10)
+FLARE core. In this recipe the top-level `model:` and `model_revision:` only
+select sparkrun's runtime-cache leaf and served metadata; the served TP=4 core
+is the pre-exported, signed
+`littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` at
+`94496e4adea3256a4b9f873fb67c5539b202fe20`, whose weights and GLP steering
+vector are baked at export, and whose
+`distribution_config.models.entries` explicitly block fallback to the
+top-level checkpoint. A model-revision change requires another export, so the
+`deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522`
+pin stays unchanged. The decline is recorded in
+`tools/recipe-updates-accepted.json` and the archival tombstone
+`attic/ds4/zz-declined-hstolte-deepseek-v4.1-flash-1214-htr-w1.1-1.65bpw.yaml`.
+
 ### Update finding `b7c095b62265` — `Adolphsson/DeepSeek-V4.1-Flash-1214-UNCENSORED-Maya` (declined 2026-12-20)
 
 The `D:newer-quantisation` finding proposes swapping this lane's pinned
