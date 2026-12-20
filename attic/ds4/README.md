@@ -41,6 +41,28 @@ recipe was chosen for go-live.
   directory (`ATTIC_DIR`), and the suite passes against them. Restoring a file
   above means editing those constants back to `recipes/ds4/`.
 
+## Declined updates
+
+### Update finding `11a463c840f1` — `IndrasMirror/DeepSeek-V4.1-Flash-1214-XQ-EXL3-Uncensored` (declined 2026-12-20)
+
+The `D:newer-quantisation` finding proposes repinning
+`recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` to
+`IndrasMirror/DeepSeek-V4.1-Flash-1214-XQ-EXL3-Uncensored`. It is **not
+adopted**:
+
+| item | evidence |
+|---|---|
+| shipped arm | the recipe is a `flare-glp` arm serving the pinned `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless@94496e4adea3256a4b9f873fb67c5539b202fe20` core with baked GLP steering (`msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40@6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`) and dual served aliases. |
+| runtime cache leaf | top-level `model: deepseek-ai/DeepSeek-V4.1-Flash-1214` plus `model_revision: 1589ebaad349c28fa53ee02584ff0b48c1728522` intentionally select sparkrun's `/cache/runtime` leaf; repinning would move it and orphan trust/plugin state. |
+| checkpoint format | the proposal is an EXL3 GGUF pack that the `flare-glp` runtime cannot load; adopting it would replace the prepared Flare core and drop the baked GLP directions and dual served aliases. |
+| revision pin | the finding carries no resolved 40-character `model_revision`. |
+
+`recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` is
+unchanged. An archival tombstone at
+[`attic/ds4/zz-declined-indrasmirror-deepseek-v4.1-flash-1214-xq-exl3-uncensored.yaml`](zz-declined-indrasmirror-deepseek-v4.1-flash-1214-xq-exl3-uncensored.yaml)
+records the declined repo so the update census skips it; it is not a runnable
+arm and must not be booted.
+
 ## Restoring a file
 
 ```bash

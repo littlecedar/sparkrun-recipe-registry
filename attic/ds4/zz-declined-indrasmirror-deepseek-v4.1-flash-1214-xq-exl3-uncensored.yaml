@@ -1,0 +1,68 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 11a463c840f1 for
+# IndrasMirror/DeepSeek-V4.1-Flash-1214-XQ-EXL3-Uncensored, proposed against
+# recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml. See
+# attic/ds4/README.md (Declined updates) and
+# recipes/ds4/README.flare-dsv41-weightless.md: the recipe's top-level
+# deepseek-ai/DeepSeek-V4.1-Flash-1214 plus
+# model_revision 1589ebaad349c28fa53ee02584ff0b48c1728522 is intentionally a
+# runtime-cache leaf, while the served weights are the pinned littlecedar
+# Flare core with baked GLP steering and dual served aliases. The finding
+# carries no resolved 40-character model_revision, so none is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it. The single-node shape and package_path below are archival
+# placeholders so recipe validation and dry-run rendering succeed; the source
+# arm is TP=4 on 4 hosts.
+model: IndrasMirror/DeepSeek-V4.1-Flash-1214-XQ-EXL3-Uncensored
+container: ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc
+runtime: flare-glp
+min_nodes: 1
+max_nodes: 1
+
+decline_reason: >-
+  Decline the repin; keep deepseek-ai/DeepSeek-V4.1-Flash-1214 at
+  1589ebaad349c28fa53ee02584ff0b48c1728522. In the shipped `flare-glp` arm the
+  top-level model and revision select sparkrun's runtime-cache leaf and served
+  metadata, not the served weights: the serving core comes from
+  `flare_glp.source`, littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless at
+  94496e4adea3256a4b9f873fb67c5539b202fe20, with GLP steering from
+  msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 at
+  6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2. Repinning the top-level model to
+  IndrasMirror/DeepSeek-V4.1-Flash-1214-XQ-EXL3-Uncensored would move
+  `/cache/runtime` and orphan trust/plugin state, replace the prepared Flare
+  core with an EXL3 GGUF pack the flare-glp runtime cannot load, drop the baked
+  GLP directions, and drop the dual served aliases
+  (`deepseek-ai/DeepSeek-V4.1-Flash-1214` and
+  `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`). The finding also supplies
+  no resolved 40-character `model_revision`. Revisit only as a separate
+  EXL3/GGUF arm with a compatible runtime, a resolved revision, and measured
+  receipts.
+
+description: >-
+  Declined tombstone for update finding 11a463c840f1:
+  IndrasMirror/DeepSeek-V4.1-Flash-1214-XQ-EXL3-Uncensored. A weight-only EXL3
+  GGUF pack the flare-glp runtime cannot load; the shipped arm's top-level
+  model is a runtime-cache leaf serving a pinned littlecedar Flare core with
+  baked GLP steering. Not adopted for
+  recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml;
+  archival only.
+metadata:
+  model_url: https://huggingface.co/IndrasMirror/DeepSeek-V4.1-Flash-1214-XQ-EXL3-Uncensored
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: exl3
+  kv_dtype: fp8
+  tags: declined, exl3, gguf, ds4, do-not-boot
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214
+  tensor_parallel: 1
+  # Archival placeholder: flare-glp validates an absolute package path; this
+  # tombstone is never booted.
+  package_path: /opt/sparkrun-flare/declined/IndrasMirror-DeepSeek-V4.1-Flash-1214-XQ-EXL3-Uncensored/model.safetensors

@@ -781,6 +781,17 @@ changing the served core. The target recipe
 Tombstone:
 [`attic/ds4/zz-declined-deepseek-v4.1-flash-1214-htr-w1.1-1.55v2.yaml`](../../attic/ds4/zz-declined-deepseek-v4.1-flash-1214-htr-w1.1-1.55v2.yaml).
 
+### Finding `11a463c840f1` — XQ-EXL3 GGUF (declined)
+
+Update finding `11a463c840f1` (`D:newer-quantisation`, proposed repin to
+`IndrasMirror/DeepSeek-V4.1-Flash-1214-XQ-EXL3-Uncensored`) is declined: this
+recipe's top-level `deepseek-ai/DeepSeek-V4.1-Flash-1214` pin is intentionally a
+runtime-cache leaf, the served weights are the pinned littlecedar Flare core
+with baked GLP steering, and `flare-glp` cannot load an EXL3 GGUF pack. The
+recipe is unchanged. See
+[`attic/ds4/zz-declined-indrasmirror-deepseek-v4.1-flash-1214-xq-exl3-uncensored.yaml`](../../attic/ds4/zz-declined-indrasmirror-deepseek-v4.1-flash-1214-xq-exl3-uncensored.yaml)
+and [`attic/ds4/README.md`](../../attic/ds4/README.md) §Declined updates.
+
 ## Production qualification gates
 
 A script exit code or successful HTTP response is not a production
