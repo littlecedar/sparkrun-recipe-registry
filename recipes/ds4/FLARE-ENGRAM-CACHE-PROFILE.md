@@ -74,12 +74,19 @@ itself is unchanged):
    9.75M tokens (44.66M characters; measured smoke ratio 4.58 chars/token), touching
    about 102M Engram rows at the measured 10.43 row accesses per prompt token. This
    exceeds the row-cache working-set capacity at every sweep point, including 16 GiB.
-2. **Steady pass** (`pass 2`, role `steady`): `128` prompts drawn uniformly across the
-   fill list at deterministic indices `(2*i + 1) * fill_prompts // (2 * steady_prompts)`
-   for `i = 0..steady_prompts-1` (`[6, 18, 30, ..., 1530]` for 1536/128). They are
-   replayed in manifest order in 8 batches of 16, estimated 0.82M prompt tokens
-   (~8.5M row accesses). This measures reuse of the hot spans while the fill working set
-   is still larger than capacity.
+2. **Steady pass** (`pass 2`, role `steady`): `128` warm prompts derived from the fill
+   prompts at deterministic indices `(2*i + 1) * fill_prompts // (2 * steady_prompts)`
+   for `i = 0..steady_prompts-1` (`[6, 18, 30, ..., 1530]` for 1536/128), sent in 8
+   batches of 16. Each warm prompt splits its source prompt into four natural-boundary
+   segments, rotates them by `1 + (i mod 3)` (never identity), and prepends a unique
+   first-line replay marker (`<16-hex-digest> steady replay <i>/<total>:`). The body
+   keeps every token span of the source prompt, so Engram row lookups repeat at the fill
+   rate (~10 rows/token), while the unique marker and rotated order prevent the engine's
+   prefix/snapshot cache from serving the prompt without Engram prefill. The estimated
+   body volume is 0.82M prompt tokens (~8.5M row accesses) plus a negligible marker.
+   This measures reuse of hot Engram rows while the fill working set is still larger
+   than capacity. Replaying exact source prompts is not allowed: the engine prefix
+   cache short-circuited that in the first live sweep.
 
 - **One fresh boot per leg.** Every leg boots the same recipe, hosts and flags on a fresh
   serve in an exclusive window. The recipe's other Engram keys stay fixed:
@@ -98,9 +105,10 @@ itself is unchanged):
   Decode is four tokens, so prefill and Engram row gathers dominate.
 - **Per-pass identity.** The server's `usage.prompt_tokens` is recorded for every prompt
   in each pass. Each pass records the total, min/max/mean, per-prompt counts hash
-  (`prompt_tokens_sha256`), prompt-list checksum (`prompts_checksum`), and schedule
-  checksums. The schedule is fixed as fill then steady, so every leg exercises the same
-  prompts and token spans.
+  (`prompt_tokens_sha256`), prompt-list checksum (`prompts_checksum`), checksum scheme
+  (`manifest-v1` for fill, `steady-recombined-v1` for warm prompts), and schedule
+  checksums. The schedule is fixed as fill then steady-warm, so every leg exercises the
+  same prompts and token spans.
 - **Counters per pass.** Rank 0 exposes Flare Prometheus metrics at
   `127.0.0.1:18000/metrics` (rank 0 aggregates the local ranks); the tool scrapes it
   before and after each pass plus a 5 s settle. Raw bodies are saved beside the result
@@ -127,12 +135,24 @@ itself is unchanged):
     `disk_wait_s / elapsed_s`
   - latency per request: mean, p50, p95 and max milliseconds
   - throughput: prompt tokens/s, completion tokens/s and aggregate tokens/s
-  - resident rows / capacity rows after the pass.
+  - resident rows / capacity rows after the pass
+  - effective Engram lookups per prompt token (`lookups/tok`): row-cache
+    `Δhits + Δmisses` when the row cache is enabled, or `Δdisk_reads` as the access
+    proxy on the cache0 baseline; `row_lookups/tok` and `disk_reads/tok` are recorded
+    beside it.
+- **Lookup guard.** Every pass must reach at least `5.0` effective lookups per prompt
+  token (`--min-lookups-per-token`). Each steady pass must also reach at least `0.5x`
+  the fill pass's lookup ratio (`--min-steady-coverage`). A pass below either threshold
+  is marked `valid: false` with its reasons in the result JSON and warning on stderr;
+  the leg runner treats it as failed. `compare` recomputes the guard from the metrics,
+  prints `lookups/tok`, `vs_fill` and `valid`, warns `INVALID`, and exits 1, so a
+  prefix-cache-skipped pass cannot be presented as steady state.
 - **Cross-leg comparison.** `compare` prints one row per leg and pass, including the
-  marginal hit rate against the 0-cache leg (`Δhit_rate`) and its gain per GiB
-  (`Δhit_rate / cache_GiB`), and rejects any failed leg. It exits 1 on a schedule
-  checksum mismatch, prompt-list checksum mismatch or server tokenization
-  (`prompt_tokens_sha256`) mismatch across legs/passes. Same prompts, order,
+  marginal hit rate against the 0-cache leg (`Δhit_rate`, with the disabled cache0 row
+  normalized to 0%), its gain per GiB (`Δhit_rate / cache_GiB`), and the lookup guard
+  columns. It rejects any failed or invalid leg. It exits 1 on a schedule checksum
+  mismatch, prompt-list checksum mismatch or server tokenization
+  (`prompt_tokens_sha256`) mismatch across legs for the same pass. Same prompts, order,
   tokenization, hosts, recipe and flags mean only the cache size differs.
 - **Engine and safety evidence.** Every result records the engine's own cache plan from
   the receipt `launch.log`: KV pages, KV tokens, `KV auto-capped at N contexts`, and
@@ -153,8 +173,8 @@ unchanged; the schedule is two passes per leg:
 |---|---|
 | Manifest prompts | 2,048 (59,475,778 chars; pinned checksum unchanged) |
 | Fill prompts | 1,536 (44,657,692 chars; ~9.75M tokens; ~102M row accesses) |
-| Steady prompts | 128 evenly spaced fill indices (3,732,304 chars; ~0.82M tokens; ~8.5M row accesses) |
-| Passes | 2 (fill, then steady reuse) |
+| Steady prompts | 128 warm prompts derived from evenly spaced fill indices (3,732,304 source chars; ~0.82M tokens; ~8.5M row accesses; +41 char marker each) |
+| Passes | 2 (fill, then steady warm reuse; unique marker + rotated segments) |
 | Capacity estimate | 1 GiB measured 3,712,140 rows; ~44.5M rows at 12 GiB, ~59.4M rows at 16 GiB |
 | Working-set verdict | fill touches more rows than 16 GiB holds, so the working set is unsaturated at every sweep point |
 
@@ -233,16 +253,36 @@ python3 -B tools/engram-cache-profile.py compare \
 
 Each `engram-cache-leg.sh` call boots one fresh leg, stages `mem-sampler.sh` and clears
 stale triggers in `$ARM_WINDOW` on every rank, computes the per-rank production floor,
-runs the two-pass profile as the extra client, and checks the receipt's own `ok` field
-(run-arm records an extra-client failure but does not fold its rc into the arm's exit
-status). Legs must not overlap.
+runs the two-pass profile as the extra client, and checks the receipt's own `ok` and
+lookup-guard `valid` fields (run-arm records an extra-client failure but does not fold
+its rc into the arm's exit status). Legs must not overlap.
+
+## Live sweep finding: exact replay was prefix-cache-served
+
+The first live 7-leg sweep (still running while this fix landed) used the initial exact
+replay: pass 2 sent the same 128 prompt texts from pass 1. That was invalid. On the
+cache0/cache1g legs pass 2 recorded only about 200k-308k Engram lookups (0.25-0.38
+lookups per prompt token versus ~10.4 in fill) and ~587 ms latency versus ~27 s in fill,
+because the engine's prefix/snapshot cache served the repeated prompts without Engram
+prefill. Those pass-2 hit rates were retracted with the operator; the old sweep's fill
+passes remain valid cold-fill measurements (22.9% hit at 1 GiB and 28.2% at 2 GiB on the
+old design). The new warm pass and lookup guard fix this for the follow-up sweep:
+the guard flags any pass below 5.0 lookups/token or below 0.5x fill coverage as
+`INVALID`, and `compare` exits 1 on it.
+
+The warm construction was verified offline against the staged 2,048-prompt cache:
+all 128 warm prompts had unique markers, all 512 source segments (4 per prompt) were
+present, all 128 bodies were reordered, no first-64-character prefix matched any fill
+prompt, and the derived checksum was deterministic
+(`a24411d625a4a76d04933f34b7d55027acf275fdac81da06cea385943447d4d3`).
 
 ## Smoke result
 
 A pre-redesign single-pass smoke at `1GiB` and `max_num_seqs=16` ran the first 256
 prompts (`--limit 256`) on the four-node GB10 lease to prove the fresh-boot skip path,
 16-wide batch loop, token accounting and rank-0 counter scrape. It is historical workload
-evidence, not a two-pass sweep point; the two-pass 7-leg run above is the pending sweep.
+evidence, not a two-pass sweep point; the follow-up warm 7-leg run above is the pending
+sweep.
 
 | Field | Value |
 |---|---|

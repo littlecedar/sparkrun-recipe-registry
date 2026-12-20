@@ -256,14 +256,17 @@ class RunProfileEndToEnd(unittest.TestCase):
                     "--concurrency", "2", "--max-tokens", "4", "--timeout", "10",
                     "--settle-s", "0", "--passes", "2",
                     "--fill-prompts", "5", "--steady-prompts", "2",
+                    "--min-lookups-per-token", "0.5", "--min-steady-coverage", "0.1",
                 ])
                 self.assertEqual(rc, 0)
                 result = json.loads(out.read_text())
                 self.assertTrue(result["ok"], result.get("error"))
+                self.assertTrue(result["valid"])
                 self.assertEqual(result["requests"]["prompts_sent"], 7)
                 self.assertEqual([p["role"] for p in result["passes"]], ["fill", "steady"])
                 self.assertEqual([p["prompts"] for p in result["passes"]], [5, 2])
                 self.assertEqual(result["schedule"]["steady_indices"], [1, 3])
+                self.assertEqual(result["schedule"]["schedule_version"], "fill-warm-v2")
                 self.assertEqual(result["summary"]["hits"], 7 * 17)
                 self.assertEqual(result["summary"]["misses"], 7 * 3)
                 self.assertEqual(result["summary"]["evictions"], 7)
@@ -273,14 +276,43 @@ class RunProfileEndToEnd(unittest.TestCase):
                 self.assertIsNotNone(result["requests"]["latency_ms"]["p95_ms"])
                 manifest = json.loads(manifest_path.read_text())
                 expected = TOOL.load_prompt_cache(cache, manifest)
-                expected_posts = [p["text"] for p in expected] + [expected[1]["text"], expected[3]["text"]]
+                warm = TOOL.build_warm_prompts([expected[1], expected[3]], [1, 3])
+                expected_posts = [p["text"] for p in expected] + [p["text"] for p in warm]
                 self.assertEqual(sorted(handler.posts), sorted(expected_posts))
+                self.assertNotEqual(warm[0]["text"], expected[1]["text"])
+                self.assertNotIn("source_index", result["passes"][1]["summary"])
+                for p in result["passes"]:
+                    self.assertIn("lookups_per_prompt_token", p)
+                    self.assertIn("lookup_ratio_vs_fill", p)
+                    self.assertIn("lookup_guard", p)
+                self.assertEqual(result["passes"][1]["prompts_checksum_scheme"],
+                                 "steady-recombined-v1")
+                self.assertEqual(len(result["validation"]["pass_lookup_ratios"]), 2)
                 self.assertNotEqual(result["passes"][0]["prompt_tokens_sha256"],
                                     result["passes"][1]["prompt_tokens_sha256"])
                 self.assertNotEqual(result["passes"][0]["prompts_checksum"],
                                     result["passes"][1]["prompts_checksum"])
                 self.assertTrue((out.parent / "result.pass1-before.prom").is_file())
                 self.assertTrue((out.parent / "result.pass2-after.prom").is_file())
+
+                out_bad = tmp / "receipt-bad" / "result.json"
+                rc_bad = TOOL.main([
+                    "run", "--base-url", base, "--model", _StubHandler.model,
+                    "--manifest", str(manifest_path), "--prompts-cache", str(cache),
+                    "--metrics-url", base + "/metrics", "--out", str(out_bad),
+                    "--leg", "test-bad", "--cache-size", "1GiB",
+                    "--concurrency", "2", "--max-tokens", "4", "--timeout", "10",
+                    "--settle-s", "0", "--passes", "2",
+                    "--fill-prompts", "5", "--steady-prompts", "2",
+                    "--min-lookups-per-token", "1000",
+                ])
+                self.assertEqual(rc_bad, 0)
+                bad_result = json.loads(out_bad.read_text())
+                self.assertTrue(bad_result["ok"])
+                self.assertFalse(bad_result["valid"])
+                self.assertFalse(bad_result["passes"][0]["valid"])
+                self.assertFalse(bad_result["validation"]["all_valid"])
+                self.assertTrue(bad_result["passes"][0]["lookup_guard"]["reasons"])
             finally:
                 server.shutdown()
                 server.server_close()
@@ -318,6 +350,46 @@ class ScheduleAndSafety(unittest.TestCase):
         self.assertEqual(indices, sorted(set(indices)))
         self.assertEqual(indices, TOOL.steady_indices(1536, 128))
 
+    def test_warm_prompt_reorders_segments_with_unique_marker(self):
+        text = "\n".join(f"Paragraph {i} " + ("alpha beta gamma " * 20) for i in range(8))
+        segments = TOOL.split_warm_segments(text)
+        self.assertEqual("".join(segments), text)
+        first = TOOL.build_warm_prompt(text, 0, 3, "a" * 64)
+        second = TOOL.build_warm_prompt(text, 1, 3, "a" * 64)
+        self.assertNotEqual(first, second)
+        self.assertIn(" steady replay 000/003:", first.split("\n", 1)[0])
+        self.assertRegex(first.split("\n", 1)[0], r"^[0-9a-f]{16} steady replay 000/003:$")
+        body = first.split("\n", 1)[1]
+        self.assertNotEqual(body, text)
+        self.assertEqual(body, TOOL._join_warm_segments(segments[1:] + segments[:1]))
+        for segment in segments:
+            self.assertIn(segment.strip(), first)
+        source = [{"id": 0, "sha256": TOOL.sha256_text(text), "text": text},
+                  {"id": 1, "sha256": TOOL.sha256_text(text + "x"), "text": text + "x"}]
+        warmed = TOOL.build_warm_prompts(source, [0, 1])
+        self.assertEqual(warmed, TOOL.build_warm_prompts(source, [0, 1]))
+        self.assertNotEqual(TOOL.derived_prompts_checksum(warmed),
+                            TOOL.derived_prompts_checksum(
+                                TOOL.build_warm_prompts(source, [1, 0])))
+
+    def test_lookup_guard_flags_low_rate_and_cache0_disk_fallback(self):
+        low = {"hits": 20.0, "misses": 20.0, "disk_reads": 500.0}
+        guard = TOOL.evaluate_lookup_guard(low, 100, 5.0, 0.5)
+        self.assertFalse(guard["valid"])
+        self.assertAlmostEqual(guard["lookups_per_prompt_token"], 0.4)
+        self.assertIn("effective lookups", guard["reasons"][0])
+        cache0 = {"hits": 0.0, "misses": 0.0, "disk_reads": 1000.0}
+        guard0 = TOOL.evaluate_lookup_guard(cache0, 100, 5.0, 0.5)
+        self.assertTrue(guard0["valid"])
+        self.assertEqual(guard0["lookup_source"], "disk_reads_fallback")
+        self.assertAlmostEqual(guard0["lookups_per_prompt_token"], 10.0)
+        covered = TOOL.evaluate_lookup_guard(
+            {"hits": 300.0, "misses": 200.0}, 100, 5.0, 0.5, fill_ratio=20.0)
+        self.assertFalse(covered["valid"])
+        self.assertAlmostEqual(covered["coverage_vs_fill"], 0.25)
+        self.assertTrue(TOOL.evaluate_lookup_guard(
+            {"hits": 600.0, "misses": 400.0}, 100, 5.0, 0.5, fill_ratio=20.0)["valid"])
+
     def test_production_floor_formula_on_gb10(self):
         # 121.69 GiB MemTotal host: min(2 GiB, total/32) + total/20 + 64 MiB.
         total_kb = 127601213
@@ -352,45 +424,78 @@ class ScheduleAndSafety(unittest.TestCase):
             self.assertTrue(disabled["below_production_floor"])
 
     def test_compare_reports_marginal_hit_rate_and_rejects_mismatch(self):
-        def make_result(cache: str, rate: float, checksum: str, token_hash: str) -> dict:
-            return {
-                "ok": True, "leg": f"cache{cache}", "cache_size": cache,
-                "schedule": {"passes": 2, "fill_prompts": 5, "steady_prompts": 2,
-                             "fill_checksum": checksum, "steady_checksum": checksum},
-                "passes": [{
-                    "pass": 1, "role": "fill", "prompts": 5, "prompt_tokens_total": 100,
-                    "prompts_checksum": checksum, "prompt_tokens_sha256": token_hash,
+        def make_result(cache: str, rates: list[float | None], lookups: list[int],
+                        checksums: list[str], token_hashes: list[str]) -> dict:
+            passes = []
+            for i, rate in enumerate(rates):
+                n_lookups = lookups[i]
+                zero_cache = cache == "0"
+                summary = {
+                    "hits": 0 if zero_cache else n_lookups // 2,
+                    "misses": 0 if zero_cache else n_lookups - n_lookups // 2,
+                    "hit_rate": rate, "evictions": 0,
+                    "disk_reads": n_lookups if zero_cache else 10,
+                    "disk_gib": 0.1, "disk_wait_s": 0.1,
+                    "disk_iops": 10.0, "disk_mib_per_s": 5.0,
+                    "misses_per_prompt_token": 0.1,
+                    "row_cache_resident_rows_after": 10,
+                    "row_cache_capacity_rows_after": 100,
+                }
+                passes.append({
+                    "pass": i + 1, "role": "fill" if i == 0 else "steady",
+                    "prompts": 5 if i == 0 else 2, "prompt_tokens_total": 100,
+                    "prompts_checksum": checksums[i],
+                    "prompt_tokens_sha256": token_hashes[i],
                     "prompt_tokens_per_s": 50.0,
                     "latency_ms": {"mean_ms": 10.0},
-                    "summary": {
-                        "hits": 1, "misses": 1, "hit_rate": rate, "evictions": 0,
-                        "disk_reads": 1, "disk_gib": 0.1, "disk_wait_s": 0.1,
-                        "disk_iops": 10.0, "disk_mib_per_s": 5.0,
-                        "misses_per_prompt_token": 0.1,
-                        "row_cache_resident_rows_after": 10,
-                        "row_cache_capacity_rows_after": 100,
-                    },
-                }],
+                    "summary": summary,
+                })
+            return {
+                "ok": True, "valid": True, "leg": f"cache{cache}", "cache_size": cache,
+                "schedule": {
+                    "schedule_version": "fill-warm-v2", "passes": 2,
+                    "fill_prompts": 5, "steady_prompts": 2,
+                    "fill_checksum": checksums[0],
+                    "steady_source_checksum": checksums[1],
+                    "steady_checksum": checksums[1],
+                    "steady_derivation": "steady-replay-v1", "steady_segments": 4,
+                    "steady_marker_version": "steady-replay-v1",
+                },
+                "passes": passes,
             }
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             r0 = root / "r0.json"
             r2 = root / "r2.json"
-            r0.write_text(json.dumps(make_result("0", 0.2, "c", "t")))
-            r2.write_text(json.dumps(make_result("2GiB", 0.5, "c", "t")))
+            r0.write_text(json.dumps(make_result(
+                "0", [None, None], [500, 500], ["c1", "c2"], ["t1", "t2"])))
+            r2.write_text(json.dumps(make_result(
+                "2GiB", [0.3, 0.3], [500, 500], ["c1", "c2"], ["t1", "t2"])))
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 self.assertEqual(TOOL.compare_results([str(r0), str(r2)]), 0)
             out = buf.getvalue()
             self.assertIn("gain/GiB", out)
             self.assertIn("0.1500", out)
-            bad = root / "bad.json"
-            bad.write_text(json.dumps(make_result("4GiB", 0.5, "other", "t")))
+            self.assertIn("lookups/tok", out)
+            self.assertIn("| yes |", out)
+            self.assertNotIn("WARNING", out)
+            bad_token = root / "bad-token.json"
+            bad_token.write_text(json.dumps(make_result(
+                "4GiB", [0.3, 0.3], [500, 500], ["c1", "c2"], ["t1-bad", "t2"])))
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                self.assertEqual(TOOL.compare_results([str(r0), str(bad)]), 1)
-            self.assertIn("WARNING", buf.getvalue())
+                self.assertEqual(TOOL.compare_results([str(r0), str(bad_token)]), 1)
+            self.assertIn("tokenization differs", buf.getvalue())
+            bad_lookup = root / "bad-lookup.json"
+            bad_lookup.write_text(json.dumps(make_result(
+                "4GiB", [0.3, 0.3], [500, 40], ["c1", "c2"], ["t1", "t2"])))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(TOOL.compare_results([str(r0), str(bad_lookup)]), 1)
+            self.assertIn("INVALID", buf.getvalue())
+            self.assertIn("cannot be presented as steady state", buf.getvalue())
 
 
 if __name__ == "__main__":

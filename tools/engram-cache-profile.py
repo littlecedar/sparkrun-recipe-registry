@@ -96,6 +96,10 @@ DEFAULT_SETTLE_S = 5.0
 DEFAULT_PASSES = 2
 DEFAULT_FILL_PROMPTS = 1536
 DEFAULT_STEADY_PROMPTS = 128
+WARM_REPLAY_VERSION = "steady-replay-v1"
+WARM_SEGMENTS = 4
+MIN_LOOKUPS_PER_TOKEN = 5.0
+MIN_STEADY_COVERAGE_VS_FILL = 0.5
 PRODUCTION_RESERVE_CAP_KIB = 2 * 1024 * 1024
 PRODUCTION_FIXED_KIB = 64 * 1024
 SWAP_TRIGGER_KIB = 1024
@@ -157,10 +161,19 @@ def summary_from_deltas(deltas: dict[str, float], after: dict[str, float],
     gather_ns = deltas.get("flare_engram_gather_nanoseconds_total", 0.0)
     elapsed = elapsed_s if elapsed_s > 0 else 0.0
     lookups = h + m
+    if lookups > 0:
+        effective_lookups = lookups
+        lookup_source = "row_cache"
+    else:
+        # cache0 disables the row cache counters; disk reads are the row-access proxy.
+        effective_lookups = reads
+        lookup_source = "disk_reads_fallback" if reads > 0 else "none"
     summary = {
         "hits": h,
         "misses": m,
         "lookups": lookups,
+        "effective_lookups": effective_lookups,
+        "effective_lookup_source": lookup_source,
         "hit_rate": (h / lookups) if lookups else None,
         "evictions": ev,
         "disk_reads": reads,
@@ -180,6 +193,7 @@ def summary_from_deltas(deltas: dict[str, float], after: dict[str, float],
         summary["rows_per_prompt_token"] = lookups / prompt_tokens
         summary["misses_per_prompt_token"] = m / prompt_tokens
         summary["hits_per_prompt_token"] = h / prompt_tokens
+        summary["effective_lookups_per_prompt_token"] = effective_lookups / prompt_tokens
     if reads:
         summary["bytes_per_disk_read"] = nbytes / reads
         summary["misses_per_disk_read"] = m / reads
@@ -196,6 +210,64 @@ def summarize_metrics(before: dict[str, float], after: dict[str, float],
         if _is_counter(key):
             deltas[key] = val - before.get(key, 0.0)
     return deltas, summary_from_deltas(deltas, after, elapsed_s, prompt_tokens)
+
+
+def effective_lookups_from_summary(summary: dict,
+                                   allow_disk_fallback: bool = True) -> tuple[float, str]:
+    h = summary.get("hits") or 0.0
+    m = summary.get("misses") or 0.0
+    reads = summary.get("disk_reads") or 0.0
+    if h + m > 0:
+        return float(h + m), "row_cache"
+    if allow_disk_fallback:
+        stored = summary.get("effective_lookups")
+        source = summary.get("effective_lookup_source")
+        if source == "row_cache" and isinstance(stored, (int, float)):
+            return float(stored), "row_cache"
+        if reads > 0:
+            return float(reads), "disk_reads_fallback"
+    return 0.0, "none"
+
+
+def evaluate_lookup_guard(summary: dict, prompt_tokens: int,
+                          min_lookups_per_token: float = MIN_LOOKUPS_PER_TOKEN,
+                          min_steady_coverage: float = MIN_STEADY_COVERAGE_VS_FILL,
+                          fill_ratio: float | None = None,
+                          allow_disk_fallback: bool = True) -> dict:
+    lookups, source = effective_lookups_from_summary(summary, allow_disk_fallback)
+    ratio = (lookups / prompt_tokens) if prompt_tokens else 0.0
+    reasons: list[str] = []
+    if not allow_disk_fallback and (summary.get("hits") or 0.0) + (
+            summary.get("misses") or 0.0) == 0:
+        reasons.append("row-cache counters are zero on a non-zero cache leg")
+    if ratio < min_lookups_per_token:
+        reasons.append(
+            f"effective lookups/prompt_token {ratio:.3f} < {min_lookups_per_token:.3f}")
+    coverage = None
+    if fill_ratio is not None:
+        if fill_ratio <= 0:
+            coverage = 0.0
+            reasons.append("fill lookup ratio is zero; cannot establish steady coverage")
+        else:
+            coverage = ratio / fill_ratio
+            if coverage < min_steady_coverage:
+                reasons.append(
+                    f"lookup coverage vs fill {coverage:.3f}x < {min_steady_coverage:.3f}x")
+    return {
+        "lookups": lookups,
+        "lookup_source": source,
+        "lookups_per_prompt_token": ratio,
+        "row_lookups_per_prompt_token": (
+            float((summary.get("hits") or 0.0) + (summary.get("misses") or 0.0)) / prompt_tokens
+            if prompt_tokens else 0.0),
+        "disk_reads_per_prompt_token": (
+            float(summary.get("disk_reads") or 0.0) / prompt_tokens if prompt_tokens else 0.0),
+        "coverage_vs_fill": coverage,
+        "min_lookups_per_token": min_lookups_per_token,
+        "min_steady_coverage": min_steady_coverage,
+        "valid": not reasons,
+        "reasons": reasons,
+    }
 
 
 def iter_docs(path: Path):
@@ -610,6 +682,80 @@ def steady_indices(fill_count: int, steady_count: int) -> list[int]:
     return [((2 * i + 1) * fill_count) // (2 * steady_count) for i in range(steady_count)]
 
 
+def split_warm_segments(text: str, parts: int = WARM_SEGMENTS) -> list[str]:
+    """Split text into natural-boundary segments without dropping characters."""
+    if parts <= 1 or len(text) <= parts:
+        return [text] if text else []
+    n = len(text)
+    cuts = [0]
+    for k in range(1, parts):
+        target = k * n // parts
+        lo = max(cuts[-1] + 1, target - 512)
+        hi = min(n - 1, target + 512)
+        cut = None
+        for sep in ("\n", " ", "\t"):
+            pos = text.rfind(sep, lo, hi + 1)
+            if pos > cuts[-1]:
+                cut = pos + 1
+                break
+        if cut is None or cut <= cuts[-1]:
+            cut = min(n - 1, max(cuts[-1] + 1, target))
+        cuts.append(cut)
+    cuts.append(n)
+    return [text[cuts[i]:cuts[i + 1]] for i in range(parts) if cuts[i] < cuts[i + 1]]
+
+
+def _join_warm_segments(segments: list[str]) -> str:
+    out = ""
+    for seg in segments:
+        if out and not out.endswith(("\n", "\r", " ", "\t")):
+            out += "\n"
+        out += seg
+    return out
+
+
+def build_warm_prompt(text: str, index: int, total: int, source_sha256: str) -> str:
+    """Reuse the source prompt's token spans in a new order and prefix.
+
+    A unique first-line marker prevents the engine prefix/snapshot cache from
+    serving the prompt without Engram prefill; rotating natural-boundary segments
+    keeps the source token spans (and therefore row-cache keys) intact.
+    """
+    segments = split_warm_segments(text)
+    if len(segments) > 1:
+        offset = 1 + (index % (len(segments) - 1))
+        segments = segments[offset:] + segments[:offset]
+    marker_digest = sha256_text(
+        f"{WARM_REPLAY_VERSION}:{source_sha256}:{index}:{total}")[:16]
+    marker = f"{marker_digest} steady replay {index:03d}/{total:03d}:\n"
+    return marker + _join_warm_segments(segments)
+
+
+def build_warm_prompts(source_prompts: list[dict], source_indices: list[int]) -> list[dict]:
+    """Build deterministic steady prompts from selected fill prompts."""
+    total = len(source_prompts)
+    warmed: list[dict] = []
+    for i, (source_index, item) in enumerate(zip(source_indices, source_prompts)):
+        text = build_warm_prompt(item["text"], i, total, item["sha256"])
+        warmed.append({
+            "id": i,
+            "text": text,
+            "sha256": sha256_text(text),
+            "source_index": source_index,
+            "source_sha256": item["sha256"],
+        })
+    return warmed
+
+
+def derived_prompts_checksum(prompts: list[dict]) -> str:
+    h = hashlib.sha256()
+    for i, item in enumerate(prompts):
+        h.update(
+            f"{i}\t{item['sha256']}\t{item.get('source_index', '')}\t{len(item['text'])}\n"
+            .encode("utf-8"))
+    return h.hexdigest()
+
+
 def build_pass_schedule(manifest: dict, fill_prompts: int, steady_prompts: int,
                         passes: int, limit: int | None = None) -> dict:
     total = len(manifest["prompts"])
@@ -639,8 +785,12 @@ def build_pass_schedule(manifest: dict, fill_prompts: int, steady_prompts: int,
         "steady_prompts": steady_n,
         "steady_indices": steady_idx,
         "fill_checksum": checksum(fill_idx),
-        "steady_checksum": checksum(steady_idx),
-        "order": "manifest order; steady pass repeats evenly spaced fill indices",
+        "steady_source_checksum": checksum(steady_idx),
+        "steady_derivation": WARM_REPLAY_VERSION,
+        "steady_segments": WARM_SEGMENTS,
+        "steady_marker_version": WARM_REPLAY_VERSION,
+        "order": "manifest order fill; steady rotates natural-boundary segments of "
+                 "evenly spaced fill prompts with unique replay markers",
         "specs": pass_specs,
     }
 
@@ -966,11 +1116,35 @@ def run_profile(args) -> int:
     if not prompts_by_index:
         raise RuntimeError("no prompts loaded")
 
+    pass_prompts: list[dict] = []
+    steady_derived_checksum = None
+    for spec in schedule["specs"]:
+        indices = spec["indices"]
+        source_items = [prompts_by_index[i] for i in indices]
+        if spec["role"] == "fill":
+            items = [{"id": item["id"], "text": item["text"],
+                      "sha256": item["sha256"], "source_index": item["id"]}
+                     for item in source_items]
+            checksum = prompts_checksum([
+                {"sha256": manifest["prompts"][i]["sha256"],
+                 "rows": manifest["prompts"][i]["rows"],
+                 "chars": manifest["prompts"][i]["chars"]} for i in indices
+            ])
+            scheme = "manifest-v1"
+        else:
+            items = build_warm_prompts(source_items, indices)
+            checksum = derived_prompts_checksum(items)
+            scheme = "steady-recombined-v1"
+            steady_derived_checksum = checksum
+        pass_prompts.append({"spec": spec, "items": items,
+                             "checksum": checksum, "scheme": scheme})
+
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     result = {
         "tool": "engram-cache-profile",
         "ok": False,
+        "valid": False,
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "leg": args.leg,
         "cache_size": args.cache_size,
@@ -981,12 +1155,17 @@ def run_profile(args) -> int:
             "prompt_build": manifest["prompt_build"],
         },
         "schedule": {
+            "schedule_version": "fill-warm-v2",
             "passes": schedule["passes"],
             "fill_prompts": schedule["fill_prompts"],
             "steady_prompts": schedule["steady_prompts"],
             "steady_indices": schedule["steady_indices"],
             "fill_checksum": schedule["fill_checksum"],
-            "steady_checksum": schedule["steady_checksum"],
+            "steady_source_checksum": schedule["steady_source_checksum"],
+            "steady_checksum": steady_derived_checksum or schedule["steady_source_checksum"],
+            "steady_derivation": schedule["steady_derivation"],
+            "steady_segments": schedule["steady_segments"],
+            "steady_marker_version": schedule["steady_marker_version"],
             "order": schedule["order"],
             "limit": args.limit,
         },
@@ -1001,7 +1180,10 @@ def run_profile(args) -> int:
             "timeout_s": args.timeout,
             "settle_s": args.settle_s,
             "passes": args.passes,
+            "min_lookups_per_token": args.min_lookups_per_token,
+            "min_steady_coverage_vs_fill": args.min_steady_coverage,
         },
+        "validation": {},
         "summary": {},
         "error": None,
     }
@@ -1025,16 +1207,14 @@ def run_profile(args) -> int:
         all_latencies: list[float] = []
         combined_deltas: dict[str, float] = {}
         last_after: dict[str, float] = {}
-        for spec in schedule["specs"]:
+        fill_lookup_ratio: float | None = None
+        for prepared in pass_prompts:
+            spec = prepared["spec"]
             pass_no = spec["pass"]
             role = spec["role"]
-            indices = spec["indices"]
-            selected = [prompts_by_index[i] for i in indices]
-            pass_checksum = prompts_checksum([
-                {"sha256": manifest["prompts"][i]["sha256"],
-                 "rows": manifest["prompts"][i]["rows"],
-                 "chars": manifest["prompts"][i]["chars"]} for i in indices
-            ])
+            selected = prepared["items"]
+            pass_checksum = prepared["checksum"]
+            pass_scheme = prepared["scheme"]
             before_path = out_path.with_name(f"{out_path.stem}.pass{pass_no}-before.prom")
             after_path = out_path.with_name(f"{out_path.stem}.pass{pass_no}-after.prom")
             before_text = scrape_metrics(args.metrics_url, args.metrics_host,
@@ -1092,11 +1272,34 @@ def run_profile(args) -> int:
             pass_total_tokens = sum(prompt_tokens)
             pass_total_completion = sum(completion_tokens)
             deltas, summary = summarize_metrics(before, after, elapsed_s, pass_total_tokens)
+            try:
+                allow_disk_fallback = parse_cache_size_gib(args.cache_size) == 0
+            except ValueError:
+                allow_disk_fallback = True
+            guard = evaluate_lookup_guard(
+                summary, pass_total_tokens,
+                min_lookups_per_token=args.min_lookups_per_token,
+                min_steady_coverage=args.min_steady_coverage,
+                fill_ratio=fill_lookup_ratio if role == "steady" else None,
+                allow_disk_fallback=allow_disk_fallback)
+            if role == "fill":
+                fill_lookup_ratio = guard["lookups_per_prompt_token"]
+                coverage_vs_fill = 1.0
+            else:
+                coverage_vs_fill = guard["coverage_vs_fill"]
             pass_rec = {
                 "pass": pass_no,
                 "role": role,
                 "prompts": len(selected),
                 "prompts_checksum": pass_checksum,
+                "prompts_checksum_scheme": pass_scheme,
+                "lookups_per_prompt_token": guard["lookups_per_prompt_token"],
+                "row_lookups_per_prompt_token": guard["row_lookups_per_prompt_token"],
+                "disk_reads_per_prompt_token": guard["disk_reads_per_prompt_token"],
+                "lookup_source": guard["lookup_source"],
+                "lookup_ratio_vs_fill": coverage_vs_fill,
+                "lookup_guard": guard,
+                "valid": guard["valid"],
                 "prompt_tokens_total": pass_total_tokens,
                 "prompt_tokens_min": min(prompt_tokens),
                 "prompt_tokens_max": max(prompt_tokens),
@@ -1135,9 +1338,14 @@ def run_profile(args) -> int:
                   f"tokens={pass_total_tokens} hit_rate="
                   f"{'n/a' if summary.get('hit_rate') is None else format(summary['hit_rate'] * 100, '.2f') + '%'} "
                   f"misses={summary.get('misses')} disk_GiB={summary.get('disk_gib', 0):.2f} "
+                  f"lookups/tok={guard['lookups_per_prompt_token']:.2f} "
+                  f"vs_fill={coverage_vs_fill:.3f} valid={guard['valid']} "
                   f"tok/s={pass_rec['prompt_tokens_per_s']:.0f} "
                   f"lat_ms={pass_rec['latency_ms']['mean_ms']:.0f} elapsed_s={elapsed_s:.1f}",
                   flush=True)
+            if not guard["valid"]:
+                print(f"WARNING: pass={pass_no} role={role} flagged invalid: "
+                      + "; ".join(guard["reasons"]), file=sys.stderr, flush=True)
         result["requests"].update({
             "prompts_sent": total_requests,
             "prompt_tokens_total": total_prompt_tokens,
@@ -1153,6 +1361,24 @@ def run_profile(args) -> int:
         })
         result["summary"] = summary_from_deltas(
             combined_deltas, last_after, total_elapsed, total_prompt_tokens)
+        all_valid = all(p["lookup_guard"]["valid"] for p in result["passes"])
+        result["valid"] = all_valid
+        result["validation"] = {
+            "min_lookups_per_token": args.min_lookups_per_token,
+            "min_steady_coverage_vs_fill": args.min_steady_coverage,
+            "all_valid": all_valid,
+            "pass_lookup_ratios": [{
+                "pass": p["pass"],
+                "role": p["role"],
+                "lookups_per_prompt_token": p["lookups_per_prompt_token"],
+                "row_lookups_per_prompt_token": p["row_lookups_per_prompt_token"],
+                "disk_reads_per_prompt_token": p["disk_reads_per_prompt_token"],
+                "lookup_source": p["lookup_source"],
+                "lookup_ratio_vs_fill": p["lookup_ratio_vs_fill"],
+                "valid": p["valid"],
+                "reasons": p["lookup_guard"]["reasons"],
+            } for p in result["passes"]],
+        }
         result["ok"] = True
     except Exception as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"
@@ -1163,9 +1389,13 @@ def run_profile(args) -> int:
         s = result["summary"]
         r = result["requests"]
         rate = "n/a" if s.get("hit_rate") is None else f"{s['hit_rate'] * 100:.2f}%"
-        print(f"ok leg={args.leg} passes={args.passes} prompts={r.get('prompts_sent')} "
+        ratios = [f"pass{p['pass']}={p['lookups_per_prompt_token']:.2f}"
+                  for p in result["validation"]["pass_lookup_ratios"]]
+        print(f"ok leg={args.leg} valid={result['valid']} passes={args.passes} "
+              f"prompts={r.get('prompts_sent')} "
               f"tokens={r.get('prompt_tokens_total')} hit_rate={rate} "
               f"misses={s.get('misses')} evictions={s.get('evictions')} "
+              f"lookups_per_token=[{','.join(ratios)}] "
               f"elapsed_s={r.get('elapsed_s'):.1f}")
         return 0
     print(f"FAILED: {result['error']}", file=sys.stderr)
@@ -1174,6 +1404,17 @@ def run_profile(args) -> int:
 
 def _fmt(value, fmt: str) -> str:
     return format(value, fmt) if isinstance(value, (int, float)) else ""
+
+
+def _pass_lookup_ratio(p: dict, allow_disk_fallback: bool = True) -> float | None:
+    s = p.get("summary") or {}
+    tokens = p.get("prompt_tokens_total") or 0
+    if not tokens:
+        return None
+    if isinstance(p.get("lookups_per_prompt_token"), (int, float)):
+        return float(p["lookups_per_prompt_token"])
+    lookups, _source = effective_lookups_from_summary(s, allow_disk_fallback)
+    return lookups / tokens
 
 
 def compare_results(paths: list[str]) -> int:
@@ -1187,13 +1428,15 @@ def compare_results(paths: list[str]) -> int:
 
     loaded.sort(key=lambda item: (cache_gib(item), item[1].get("leg") or Path(item[0]).stem))
     results = [r for _, r in loaded]
-    schedule_fields = ("passes", "fill_prompts", "steady_prompts", "fill_checksum", "steady_checksum")
+    schedule_fields = ("schedule_version", "passes", "fill_prompts", "steady_prompts",
+                       "fill_checksum", "steady_source_checksum", "steady_checksum",
+                       "steady_derivation", "steady_segments", "steady_marker_version")
     schedules = set()
     schedule_ok = True
     for r in results:
         sched = r.get("schedule") or {}
-        signatures = tuple(sched.get(k) for k in schedule_fields)
-        schedules.add(signatures)
+        signature = json.dumps({k: sched.get(k) for k in schedule_fields}, sort_keys=True)
+        schedules.add(signature)
         if not r.get("ok"):
             schedule_ok = False
     if len(schedules) > 1:
@@ -1209,15 +1452,20 @@ def compare_results(paths: list[str]) -> int:
             continue
     base_rates: dict[int, float | None] = {}
     if baseline is not None:
+        base_zero = parse_cache_size_gib(baseline.get("cache_size", "0")) == 0
         for p in baseline.get("passes") or []:
-            base_rates[p.get("pass")] = (p.get("summary") or {}).get("hit_rate")
+            rate = (p.get("summary") or {}).get("hit_rate")
+            # A 0-cache leg disables the row cache, so its counters stay zero and
+            # hit_rate is undefined; normalize it to 0% for marginal deltas.
+            base_rates[p.get("pass")] = 0.0 if rate is None and base_zero else rate
     cols = ["leg", "cache", "pass", "role", "prompts", "tokens", "hits", "misses",
-            "miss/tok", "hit_rate", "d_rate_0", "gain/GiB", "evictions", "rows res/cap",
-            "disk_reads", "disk_GiB", "wait_s", "IOPS", "MiB/s", "lat_ms", "tok/s"]
+            "miss/tok", "lookups/tok", "vs_fill", "valid", "hit_rate", "d_rate_0",
+            "gain/GiB", "evictions", "rows res/cap", "disk_reads", "disk_GiB", "wait_s",
+            "IOPS", "MiB/s", "lat_ms", "tok/s"]
     print("| " + " | ".join(cols) + " |")
     print("|" + "|".join("---" for _ in cols) + "|")
-    token_signatures: set[tuple] = set()
-    prompt_signatures: set[tuple] = set()
+    token_signatures: dict[object, set[object]] = {}
+    prompt_signatures: dict[object, set[object]] = {}
     for path, r in loaded:
         leg = str(r.get("leg") or Path(path).stem)
         cache_label = str(r.get("cache_size") or "")
@@ -1225,14 +1473,50 @@ def compare_results(paths: list[str]) -> int:
             gib = parse_cache_size_gib(cache_label)
         except Exception:
             gib = None
-        for p in r.get("passes") or []:
+        allow_disk_fallback = (gib is None or gib == 0)
+        passes = r.get("passes") or []
+        fill_ratio = None
+        for p in passes:
+            if str(p.get("role") or "") == "fill" or p.get("pass") == 1:
+                fill_ratio = _pass_lookup_ratio(p, allow_disk_fallback)
+                break
+        for p in passes:
             s = p.get("summary") or {}
             rate = s.get("hit_rate")
             base = base_rates.get(p.get("pass"))
             delta = (rate - base) if rate is not None and base is not None else None
             gain = (delta / gib) if delta is not None and gib and gib > 0 else None
-            token_signatures.add((p.get("pass"), p.get("prompt_tokens_sha256")))
-            prompt_signatures.add((p.get("pass"), p.get("prompts_checksum")))
+            ratio = _pass_lookup_ratio(p, allow_disk_fallback)
+            if p.get("lookup_source") == "disk_reads_fallback" and not allow_disk_fallback:
+                ratio = 0.0
+            is_fill = str(p.get("role") or "") == "fill" or p.get("pass") == 1
+            coverage = p.get("lookup_ratio_vs_fill")
+            if coverage is None and ratio is not None:
+                if is_fill:
+                    coverage = 1.0
+                elif fill_ratio and fill_ratio > 0:
+                    coverage = ratio / fill_ratio
+            invalid_reasons: list[str] = []
+            if ratio is None or ratio < MIN_LOOKUPS_PER_TOKEN:
+                invalid_reasons.append(
+                    f"lookups/token {ratio if ratio is not None else 'n/a'} < "
+                    f"{MIN_LOOKUPS_PER_TOKEN}")
+            if not is_fill and (coverage is None or coverage < MIN_STEADY_COVERAGE_VS_FILL):
+                invalid_reasons.append(
+                    f"lookup coverage vs fill {coverage if coverage is not None else 'n/a'} < "
+                    f"{MIN_STEADY_COVERAGE_VS_FILL}")
+            stored_valid = p.get("valid")
+            valid = (not invalid_reasons) and (stored_valid is not False)
+            if not valid:
+                if p.get("lookup_guard", {}).get("reasons"):
+                    invalid_reasons = list(p["lookup_guard"]["reasons"])
+                print(f"WARNING: INVALID {leg} pass={p.get('pass')} role={p.get('role')} "
+                      f"lookups/token={_fmt(ratio, '.3f')} vs_fill={_fmt(coverage, '.3f')} "
+                      f"({'; '.join(invalid_reasons) or 'flagged by result'}); "
+                      f"cannot be presented as steady state")
+                schedule_ok = False
+            token_signatures.setdefault(p.get("pass"), set()).add(p.get("prompt_tokens_sha256"))
+            prompt_signatures.setdefault(p.get("pass"), set()).add(p.get("prompts_checksum"))
             rows = (f"{int(s['row_cache_resident_rows_after'])}/{int(s['row_cache_capacity_rows_after'])}"
                     if s.get("row_cache_capacity_rows_after") is not None else "")
             lat = (p.get("latency_ms") or {}).get("mean_ms")
@@ -1242,6 +1526,9 @@ def compare_results(paths: list[str]) -> int:
                 str(int(s["hits"])) if s.get("hits") is not None else "",
                 str(int(s["misses"])) if s.get("misses") is not None else "",
                 _fmt(s.get("misses_per_prompt_token"), ".3f"),
+                _fmt(ratio, ".3f"),
+                f"{coverage:.3f}x" if isinstance(coverage, (int, float)) else "",
+                "yes" if valid else "INVALID",
                 f"{rate * 100:.3f}%" if rate is not None else "n/a",
                 f"{delta * 100:+.3f}%" if delta is not None else "n/a",
                 _fmt(gain, ".4f") if gain is not None else "n/a",
@@ -1256,11 +1543,11 @@ def compare_results(paths: list[str]) -> int:
                 _fmt(p.get("prompt_tokens_per_s"), ".0f"),
             ]
             print("| " + " | ".join(row) + " |")
-    if len(token_signatures) > 1:
-        print("WARNING: server tokenization differs across legs/passes (prompt_tokens_sha256 mismatch)")
+    if any(len(sigs) > 1 for sigs in token_signatures.values()):
+        print("WARNING: server tokenization differs across legs (prompt_tokens_sha256 mismatch)")
         schedule_ok = False
-    if len(prompt_signatures) > 1:
-        print("WARNING: prompt lists differ across legs/passes (prompts_checksum mismatch)")
+    if any(len(sigs) > 1 for sigs in prompt_signatures.values()):
+        print("WARNING: prompt lists differ across legs (prompts_checksum mismatch)")
         schedule_ok = False
     return 0 if schedule_ok else 1
 
@@ -1304,6 +1591,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--passes", type=int, default=2)
     p_run.add_argument("--fill-prompts", type=int, default=1536)
     p_run.add_argument("--steady-prompts", type=int, default=128)
+    p_run.add_argument("--min-lookups-per-token", type=float,
+                       default=MIN_LOOKUPS_PER_TOKEN,
+                       help="flag a pass invalid below this effective Engram lookup rate")
+    p_run.add_argument("--min-steady-coverage", type=float,
+                       default=MIN_STEADY_COVERAGE_VS_FILL,
+                       help="flag a steady pass invalid below this fraction of fill lookups")
     p_run.add_argument("--engine-log", help="engine run/launch log for KV evidence "
                        "(default: <out dir>/run.log or launch.log)")
     p_run.add_argument("--mem-series-dir", help="directory holding mem-series-*.csv "
