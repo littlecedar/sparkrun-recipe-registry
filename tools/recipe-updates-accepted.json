@@ -93,6 +93,12 @@
       "ref": "^matoaka/PaddleOCR-VL-1\\.8-int8-ov$",
       "reason": "matoaka/PaddleOCR-VL-1.8-int8-ov is an OpenVINO IR pack (library_name openvino; llm_embd/llm_stateful/vision .xml/.bin weights, no safetensors/PyTorch checkpoint) and cannot be loaded by this recipe's vLLM lane, which serves PaddlePaddle/PaddleOCR-VL-1.8 BF16 at ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
       "since": "2026-12-18"
+    },
+    {
+      "class": "quant",
+      "ref": "^cglab-org/DeepSeek-V4[.]1-Flash-1214-REAP128-Coding-EXL3-3[.]28bpw$",
+      "reason": "Declined finding 6ce2d300d21f: REAP128-pruned EXL3 3.28bpw derivative (HF sha 65aaf69632135863bac573049e0032d9f227cdb4, quant_method exl3, under-evaluation), not a drop-in newer quantisation of deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522. This lane's flare-glp arm serves the pre-exported littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless@94496e4adea3256a4b9f873fb67c5539b202fe20 core and msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40@6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2 vector with no EXL3 loader; the top-level model/model_revision also key the runtime-cache leaf and are intentionally frozen. Recipe unchanged.",
+      "since": "2026-12-20"
     }
   ],
   "lint_baseline": {
