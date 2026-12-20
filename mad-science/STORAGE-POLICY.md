@@ -315,6 +315,34 @@ module's own docstring.
 `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` @ `6c01ac37…` → `…-8eb59bfe`; @ *no revision* →
 `…-ca6f25af`. Derive the leaf from that function before deleting anything here.
 
+### Executed 2026-12-20 — unpaired-bytes refusal cleared
+
+`item-8fe415379b97` could not admit
+`local-inference-lab/Qwen3.8-Flash-Next-NVFP4` @
+`c7905098299b9db92f4fa6814759be6e609632f7` (110,091,566,076 bytes) because the
+ledger recorded zero unpaired bytes. The head and nodes reclaimed retired and
+superseded runtime caches and unreferenced Docker images without touching live
+arms or `preauthorized` caches, and the factory recorded every removal with a
+measured `df -B1` delta:
+
+| receipt | subject | freed bytes |
+|---|---|---:|
+| `retire:xing4.1-preview-285b-a17b-nvfp4-tp4-sglang@2780250c8170511fff212e3506420bd08f68712e` | `XingChen-AGI/Xing4.1-Preview-NVFP4` | 184,173,985,792 |
+| `reclaim-20261220-sparkarena-dsv41-flare` | `sparkarena/DeepSeek-V4.1-Flash-1214-FLARE` | 244,842,496 |
+| `reclaim-20261220-images-spark-383f` | `docker-images/spark-383f` | 77,804,113,920 |
+| `reclaim-20261220-runtime-spark-ec1d` | `sparkrun-runtime/spark-ec1d` | 41,823,944,704 |
+| `reclaim-20261220-images-spark-41e1` | `docker-images/spark-41e1` | 45,056 |
+| `reclaim-20261220-images-spark-d325` | `docker-images/spark-d325` | 16,384 |
+| `reclaim-20261220-dangling-spark-d325` | `docker-images/spark-d325-dangling` | 303,104 |
+| `reclaim-20261220-images-spark-ec1d` | `docker-images/spark-ec1d` | 63,549,440 |
+| `reclaim-20261220-images-spark-3578` | `docker-images/spark-3578` | 63,549,440 |
+| `reclaim-20261220-images-spark-324e` | `docker-images/spark-324e` | 63,549,440 |
+
+Those ten rows total 304,237,899,776 bytes. `autofactory storage status` after the
+reclaim reported 304,237,899,776 unpaired bytes, no sentinel, measured pool use
+of 16,932,698,849,280 bytes against the unchanged 19,000,000,000,000-byte
+target, and `storage-budget.json` unchanged.
+
 ---
 
 ## 3. Per-node cache budget, and what enforces it
