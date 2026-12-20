@@ -2310,11 +2310,7 @@ def _apply_authoring(
                 ):
                     expected_model_repo = ""
                     expected_model_revision = ""
-        render_nodes = (
-            max(item.node_cost, _recipe_min_nodes(root, recipe_path))
-            if runtime_item
-            else item.node_cost
-        )
+        render_nodes = max(item.node_cost, _recipe_min_nodes(root, recipe_path))
 
         def _validate() -> Any:
             return ws.validate_artifacts(
@@ -2483,11 +2479,9 @@ def _apply_authoring(
         published["pr_url"] = pr.pr_url
     boot_removals: tuple[str, ...] = ()
     if payload["request_boot"]:
-        boot_nodes = item.node_cost
-        if item.kind is ItemKind.RUNTIME:
-            boot_nodes = max(
-                boot_nodes, _recipe_min_nodes(root, payload["verification_recipe"])
-            )
+        boot_nodes = max(
+            item.node_cost, _recipe_min_nodes(root, payload["verification_recipe"])
+        )
         support_updates["verification_boot"] = {
             "recipe_path": payload["verification_recipe"],
             "node_cost": boot_nodes,
@@ -3077,6 +3071,7 @@ def _boot_legs(boot: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "label": "",
                 "recipe_path": str(boot.get("recipe_path") or "").strip(),
+                "node_cost": boot.get("node_cost"),
                 "overrides": overrides,
                 "opts": _opts_from(overrides),
             }
@@ -3103,6 +3098,7 @@ def _boot_legs(boot: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "label": label,
                 "recipe_path": str(leg.get("recipe_path") or "").strip(),
+                "node_cost": leg.get("node_cost", boot.get("node_cost")),
                 "overrides": overrides,
                 "opts": _opts_from(overrides),
             }
@@ -3537,25 +3533,17 @@ def _run_support_boot_leg(
         return _BootOutcome(status="failed", error_class="boot_refused", error="boot request has no recipe_path")
     boot_nodes = boot.get("node_cost")
     effective_nodes = item.node_cost if boot_nodes is None else int(boot_nodes)
-    if item.kind is ItemKind.RUNTIME:
-        # A runtime pin verifies the authored arm, whose min_nodes can exceed the
-        # runtime's own floor; the recorded boot shape is that arm's node count.
-        if effective_nodes < item.node_cost:
-            return _BootOutcome(
-                status="failed",
-                error_class="boot_refused",
-                error=(
-                    f"boot request asks for {effective_nodes} nodes but the item "
-                    f"needs at least {item.node_cost}"
-                ),
-            )
-    elif effective_nodes != item.node_cost:
+    # A support recipe can need more nodes than the item's recorded floor: a
+    # maintenance-source model card keeps node_cost=1 while targeting a multi-node
+    # recipe, and a runtime pin verifies its authored arm. The recorded boot shape
+    # is that recipe's node count; only a request below the item floor is refused.
+    if effective_nodes < item.node_cost:
         return _BootOutcome(
             status="failed",
             error_class="boot_refused",
             error=(
-                f"boot request asks for {boot_nodes} nodes but the item shape is "
-                f"{item.node_cost}"
+                f"boot request asks for {effective_nodes} nodes but the item "
+                f"needs at least {item.node_cost}"
             ),
         )
     if recipe_path.startswith("/") or "\\" in recipe_path or any(
@@ -3565,6 +3553,9 @@ def _run_support_boot_leg(
 
     effective_repo = Path(str(support.get("workspace_path") or repo_dir))
     recipe_file = effective_repo / recipe_path
+    effective_nodes = max(
+        effective_nodes, _recipe_min_nodes(effective_repo, recipe_path)
+    )
     transport = getattr(executor, "_transport", None)
 
     # Missing checkpoint resolved before any lease: wait on a deduped asset card.

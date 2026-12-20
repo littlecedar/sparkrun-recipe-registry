@@ -59,7 +59,12 @@ from autofactory.pipeline.support import (
 )
 from autofactory.scheduler import FactoryScheduler
 from tests.support import make_test_fleet_config
-from tests.test_workspace import _git, _init_bare_and_source, _write_fake_sparkrun
+from tests.test_workspace import (
+    _git,
+    _init_bare_and_source,
+    _write_fake_sparkrun,
+    _write_host_check_sparkrun,
+)
 from autofactory.workspace import IsolatedWorkspace, PublishedPR, WorkspaceError
 
 
@@ -982,6 +987,60 @@ class SupportPipelineTests(unittest.TestCase):
         support = self.db.get_item(item.id).spec["support"]
         self.assertEqual(support["verification_boot"]["node_cost"], 2)
         self.assertTrue(support["last_validation"]["ok"])
+
+    def test_maintenance_model_validates_and_boots_on_the_recipe_shape(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(
+            "model: deepseek-ai/DeepSeek-V4.1-Flash-1214\n"
+            "min_nodes: 4\n"
+            "max_nodes: 4\n"
+            "runtime: flare-glp\n"
+            "defaults:\n"
+            "  tensor_parallel: 4\n",
+            encoding="utf-8",
+        )
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add pinned recipe")
+        _git(src, "push", "origin", "main")
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_host_check_sparkrun(self.tmp / "sparkrun", 4)),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Decline maintenance finding",
+            track=Track.SUPPORT,
+            source="maintenance",
+            stage=Stage.AUTHORING,
+            model_repo="hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1",
+            recipe_path="recipes/explore/example.yaml",
+            node_cost=1,
+        )
+        item = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["tools/recipe-updates-accepted.json"],
+                "summary": "decline the maintenance finding",
+                "request_boot": True,
+                "verification_recipe": "recipes/explore/example.yaml",
+                "reason": "the recipe stays pinned",
+            },
+            write_recipe=(
+                "tools/recipe-updates-accepted.json",
+                '{"accepted": [], "lint_baseline": {}}\n',
+            ),
+        )
+        self.assertTrue(res.ok, res.error)
+        support = self.db.get_item(item.id).spec["support"]
+        self.assertTrue(support["last_validation"]["ok"])
+        self.assertEqual(support["verification_boot"]["node_cost"], 4)
 
     def test_authoring_one_file_change_creates_exactly_one_branch(self) -> None:
         bare, src, cfg, item, res = self._authoring_run()
@@ -3366,11 +3425,20 @@ class SupportPipelineTests(unittest.TestCase):
         )
         self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
 
-    def _boot_fixture(self, *, node_cost: int = 1):
+    def _boot_fixture(
+        self,
+        *,
+        node_cost: int = 1,
+        recipe_min_nodes: int | None = None,
+        boot_node_cost: int | None = None,
+    ):
         bare, src = _init_bare_and_source(self.tmp)
         recipe = src / "recipes" / "explore" / "example.yaml"
         recipe.parent.mkdir(parents=True, exist_ok=True)
-        recipe.write_text("model: org/example\n", encoding="utf-8")
+        recipe_text = "model: org/example\n"
+        if recipe_min_nodes is not None:
+            recipe_text += f"min_nodes: {recipe_min_nodes}\n"
+        recipe.write_text(recipe_text, encoding="utf-8")
         _git(src, "add", ".")
         _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add recipe")
         cfg = _cfg(self.tmp)
@@ -3384,7 +3452,9 @@ class SupportPipelineTests(unittest.TestCase):
                 "support": {
                     "verification_boot": {
                         "recipe_path": "recipes/explore/example.yaml",
-                        "node_cost": node_cost,
+                        "node_cost": (
+                            node_cost if boot_node_cost is None else boot_node_cost
+                        ),
                     }
                 }
             },
@@ -3601,6 +3671,43 @@ class SupportPipelineTests(unittest.TestCase):
         )
         self.assertIsNone(outcome)
         self.assertEqual(self.db.list_items(kind=ItemKind.ASSET), [])
+
+    def test_verifying_boot_accepts_a_recipe_shape_above_the_item_floor(self) -> None:
+        cfg, item = self._boot_fixture(
+            node_cost=1, recipe_min_nodes=4, boot_node_cost=4
+        )
+        executor = _RecordingBootExecutor()
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "pass",
+                "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                "reason": "the boot is healthy",
+            },
+            lease_manager=LeaseManager(self.db, make_test_fleet_config()),
+            executor=executor,
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(len(executor.seen_nodes), 1)
+        self.assertEqual(len(executor.seen_nodes[0]), 4)
+
+    def test_verifying_boot_uses_the_recipe_floor_for_a_stale_recorded_shape(self) -> None:
+        cfg, item = self._boot_fixture(node_cost=1, recipe_min_nodes=4)
+        executor = _RecordingBootExecutor()
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "pass",
+                "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                "reason": "the boot is healthy",
+            },
+            lease_manager=LeaseManager(self.db, make_test_fleet_config()),
+            executor=executor,
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(len(executor.seen_nodes[0]), 4)
 
     def test_verifying_boot_reserves_free_nodes_without_an_approval(self) -> None:
         cfg, item = self._boot_fixture(node_cost=4)
