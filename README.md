@@ -146,6 +146,7 @@ Lane doc: [`recipes/qwen4/README.md`](recipes/qwen4/README.md).
 | qwen4-35b-a3b-q4km-mtp-llamacpp | 🚀 | 72.3 | 106.4 | 116.1 | 98.0 | — | — | 1 | [Model](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF) |
 | qwen4-35b-a3b-nvfp4-mtp-sglang | 🚀 | 63.9 | 110.4 | 200.4 | 223.6 | — | 65% | 2 | [Model](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) |
 | zz-qwen3.8-flash-next-ud-q3k-xl-llamacpp | 🐢 | 32.3 | 43.4 | 42.9 | 47.8 | 83GB | — | 1 | [Model](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) |
+| qwen4-35b-a3b-nvfp4-dflash2-sglang | 🚀 | 61.1 | 94.9 | 133.8 | 123.8 | — | — | 1 | [Model](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) |
 
 * _The solo row's C10 sits below C5 because `max_num_seqs: 8` binds at ten streams, not because the KV pool is short._
 
