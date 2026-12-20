@@ -130,11 +130,17 @@ try:
 except Exception as exc:
     print(f"engram-cache-leg: unreadable {path}: {exc}", file=sys.stderr)
     sys.exit(1)
-ok = bool(result.get("ok")) and result.get("error") is None
+run_ok = bool(result.get("ok")) and result.get("error") is None
+valid = result.get("valid") is True
+ok = run_ok and valid
 summary = result.get("summary") or {}
 safety = result.get("safety") or {}
-print(f"engram-cache-leg: ok={ok} leg={result.get('leg')} cache={result.get('cache_size')} "
+ratios = [f"pass{p['pass']}={p.get('lookups_per_prompt_token', 0):.2f}"
+          for p in (result.get("validation") or {}).get("pass_lookup_ratios", [])]
+print(f"engram-cache-leg: ok={ok} valid={result.get('valid')} leg={result.get('leg')} "
+      f"cache={result.get('cache_size')} "
       f"hit_rate={summary.get('hit_rate')} misses={summary.get('misses')} "
+      f"lookups_per_token=[{','.join(ratios)}] "
       f"floor_gib={safety.get('min_floor_gib')} "
       f"production_floor_gib={safety.get('min_production_floor_gib')} "
       f"min_mem_available_gib={safety.get('min_mem_available_gib')} "
