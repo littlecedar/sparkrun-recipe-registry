@@ -10,6 +10,15 @@ only `-o embedding_table_cache_size=<value>`. The recipe defaults were unchanged
 during the sweep. Every sweep and geometry measurement below ran at
 `max_num_seqs: 10`; the shipped recipe now sets `max_num_seqs: 16`.
 
+> **Deterministic follow-up (2026-12-20):** these t28/t40 sweeps reused llama-benchy's
+> self-repeating ladder, so warm hit rate was about 99.5% at every cache size. Cache sizing
+> now rests on the fixed-prompt profile in
+> [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md): its 7-leg sweep measured
+> fill hit rate 22.88% at 1 GiB rising to 46.53% at 12 GiB and moved the shipped recipe to
+> `embedding_table_cache_size: 12GiB` (minimum MemAvailable 9.88 GiB against the 8.15 GiB
+> production floor). The 1 GiB retention verdict below is historical for the repeating
+> workload.
+
 ## Method
 
 - **Passes:** every leg has a cold/first pass at fresh boot (run-arm canonical depth-0 ladder
@@ -434,6 +443,10 @@ does not track row-cache size; the raw scenario status counts are preserved here
 **Retain the current recipe default `embedding_table_cache_size: 1GiB`.** No higher cache
 value produced a repeatable c10 throughput gain in the ABBA contrast, and 0 is clearly worse.
 The sweep changes no recipe default, index, or production state.
+
+Cache-size sizing was superseded on 2026-12-20 by the deterministic profile in
+[`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md), which set the shipped
+cache to `12GiB`; this verdict remains historical for the self-repeating workload.
 
 - **0 is rejected.** With the row cache and prefetch disabled, warm c10 was 192.0 t/s and warm
   depth8192 c10 was 172.7 t/s, below every nonzero candidate; cumulative disk traffic reached

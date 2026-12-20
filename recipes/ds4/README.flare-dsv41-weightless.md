@@ -407,7 +407,7 @@ access-gated: accept their access terms for the HF account whose token the
 launch uses; do not bypass gating.
 
 The recipe keeps Engram disk-backed (`embedding_table_storage: disk`) with a
-`1GiB` row cache (`embedding_table_cache_size: 1GiB`), resident scales
+`12GiB` row cache (`embedding_table_cache_size: 12GiB`), resident scales
 (`embedding_table_resident_scales: true`, about 1.4 GiB host RAM per rank), and
 one disk worker (`embedding_table_workers: 1`); prefetch remains at its engine
 default. The shipped recipe sets scheduler concurrency `max_num_seqs: 16`.
@@ -416,7 +416,9 @@ table costs 22.89 GiB per rank to promote, above the safe headroom measured at
 c10, so the recipe stays on `disk`. The 2026-12-19 row-cache sweep, the
 2026-12-20 Engram RAM A/B sweep that retained these settings, and the hybrid
 geometry check are in
-[FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md); those sweeps and
+[FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md), and the deterministic
+cache-profile sweep is in
+[FLARE-ENGRAM-CACHE-PROFILE.md](FLARE-ENGRAM-CACHE-PROFILE.md); those sweeps and
 the geometry check were measured at `max_num_seqs: 10`, before the shipped
 recipe was raised to 16.
 
@@ -727,9 +729,12 @@ steered refusal behaviour is a pre-shipping risk for the owner to review.
 
 The ten-leg row-cache sweep was measured at `max_num_seqs: 10` and
 `embedding_table_cache_size: 1GiB` (the shipped recipe now sets
-`max_num_seqs: 16`; the sweep tables stay labeled c10). It is in
-[FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md); it retains the
-`1GiB` default and records the steered-refusal findings as a pre-shipping risk.
+`max_num_seqs: 16` and, after the 2026-12-20 deterministic sweep in
+[FLARE-ENGRAM-CACHE-PROFILE.md](FLARE-ENGRAM-CACHE-PROFILE.md),
+`embedding_table_cache_size: 12GiB`; the sweep tables stay labeled c10). It is in
+[FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md); it retained `1GiB`
+for the self-repeating workload and records the steered-refusal findings as a
+pre-shipping risk.
 The sweep measured throughput on the primary unsteered name
 `deepseek-ai/DeepSeek-V4.1-Flash-1214` only. Its 1GiB baseline screen leg
 (`1g`) reports depth-0 `tg` throughput in the report's Cold / first-pass
