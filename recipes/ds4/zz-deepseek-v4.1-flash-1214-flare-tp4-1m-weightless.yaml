@@ -80,7 +80,7 @@ defaults:
   embedding_table_storage: disk
   embedding_table_cache_size: 1GiB
   embedding_table_resident_scales: true
-  embedding_table_workers: 4
+  embedding_table_workers: 1
   max_num_seqs: 10
   served_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214
   steered_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless
