@@ -749,6 +749,31 @@ probe returned `rc=9` for those safety rows only. Details and provenance are in
 [FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md)
 §Official non-GLP Flare baseline comparison.
 
+## Declined updates
+
+### Finding `47a8575ba467` — HTR-W1.1-1.55v2 (declined)
+
+Check D proposed replacing the top-level model in
+`zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` with
+`hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.55v2`
+@ `c1cf028313c84f4bb3489a7f40bbe55adc8f77c1`. Declined: the candidate is a
+modular 1.5518 bpw HTR-W1.1 pack for a single 128 GB AMD Strix Halo (gfx1151)
+host (quarter-bit fractional trellis routed MoE, custom `encoding/encoding.py`,
+`dense/`, `draft/`, `engram_ssd/*.lm4`, `hessians_dense/`, and
+`alloc_plan.json`), not a standard fp8 checkpoint. Its `fp8` config/tag is a
+class-D false positive, and `flare-glp` on 4x GB10 SM121 cannot load the Strix
+Halo HTR format. The recipe serves
+`littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless`
+@ `94496e4adea3256a4b9f873fb67c5539b202fe20` through `flare_glp.source`; its
+top-level `model:`/`model_revision:` intentionally fix sparkrun's
+runtime-cache leaf (see §Architecture and fixed inputs), and served aliases
+come from `defaults.served_model_name` and `defaults.steered_model_name`.
+Repointing would desync metadata and prefetch unusable weights without
+changing the served core. The target recipe
+`zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` is unchanged.
+Tombstone:
+[`attic/ds4/zz-declined-deepseek-v4.1-flash-1214-htr-w1.1-1.55v2.yaml`](../../attic/ds4/zz-declined-deepseek-v4.1-flash-1214-htr-w1.1-1.55v2.yaml).
+
 ## Production qualification gates
 
 A script exit code or successful HTTP response is not a production
