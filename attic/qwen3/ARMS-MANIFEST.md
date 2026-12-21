@@ -92,5 +92,5 @@ Frozen ranked list `retire-949b4908.json` (`tools/retire-select.py --json --now 
 
 Operator-selected retirement batch `retire-abac56e6a401` (lane selection `qwen3`, operator note `Retiring qwen3 lane`); this emptied the shipped qwen3 lane. Each line is the authoritative ranked row (score · evidence · verdict · model GB · family) and the batch provenance.
 
-- `recipes/qwen3/qwen3-coder-next-int4-autoround-vllm.yaml` → `attic/qwen3/qwen3-coder-next-int4-autoround-vllm.yaml` — 31.2 · 2026-12-02T07:39:59Z · verdict unknown · 0.0 GB · Qwen3-Coder-Next. Retired 2026-12-21 in batch `retire-abac56e6a401`; operator note: `Retiring qwen3 lane`.
+- `recipes/qwen3/qwen3-coder-next-int4-autoround-vllm.yaml` → `attic/qwen3/qwen3-coder-next-int4-autoround-vllm.yaml` — 31.3 · 2026-12-02T07:39:59Z · verdict unknown · 0.0 GB · Qwen3-Coder-Next. Retired 2026-12-21 in batch `retire-abac56e6a401`; operator note: `Retiring qwen3 lane`.
 - `recipes/qwen3/zz-daisyrose-27b-bf16-thinking-sglang.yaml` → `attic/qwen3/zz-daisyrose-27b-bf16-thinking-sglang.yaml` — 39.0 · 2026-12-15T20:50:31Z · verdict unknown · 0.0 GB · DaisyRose-27B. Retired 2026-12-21 in batch `retire-abac56e6a401`; operator note: `Retiring qwen3 lane`.
