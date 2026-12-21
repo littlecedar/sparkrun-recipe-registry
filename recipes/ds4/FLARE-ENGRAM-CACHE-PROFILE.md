@@ -341,29 +341,30 @@ the retracted pass 2; the fill-pass table below is the cache-sizing evidence.
 
 ### Fill pass (pass 1, cold working-set evidence)
 
-| Cache | Hit rate | Delta vs 0 (pp) | Gain/GiB (pp) | Hits | Misses | Miss/prompt tok | Evictions | Resident / capacity rows | Disk reads | Disk GiB | Wait s | IOPS | MiB/s | Mean / p95 latency ms | Prompt tok/s |
-|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
-| 0 | n/a* | n/a | n/a | n/a* | n/a* | n/a* | 0 | 0 / 0 | 100,673,332 | 386.1770 | 4587.220 | 29,176.4 | 114.60 | 31,988.2 / 37,067.0 | 2,812 |
-| 1GiB | 22.878% | +22.878 | 22.88 | 23,209,391 | 78,239,830 | 8.062 | 27,460,530 | 3,712,140 / 3,712,140 | 78,626,751 | 301.3671 | 3566.292 | 26,881.0 | 105.50 | 27,254.7 / 31,856.7 | 3,318 |
-| 2GiB | 28.208% | +28.208 | 14.10 | 28,621,498 | 72,844,495 | 7.506 | 33,277,425 | 7,546,928 / 7,546,928 | 73,571,377 | 281.9187 | 3336.178 | 26,214.6 | 102.86 | 26,243.2 / 30,243.4 | 3,458 |
-| 4GiB | 34.868% | +34.868 | 8.72 | 35,381,963 | 66,091,583 | 6.810 | 33,329,148 | 15,216,512 / 15,216,512 | 66,607,118 | 255.1500 | 3018.723 | 25,170.6 | 98.73 | 24,996.8 / 29,361.7 | 3,667 |
-| 8GiB | 42.763% | +42.763 | 5.35 | 43,368,228 | 58,047,714 | 5.981 | 21,879,807 | 30,541,370 / 30,555,688 | 58,209,933 | 222.9049 | 2677.968 | 23,587.0 | 92.49 | 23,354.1 / 28,478.8 | 3,932 |
-| 12GiB | 46.533% | +46.533 | 3.88 | 47,203,699 | 54,238,077 | 5.589 | 8,672,143 | 44,631,943 / 45,894,856 | 54,442,905 | 208.4440 | 2496.125 | 22,961.2 | 90.02 | 22,550.1 / 27,422.1 | 4,093 |
+| Cache | Min MemAvailable GiB | Hit rate | Delta vs 0 (pp) | Gain/GiB (pp) | Hits | Misses | Miss/prompt tok | Evictions | Resident / capacity rows | Disk reads | Disk GiB | Wait s | IOPS | MiB/s | Mean / p95 latency ms | Prompt tok/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 21.6719 | n/a* | n/a | n/a | n/a* | n/a* | n/a* | 0 | 0 / 0 | 100,673,332 | 386.1770 | 4587.220 | 29,176.4 | 114.60 | 31,988.2 / 37,067.0 | 2,812 |
+| 1GiB | 20.7587 | 22.878% | +22.878 | 22.88 | 23,209,391 | 78,239,830 | 8.062 | 27,460,530 | 3,712,140 / 3,712,140 | 78,626,751 | 301.3671 | 3566.292 | 26,881.0 | 105.50 | 27,254.7 / 31,856.7 | 3,318 |
+| 2GiB | 19.7685 | 28.208% | +28.208 | 14.10 | 28,621,498 | 72,844,495 | 7.506 | 33,277,425 | 7,546,928 / 7,546,928 | 73,571,377 | 281.9187 | 3336.178 | 26,214.6 | 102.86 | 26,243.2 / 30,243.4 | 3,458 |
+| 4GiB | 17.7107 | 34.868% | +34.868 | 8.72 | 35,381,963 | 66,091,583 | 6.810 | 33,329,148 | 15,216,512 / 15,216,512 | 66,607,118 | 255.1500 | 3018.723 | 25,170.6 | 98.73 | 24,996.8 / 29,361.7 | 3,667 |
+| 8GiB | 13.7984 | 42.763% | +42.763 | 5.35 | 43,368,228 | 58,047,714 | 5.981 | 21,879,807 | 30,541,370 / 30,555,688 | 58,209,933 | 222.9049 | 2677.968 | 23,587.0 | 92.49 | 23,354.1 / 28,478.8 | 3,932 |
+| 12GiB | 9.8822 | 46.533% | +46.533 | 3.88 | 47,203,699 | 54,238,077 | 5.589 | 8,672,143 | 44,631,943 / 45,894,856 | 54,442,905 | 208.4440 | 2496.125 | 22,961.2 | 90.02 | 22,550.1 / 27,422.1 | 4,093 |
 
 \* At cache size 0 the row cache is disabled, so the engine exposes zero hit/miss counters
 and no hit rate (`n/a`); `compare` normalizes that baseline to 0% for `Delta` and gain/GiB.
-The 11 GiB leg failed during fill and has no pass row.
+The 11 GiB leg failed during fill and has no pass row. `Min MemAvailable GiB` is the
+per-leg receipt minimum from the safety summary (across both passes).
 
 ### Steady pass (pass 2), retracted (prefix-cache-served)
 
-| Cache | Elapsed s | Hit rate | Hits | Misses | Miss/prompt tok | Disk reads | Disk GiB | Mean latency ms | Prompt tok/s |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0 | 13.31 | n/a* | n/a* | n/a* | n/a* | 241,151 | 0.9226 | 598.3 | 60,792 |
-| 1GiB | 10.05 | 25.485% | 50,978 | 149,054 | 0.184 | 148,493 | 0.5679 | 587.5 | 80,492 |
-| 2GiB | 11.98 | 35.216% | 108,629 | 199,835 | 0.247 | 204,858 | 0.7843 | 670.2 | 67,520 |
-| 4GiB | 8.95 | 47.362% | 85,906 | 95,476 | 0.118 | 95,186 | 0.3638 | 552.9 | 90,422 |
-| 8GiB | 8.99 | 68.027% | 160,108 | 75,253 | 0.093 | 75,080 | 0.2868 | 574.8 | 90,011 |
-| 12GiB | 8.92 | 90.329% | 261,294 | 27,975 | 0.035 | 33,758 | 0.1288 | 627.3 | 90,688 |
+| Cache | Min MemAvailable GiB | Elapsed s | Hit rate | Hits | Misses | Miss/prompt tok | Disk reads | Disk GiB | Mean latency ms | Prompt tok/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 21.6719 | 13.31 | n/a* | n/a* | n/a* | n/a* | 241,151 | 0.9226 | 598.3 | 60,792 |
+| 1GiB | 20.7587 | 10.05 | 25.485% | 50,978 | 149,054 | 0.184 | 148,493 | 0.5679 | 587.5 | 80,492 |
+| 2GiB | 19.7685 | 11.98 | 35.216% | 108,629 | 199,835 | 0.247 | 204,858 | 0.7843 | 670.2 | 67,520 |
+| 4GiB | 17.7107 | 8.95 | 47.362% | 85,906 | 95,476 | 0.118 | 95,186 | 0.3638 | 552.9 | 90,422 |
+| 8GiB | 13.7984 | 8.99 | 68.027% | 160,108 | 75,253 | 0.093 | 75,080 | 0.2868 | 574.8 | 90,011 |
+| 12GiB | 9.8822 | 8.92 | 90.329% | 261,294 | 27,975 | 0.035 | 33,758 | 0.1288 | 627.3 | 90,688 |
 
 The steady pass replayed the exact fill prompt texts, so the engine's prefix/snapshot cache
 served it in 8.9-13.3 s with only 0.13-0.92 GiB of disk reads (versus 386.18 GiB in the
@@ -382,8 +383,10 @@ receipt records `ok=false` and `guard_triggered=true`. Because the guard fired a
 is incomplete, 11 GiB is recorded as failed, not as a valid curve point or ship basis.
 The swap trigger was an unauthorized guard added to the sampler and has since been
 removed from `tools/engram-cache-leg.sh`, `tools/engram-cache-profile.py` and the head
-`mem-sampler.sh`. Swap drop is recorded in receipts but does not stop or fail a leg. The
-11 GiB leg will be re-run under the memory-floor-only guard; rerun results are pending.
+`mem-sampler.sh`. Swap drop is recorded in receipts but does not stop or fail a leg. This
+failure was guard-only; only the 8 GiB and 11 GiB warm legs will be re-run under the
+memory-floor-only guard (the other five warm arms, 0/1/2/4/12 GiB, stay as measured), with
+rerun results pending.
 
 `engram-cache-profile.py compare` with the current lookup guard marks every pass-2 row in
 this run `INVALID` (0.22-0.38 lookups/prompt token, 0.021x-0.036x fill coverage) and exits
@@ -430,8 +433,9 @@ in the rank-0 scrape, so the launch-log plan is the KV evidence. The fill hit ra
 the first sweep within 0.05 pp at the shared points (22.90 vs 22.88 at 1 GiB, 28.00 vs
 28.21 at 2 GiB, 34.70 vs 34.87 at 4 GiB, 46.55 vs 46.53 at 12 GiB). The 8 GiB and 11 GiB
 legs failed only because the unauthorized swap-growth trigger was armed; swap drop is now
-recorded but is not a guard. Both legs will be re-run under the memory-floor-only guard,
-with rerun results pending.
+recorded but is not a guard. Only the 8 GiB and 11 GiB warm legs will be re-run under the
+memory-floor-only guard; the other five arms (0/1/2/4/12 GiB) stay as measured, and rerun
+results are pending.
 
 ### Per-leg summary and safety
 
@@ -448,26 +452,28 @@ with rerun results pending.
 \* At cache size 0 the row cache is disabled, so counters stay zero and hit rate is `n/a`;
 `compare` normalizes that baseline to 0% for `Delta` and gain/GiB. The failed 8 GiB and
 11 GiB legs have no pass rows because the guard stopped the boot during pass 1.
+`Min MemAvailable GiB` is the per-leg receipt minimum from the safety summary (across both
+passes).
 
 ### Fill pass (pass 1, valid cold curve)
 
-| Cache | Hit rate | Delta vs 0 (pp) | Gain/GiB (pp) | Hits | Misses | Miss/prompt tok | Evictions | Resident / capacity rows | Disk reads | Disk GiB | Wait s | IOPS | MiB/s | Mean / p95 latency ms | Prompt tok/s | lookups/tok | vs_fill | valid |
-|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 0 | n/a* | n/a | n/a | n/a* | n/a* | n/a* | 0 | 0 / 0 | 100,638,494 | 386.0486 | 4575.029 | 29,239.1 | 114.85 | 32,092.9 / 37,236.6 | 2,820 | 10.370 | 1.000 | yes |
-| 1GiB | 22.900% | +22.900 | 22.90 | 23,230,351 | 78,210,648 | 8.059 | 27,487,997 | 3,712,140 / 3,712,140 | 78,620,490 | 301.3380 | 3597.294 | 26,858.0 | 105.41 | 27,630.8 / 31,628.6 | 3,315 | 10.453 | 1.000 | yes |
-| 2GiB | 27.997% | +27.997 | 14.00 | 28,407,252 | 73,057,819 | 7.528 | 33,101,076 | 7,546,928 / 7,546,928 | 73,577,338 | 281.9399 | 3403.069 | 25,975.9 | 101.93 | 26,308.0 / 30,596.9 | 3,426 | 10.455 | 1.000 | yes |
-| 4GiB | 34.703% | +34.703 | 8.68 | 35,202,982 | 66,238,598 | 6.826 | 33,256,784 | 15,216,512 / 15,216,512 | 66,601,014 | 255.1327 | 3077.938 | 24,904.6 | 97.69 | 25,126.7 / 29,653.3 | 3,629 | 10.453 | 1.000 | yes |
-| 12GiB | 46.548% | +46.548 | 3.88 | 47,209,528 | 54,211,066 | 5.586 | 8,676,819 | 44,632,214 / 45,894,856 | 54,442,275 | 208.4438 | 2527.960 | 22,785.0 | 89.33 | 22,469.4 / 28,104.7 | 4,062 | 10.451 | 1.000 | yes |
+| Cache | Min MemAvailable GiB | Hit rate | Delta vs 0 (pp) | Gain/GiB (pp) | Hits | Misses | Miss/prompt tok | Evictions | Resident / capacity rows | Disk reads | Disk GiB | Wait s | IOPS | MiB/s | Mean / p95 latency ms | Prompt tok/s | lookups/tok | vs_fill | valid |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 21.7004 | n/a* | n/a | n/a | n/a* | n/a* | n/a* | 0 | 0 / 0 | 100,638,494 | 386.0486 | 4575.029 | 29,239.1 | 114.85 | 32,092.9 / 37,236.6 | 2,820 | 10.370 | 1.000 | yes |
+| 1GiB | 20.7253 | 22.900% | +22.900 | 22.90 | 23,230,351 | 78,210,648 | 8.059 | 27,487,997 | 3,712,140 / 3,712,140 | 78,620,490 | 301.3380 | 3597.294 | 26,858.0 | 105.41 | 27,630.8 / 31,628.6 | 3,315 | 10.453 | 1.000 | yes |
+| 2GiB | 19.7031 | 27.997% | +27.997 | 14.00 | 28,407,252 | 73,057,819 | 7.528 | 33,101,076 | 7,546,928 / 7,546,928 | 73,577,338 | 281.9399 | 3403.069 | 25,975.9 | 101.93 | 26,308.0 / 30,596.9 | 3,426 | 10.455 | 1.000 | yes |
+| 4GiB | 17.8183 | 34.703% | +34.703 | 8.68 | 35,202,982 | 66,238,598 | 6.826 | 33,256,784 | 15,216,512 / 15,216,512 | 66,601,014 | 255.1327 | 3077.938 | 24,904.6 | 97.69 | 25,126.7 / 29,653.3 | 3,629 | 10.453 | 1.000 | yes |
+| 12GiB | 9.9496 | 46.548% | +46.548 | 3.88 | 47,209,528 | 54,211,066 | 5.586 | 8,676,819 | 44,632,214 / 45,894,856 | 54,442,275 | 208.4438 | 2527.960 | 22,785.0 | 89.33 | 22,469.4 / 28,104.7 | 4,062 | 10.451 | 1.000 | yes |
 
 ### Warm-reuse steady pass (pass 2, valid)
 
-| Cache | Elapsed s | Hit rate | Delta vs 0 (pp) | Gain/GiB (pp) | Hits | Misses | Miss/prompt tok | Evictions | Resident / capacity rows | Disk reads | Disk GiB | Wait s | IOPS | MiB/s | Mean / p95 latency ms | Prompt tok/s | lookups/tok | vs_fill | valid |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 0 | 290.4 | n/a* | n/a | n/a | n/a* | n/a* | n/a* | 0 | 0 / 0 | 8,421,267 | 32.3049 | 387.092 | 29,000.9 | 113.92 | 32,330.7 / 36,964.7 | 2,793 | 10.383 | 1.001 | yes |
-| 1GiB | 240.5 | 25.075% | +25.075 | 25.08 | 2,130,055 | 6,364,678 | 7.847 | 1,624,534 | 3,712,140 / 3,712,140 | 6,396,118 | 24.5125 | 290.688 | 26,591.8 | 104.36 | 27,479.9 / 31,097.1 | 3,372 | 10.473 | 1.002 | yes |
-| 2GiB | 228.0 | 31.978% | +31.978 | 15.99 | 2,713,955 | 5,773,047 | 7.118 | 2,039,116 | 7,546,928 / 7,546,928 | 5,752,679 | 22.0400 | 267.476 | 25,230.4 | 98.98 | 25,310.8 / 29,533.7 | 3,557 | 10.464 | 1.001 | yes |
-| 4GiB | 201.5 | 45.082% | +45.082 | 11.27 | 3,825,891 | 4,660,544 | 5.746 | 2,224,485 | 15,216,512 / 15,216,512 | 4,646,017 | 17.7871 | 215.709 | 23,060.5 | 90.41 | 22,562.4 / 26,583.3 | 4,026 | 10.463 | 1.001 | yes |
-| 12GiB | 117.3 | 87.871% | +87.871 | 7.32 | 7,457,375 | 1,029,318 | 1.269 | 614,624 | 44,682,863 / 45,894,856 | 1,029,243 | 3.9293 | 50.060 | 8,774.0 | 34.30 | 13,249.0 / 15,098.7 | 6,914 | 10.463 | 1.001 | yes |
+| Cache | Min MemAvailable GiB | Elapsed s | Hit rate | Delta vs 0 (pp) | Gain/GiB (pp) | Hits | Misses | Miss/prompt tok | Evictions | Resident / capacity rows | Disk reads | Disk GiB | Wait s | IOPS | MiB/s | Mean / p95 latency ms | Prompt tok/s | lookups/tok | vs_fill | valid |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 21.7004 | 290.4 | n/a* | n/a | n/a | n/a* | n/a* | n/a* | 0 | 0 / 0 | 8,421,267 | 32.3049 | 387.092 | 29,000.9 | 113.92 | 32,330.7 / 36,964.7 | 2,793 | 10.383 | 1.001 | yes |
+| 1GiB | 20.7253 | 240.5 | 25.075% | +25.075 | 25.08 | 2,130,055 | 6,364,678 | 7.847 | 1,624,534 | 3,712,140 / 3,712,140 | 6,396,118 | 24.5125 | 290.688 | 26,591.8 | 104.36 | 27,479.9 / 31,097.1 | 3,372 | 10.473 | 1.002 | yes |
+| 2GiB | 19.7031 | 228.0 | 31.978% | +31.978 | 15.99 | 2,713,955 | 5,773,047 | 7.118 | 2,039,116 | 7,546,928 / 7,546,928 | 5,752,679 | 22.0400 | 267.476 | 25,230.4 | 98.98 | 25,310.8 / 29,533.7 | 3,557 | 10.464 | 1.001 | yes |
+| 4GiB | 17.8183 | 201.5 | 45.082% | +45.082 | 11.27 | 3,825,891 | 4,660,544 | 5.746 | 2,224,485 | 15,216,512 / 15,216,512 | 4,646,017 | 17.7871 | 215.709 | 23,060.5 | 90.41 | 22,562.4 / 26,583.3 | 4,026 | 10.463 | 1.001 | yes |
+| 12GiB | 9.9496 | 117.3 | 87.871% | +87.871 | 7.32 | 7,457,375 | 1,029,318 | 1.269 | 614,624 | 44,682,863 / 45,894,856 | 1,029,243 | 3.9293 | 50.060 | 8,774.0 | 34.30 | 13,249.0 / 15,098.7 | 6,914 | 10.463 | 1.001 | yes |
 
 ### Failures, compare and verdict
 
@@ -481,7 +487,8 @@ with rerun results pending.
   guard (since removed): `swap_growth base_SwapFree_kB=16739628 now_SwapFree_kB=16738460`
   (1,212 KiB). Minimum MemAvailable was 11.0479 GiB, above the floor, no earlyoom/OOM;
   the guard stopped the boot (`ok=false`, `valid=false`, `guard_triggered=true`). The
-  swap-trigger failure recurred (both legs will be re-run now the guard is removed).
+  swap-trigger failure recurred; only these two warm legs (8 GiB and 11 GiB) will be re-run
+  now the guard is removed, while the other five arms (0/1/2/4/12 GiB) stay as measured.
 - **12 GiB completed** cleanly after them: minimum MemAvailable 9.9496 GiB (per-rank
   9.95-10.38 GiB), max swap drop 368 KiB, no guard/OOM, KV auto-capped at 16 contexts /
   131072 pages, both passes `valid: true`.
