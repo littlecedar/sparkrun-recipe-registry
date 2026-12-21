@@ -19,7 +19,10 @@ Whenever system code changes are waiting for a restart, the sequence is:
 1. **Pause** the scheduler through the API as `autofactory-deploy`, recording whether it was
    paused already. When the queue is already paused, the deploy posts no pause at all: it leaves
    the operator's actor and reason untouched and records its drain fence under `drain` in
-   `deploy-state.json` instead.
+   `deploy-state.json` instead. The pause call is idempotent: if its HTTP request times out, the
+   deploy re-reads `/api/status` (falling back to `scheduler-state.json` and recent paused events)
+   and continues the drain only when the pause is attributed to `autofactory-deploy` with its
+   drain reason; any other pause or real HTTP error still refuses the restart.
 2. **Drain under a proven fence**: after the pause response, the drain requires two consecutive
    polls with no running stage run, then a short settle, then one more fence-and-zero check. Any
    stage run that *started after the pause* proves the dispatch fence failed: the command aborts
@@ -58,7 +61,9 @@ has local commits (a fast-forward is impossible).
 1. Pause the scheduler via `POST /api/scheduler/pause` (the prior paused state is recorded from
    `/api/status`). When the queue is already paused, no pause is posted: the operator's actor and
    reason stay exactly as they are, and the drain fence is recorded under `drain` in
-   `deploy-state.json`.
+   `deploy-state.json`. If the pause request times out, the deploy re-reads the scheduler state
+   (and paused events) and continues only when the pause is attributed to `autofactory-deploy`
+   with the requested drain reason; a real HTTP error or someone else's pause refuses the restart.
 2. Poll the state database until no stage run is live (`running` or `triage`) on two consecutive polls (every
    `AUTOFACTORY_DEPLOY_POLL_SECONDS`, default 15), settle for
    `AUTOFACTORY_DEPLOY_SETTLE_SECONDS` (default 2), then re-check the fence and the count. A run

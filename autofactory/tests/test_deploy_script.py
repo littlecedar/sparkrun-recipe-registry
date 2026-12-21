@@ -97,10 +97,17 @@ class _Handler(BaseHTTPRequestHandler):
             state["pauses"] += 1
             state["last_change"] = {
                 "action": "pause",
-                "actor": payload.get("actor"),
+                "actor": state.get("pause_timeout_actor") or payload.get("actor"),
                 "reason": payload.get("reason"),
             }
             state["pause_event"].set()
+            if state.get("pause_timeout_s"):
+                time.sleep(float(state["pause_timeout_s"]))
+                try:
+                    self._send({"paused": True, "actor": payload.get("actor")})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
             self._send({"paused": True, "actor": payload.get("actor")})
         elif self.path == "/api/scheduler/resume":
             state["paused"] = False
@@ -122,6 +129,7 @@ class StubAPI:
             "pause_event": threading.Event(),
             "last_change": None, "actors": [], "reasons": [],
             "state_dir": None, "marker_at_pause": None, "worktree": None,
+            "pause_timeout_s": None, "pause_timeout_actor": None,
             "tasks": [{
                 "name": "deploy-check", "enabled": True,
                 "next_run_at": time.time() + 3600,
@@ -456,6 +464,49 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn(f"{old[:12]}->{new[:12]}", pause_reason)
         self.assertEqual(resume_reason, "autofactory-deploy: activation complete")
         self.assertIn("resume: scheduler resumed", proc.stdout)
+
+    def test_pause_timeout_confirms_attributed_pause_and_continues_drain(self) -> None:
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        api.state["pause_timeout_s"] = 5.4
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            "pause: pause request timed out; scheduler state confirms the deploy's "
+            "pause; continuing drain",
+            proc.stdout,
+        )
+        self.assertIn("PASS:", proc.stdout)
+        self.assertEqual(api.state["pauses"], 1)
+        self.assertEqual(api.state["resumes"], 1)
+        state = json.loads(
+            (self.fx.state / "deploy-state.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(state["deployed_head"], new)
+        self.assertFalse((self.fx.state / "deploy-in-progress.json").exists())
+
+    def test_pause_timeout_without_deploy_attribution_refuses_restart(self) -> None:
+        self.fx.init_state()
+        old = self.fx.head()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        api.state["pause_timeout_s"] = 5.4
+        api.state["pause_timeout_actor"] = "operator"
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn(
+            "pause request timed out and the scheduler state does not confirm "
+            "an autofactory-deploy pause; refusing to restart",
+            proc.stdout,
+        )
+        self.assertEqual(api.state["resumes"], 0)
+        self.assertEqual(self.fx.head(), old)
+        self.assertFalse(log.exists(), "a non-deploy pause timeout restarted the daemon")
 
     def test_a_human_pause_taken_during_the_drain_is_not_resumed(self) -> None:
         self.fx.init_state()
