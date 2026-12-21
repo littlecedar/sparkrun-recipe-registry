@@ -21,7 +21,7 @@ only prepares the persistent container filesystem and optional API key:
 
 The `flare` image is built with the pinned Hyperflare source and
 `flare-glp-proxy` (`recipes/ds4/Dockerfile.flare-dsv41-weightless`). See
-[the Flare weightless runbook](../../README.flare-dsv41-weightless.md) and
+[the Flare weightless runbook](https://github.com/littlecedar/hyperflare-inference/blob/main/docs/flare-dsv41-weightless.md) and
 [the plugin install guide](../../FLARE-GLP-PLUGIN-INSTALL.md).
 
 ## Architecture
