@@ -2437,13 +2437,21 @@ class _PassStore:
 
 
 class _SleepyRunner(_FakeRunner):
-    def __init__(self, payload, *, delay: float, limit: float) -> None:
+    def __init__(
+        self, payload, *, delay: float, limit: float, clock: "_StepClock | None" = None
+    ) -> None:
         super().__init__(payload)
         self.delay = delay
+        self.clock = clock
         self.budget_store = _PassStore(limit)
 
     def run_stage(self, stage, **kwargs):
-        time.sleep(self.delay)
+        if self.clock is not None:
+            # Advance the injected clock instead of sleeping: setup time on a
+            # busy runner must not consume the deadline before the first decision.
+            self.clock.value += self.delay
+        else:
+            time.sleep(self.delay)
         return super().run_stage(stage, **kwargs)
 
 
@@ -2475,6 +2483,7 @@ class WatchPassDeadlineTests(_DBTestCase):
     def test_a_slow_decision_stops_the_pass_at_the_deadline(self):
         self._blocked("item-a")
         self._blocked("item-b")
+        clock = _StepClock(start=time.time())
         runner = _SleepyRunner(
             lambda finding: {
                 "finding_key": finding.get("key"),
@@ -2485,10 +2494,9 @@ class WatchPassDeadlineTests(_DBTestCase):
             },
             delay=0.6,
             limit=0.5,
+            clock=clock,
         )
-        ctx = _Ctx(
-            self.db, self.root, lambda: time.time(), _CFG(self.root), omp=runner
-        )
+        ctx = _Ctx(self.db, self.root, clock, _CFG(self.root), omp=runner)
         result = run_watch(ctx, dry_run=False, apply_repairs=True, escalate=False)
         self.assertEqual(result.decisions_stopped, "pass_deadline")
         self.assertEqual(len(result.decisions), 1)
