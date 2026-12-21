@@ -163,3 +163,17 @@ gate.
 
 - `recipes/explore/zz-ripple-65b-preview-bf16-tp2-vllm.yaml`: Retired to `attic/explore/` 2026-12-16 under the pool-cap conservation pass; the unquantized Ripple-65B BF16 TP=2 quality-control cell. Receipt `head:~/benchmarks/h2h-20261107/zz-ripple-65b-preview-bf16-tp2-vllm/`.
 - `attic/explore/zz-declined-flung-8b-engine.yaml` — archival tombstone for update finding `03395385193e` (`ElectricGoal/flung-8b-engine`), declined 2026-12-16; not a runnable arm.
+
+## Ranked retirement for the Muse-Glimmer 1.5 arm (2026-12-21)
+
+Ranked list `tools/retire-select.py --json --now 2026-12-20T06:39:19Z --base 791f3ca5`
+(base `791f3ca5a6e033262f57da40464c944ea304a904`), retired as the paired conservation
+retirement for `recipes/explore/muse-glimmer-1.5-30b-bf16-thinking-tools-vllm.yaml` added
+in the support repair for `item-aa97f686ed93`. It is the top-ranked `explore` arm on that
+list.
+
+| file | runtime | what it is | measured cell | receipt |
+|---|---|---|---|---|
+| `minicpm5-15b-a2.5b-q4k-mxfp4-q8-llamacpp.yaml` | llama.cpp | MiniCPM5-15B-A2.5B Q4K-MXFP4-Q8 GGUF sibling of the BF16 vLLM arm; needs a `littlecedar-llamacpp` image built at `e18d1b21505423004e48b85403e3c699407e97c1` | unmeasured | — |
+
+*Archived 2026-12-21 under the recipe-conservation gate.*
