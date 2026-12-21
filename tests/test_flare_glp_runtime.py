@@ -607,7 +607,7 @@ class ConfigValidationTests(unittest.TestCase):
 
 class RecipeMigrationTests(unittest.TestCase):
     def _weightless_recipe_text(self) -> str:
-        recipe = REPO_ROOT / "recipes" / "ds4" / "zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
+        recipe = REPO_ROOT / "recipes" / "ds4" / "deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
         text = recipe.read_text(encoding="utf-8")
         return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
@@ -621,10 +621,11 @@ class RecipeMigrationTests(unittest.TestCase):
         for key in (
             "tensor_parallel: 4",
             "embedding_table_storage: disk",
-            "embedding_table_cache_size: 12GiB",
+            "embedding_table_cache_size: 20GiB",
             "embedding_table_resident_scales: true",
             "embedding_table_workers: 1",
             "max_num_seqs: 16",
+            "kv_cache_limit: 10485760",
             "offline: true",
             "prestaged: true",
             "roce_switch_only: true",
@@ -689,7 +690,7 @@ class SchedulerFitTests(unittest.TestCase):
         cls.python = first[2:].strip().split()[0] if first.startswith("#!") else sys.executable
 
     def test_recipe_sizes_kv_context_with_model_distribution(self):
-        recipe = REPO_ROOT / "recipes" / "ds4" / "zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
+        recipe = REPO_ROOT / "recipes" / "ds4" / "deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
         script = (
             "import json, sys\n"
             "from sparkrun.core.recipe import Recipe\n"

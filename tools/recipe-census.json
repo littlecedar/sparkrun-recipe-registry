@@ -14,7 +14,7 @@
     "shipped": 5
    },
    "ds4": {
-    "attic": 26,
+    "attic": 30,
     "shipped": 11
    },
    "explore": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 162,
+   "attic": 166,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 134,
-  "recipes": 283
+  "families": 138,
+  "recipes": 287
  },
  "families": [
   {
@@ -263,6 +263,21 @@
   },
   {
    "attic": 1,
+   "family": "deepseek-v4.1-flash-128gb-384e-iq1m",
+   "quants": [
+    "iq1_m"
+   ],
+   "runtimes": [
+    "llama-cpp"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "552B"
+   ]
+  },
+  {
+   "attic": 1,
    "family": "deepseek-v4.1-flash-2.9bpw",
    "quants": [
     "exl3"
@@ -320,6 +335,47 @@
    "sizes": [
     "763B"
    ]
+  },
+  {
+   "attic": 1,
+   "family": "deepseek-v4.1-flash-htr-w1.1-1.55v2",
+   "quants": [
+    "1.5518 bpw HTR"
+   ],
+   "runtimes": [
+    "flare-glp"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "552B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "deepseek-v4.1-flash-reap192-7dom-3.28bpw",
+   "quants": [
+    "exl3"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "552B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "deepseek-v4.1-flash-uncensored-maya",
+   "quants": [],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": []
   },
   {
    "attic": 0,
@@ -2696,6 +2752,38 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash",
+   "kv_dtype": "fp8",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+   "model_dtype": "mxfp4",
+   "model_params": "552B",
+   "model_revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+   "path": "recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml",
+   "quant": "mxfp4",
+   "runtime": "flare-glp",
+   "served": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+   "status": "shipped",
+   "tags": [
+    "ds4",
+    "reasoning",
+    "agent",
+    "fast",
+    "large_context",
+    "lcg_favorite",
+    "vision",
+    "tools",
+    "uncensored"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c",
    "draft_model": "",
    "eval_only": false,
@@ -2773,37 +2861,6 @@
     "ds4",
     "reasoning",
     "agent",
-    "large_context",
-    "vision",
-    "tools",
-    "uncensored"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "deepseek-v4.1-flash",
-   "kv_dtype": "fp8",
-   "lane": "ds4",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-   "model_dtype": "mxfp4",
-   "model_params": "552B",
-   "model_revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
-   "path": "recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml",
-   "quant": "mxfp4",
-   "runtime": "flare-glp",
-   "served": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-   "status": "shipped",
-   "tags": [
-    "ds4",
-    "reasoning",
-    "agent",
-    "fast",
     "large_context",
     "vision",
     "tools",
@@ -5822,6 +5879,120 @@
     "large_context",
     "lcg_favorite",
     "vision"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash-uncensored-maya",
+   "kv_dtype": "bf16",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Adolphsson/DeepSeek-V4.1-Flash-1214-UNCENSORED-Maya",
+   "model_dtype": "",
+   "model_params": "",
+   "model_revision": "29702421ffc435cc7030c20acb444566eee8d1b8",
+   "path": "attic/ds4/zz-declined-adolphsson-deepseek-v4.1-flash-1214-uncensored-maya.yaml",
+   "quant": "",
+   "runtime": "sglang",
+   "served": "Adolphsson/DeepSeek-V4.1-Flash-1214-UNCENSORED-Maya",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "abliterated",
+    "uncensored",
+    "gguf",
+    "no-weights",
+    "ds4",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-dsv41@sha256:1e7a01659f10dcc6c4e002161585dfa5728b169bce4c39871e819b1f4554315a",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash-reap192-7dom-3.28bpw",
+   "kv_dtype": "fp8",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw",
+   "model_dtype": "exl3",
+   "model_params": "552B",
+   "model_revision": "",
+   "path": "attic/ds4/zz-declined-cglab-org-deepseek-v4.1-flash-1214-reap192-7dom-exl3-3.28bpw.yaml",
+   "quant": "exl3",
+   "runtime": "sglang",
+   "served": "cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "exl3",
+    "ds4",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash-htr-w1.1-1.55v2",
+   "kv_dtype": "",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "hstolte/DeepSeek-V4.1-Flash-1214-HTR-W1.1-1.55v2",
+   "model_dtype": "1.5518 bpw HTR",
+   "model_params": "552B",
+   "model_revision": "c1cf028313c84f4bb3489a7f40bbe55adc8f77c1",
+   "path": "attic/ds4/zz-declined-deepseek-v4.1-flash-1214-htr-w1.1-1.55v2.yaml",
+   "quant": "1.5518 bpw HTR",
+   "runtime": "flare-glp",
+   "served": "",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "htr",
+    "strix-halo",
+    "fp8",
+    "deepseek-v4.1",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash-128gb-384e-iq1m",
+   "kv_dtype": "fp8",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF",
+   "model_dtype": "iq1_m",
+   "model_params": "552B",
+   "model_revision": "aba09e51233d7c586780865728ec265923fe2fd0",
+   "path": "attic/ds4/zz-declined-patrickbdevaney-deepseek-v4.1-flash-1214-128gb-384e-iq1m-gguf.yaml",
+   "quant": "iq1_m",
+   "runtime": "llama-cpp",
+   "served": "patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gguf",
+    "iq1_m",
+    "ds4",
+    "do-not-boot"
    ]
   },
   {
@@ -9606,6 +9777,6 @@
    ]
   }
  ],
- "source_commit": "8996069713c37919737df9adfb0befaac96e5c94",
+ "source_commit": "920299527c71c5688de31c73ddadc739a20f9f13",
  "version": 1
 }

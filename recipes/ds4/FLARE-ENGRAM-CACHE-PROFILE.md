@@ -8,6 +8,7 @@ cache sees about 85% under diverse traffic, so the sweep needs a fixed workload 
 unique token spans exceed the row cache. This profile defines that workload: one pinned
 natural-text prompt list, one fixed order, one request shape, deterministic fill and
 steady-state passes, and rank-0 Flare Engram counters around a fresh-boot run.
+Historical receipt paths below retain the recipe's original `zz-` prefix on the head.
 
 ## Dataset choice and pinned snapshot
 
@@ -204,7 +205,10 @@ and evicting. That extrapolates to roughly 50-65 minutes for the 0-1 GiB two-pas
 larger caches evict fewer rows and should finish faster, but each leg's measured elapsed
 time is the receipt value. Before the sweep the shipped recipe was
 `embedding_table_cache_size: 1GiB`; the 2026-12-20 sweep below measured both 11 GiB and
-12 GiB, and the recipe now ships `12GiB`.
+12 GiB, and the recipe then shipped `12GiB`. After the 2026-12-21 warm-reuse
+and KV-capped legs, the shipped recipe sets `embedding_table_cache_size: 20GiB`,
+`kv_cache_limit: 10485760` (10,485,760 tokens = 81,920 KV pages), and
+`max_num_seqs: 16`.
 
 ## Memory safety and production floor
 
@@ -252,7 +256,7 @@ for spec in 0:cache0 1GiB:cache1g 2GiB:cache2g 4GiB:cache4g \
   tools/engram-cache-leg.sh "$tag" "$size" "$HOSTS" "$PROMPTS" || break
 done
 python3 -B tools/engram-cache-profile.py compare \
-  "$ARM_RECEIPTS_ROOT"/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache*/engram-cache-profile.json
+  "$ARM_RECEIPTS_ROOT"/*deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache*/engram-cache-profile.json
 ```
 
 **Full 0-16 GiB grid** (17 legs, 1 GiB steps; 14-16 GiB are the below-floor capability
@@ -267,7 +271,7 @@ for spec in 0:cache0 1GiB:cache1g 2GiB:cache2g 3GiB:cache3g 4GiB:cache4g \
   tools/engram-cache-leg.sh "$tag" "$size" "$HOSTS" "$PROMPTS" || break
 done
 python3 -B tools/engram-cache-profile.py compare \
-  "$ARM_RECEIPTS_ROOT"/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache*/engram-cache-profile.json
+  "$ARM_RECEIPTS_ROOT"/*deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache*/engram-cache-profile.json
 ```
 
 Each `engram-cache-leg.sh` call boots one fresh leg, stages `mem-sampler.sh` and clears
@@ -327,7 +331,7 @@ This workstream did not change the recipe.
 ## Sweep results
 
 Measured 2026-12-20 on the four GB10 ranks (node-31 to node-34) from head commit `106b7add`,
-recipe `recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`, image
+recipe `recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`, image
 `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc`
 (core revision `94496e4adea3256a4b9f873fb67c5539b202fe20`), with the autofactory
 scheduler paused and no other traffic. Each leg was one fresh boot, sequential, with the
@@ -419,15 +423,17 @@ leg (`ok=false`) also rejects the all-seven glob as designed.
 
 ### Ship decision and provenance
 
-**12 GiB is supported and shipped.** The 12 GiB leg completed cleanly with minimum
-MemAvailable 9.8822 GiB (1.74 GiB above the 8.1469 GiB production floor), worst swap drop
-32 KiB (recorded only, not a guard), no earlyoom/OOM, KV auto-capped at 16 contexts /
-131072 pages, and fill hit rate 46.533%, cutting fill-pass disk reads from 386.18 GiB at
-0 cache to 208.44 GiB (-46.0%). The fill hit-rate curve is monotonic with diminishing
-marginal gain: 22.878%, 28.208%, 34.868%, 42.763% and 46.533% at 1, 2, 4, 8 and 12 GiB
-(22.88, 14.10,
-8.72, 5.35 and 3.88 pp/GiB). The recipe now sets
-`embedding_table_cache_size: 12GiB`.
+**12 GiB was the first deterministic sweep's supported ship value.** The 12 GiB leg
+completed cleanly with minimum MemAvailable 9.8822 GiB (1.74 GiB above the 8.1469 GiB
+production floor), worst swap drop 32 KiB (recorded only, not a guard), no earlyoom/OOM,
+KV auto-capped at 16 contexts / 131072 pages, and fill hit rate 46.533%, cutting
+fill-pass disk reads from 386.18 GiB at 0 cache to 208.44 GiB (-46.0%). The fill
+hit-rate curve is monotonic with diminishing marginal gain: 22.878%, 28.208%, 34.868%,
+42.763% and 46.533% at 1, 2, 4, 8 and 12 GiB (22.88, 14.10, 8.72, 5.35 and 3.88 pp/GiB).
+The recipe then set `embedding_table_cache_size: 12GiB`; the 2026-12-21 warm-reuse and
+KV-capped legs below moved it to `embedding_table_cache_size: 20GiB`,
+`kv_cache_limit: 10485760` (10,485,760 tokens = 81,920 KV pages), and
+`max_num_seqs: 16`.
 
 Receipts: `head:~/benchmarks/flare-engram-cache/receipts-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache{0,1,2,4,8,11,12}g/`
 (`engram-cache-profile.json`, `engram-cache-profile.pass{1,2}-{before,after}.prom`,
@@ -580,13 +586,17 @@ Min MemAvailable stayed above the 8.1469 GiB production floor.
   including `cache14g`, `cache16g`, `cache18g` and `cache20g` it also exits 0, with
   matching schedule checksums, prompt-list checksums and per-pass tokenization hashes.
   Every row is valid and warm `vs_fill` is 1.000-1.003x.
-- **Ship decision unchanged:** 12 GiB remains supported and shipped; no recipe change.
+- **Ship decision (2026-12-21):** the shipped production arm, flagged `lcg_favorite`,
+  sets `embedding_table_cache_size: 20GiB`, `kv_cache_limit: 10485760` (10,485,760
+  tokens = 81,920 KV pages, matching the previous c10 KV capacity), and
+  `max_num_seqs: 16`. The 20 GiB capability leg (measured with an 8,388,608-token KV
+  cap) reached 99.63% warm steady hit rate, min MemAvailable 9.1769 GiB (above the
+  8.1469 GiB production floor), and triggered no guard or OOM.
   Warm steady hit rate is 25.08% at 1 GiB, 31.98% at 2 GiB, 45.08% at 4 GiB, 68.45% at
   8 GiB, 83.88% at 11 GiB, 87.87% at 12 GiB, 94.34% at 14 GiB, 97.76% at 16 GiB, 99.16%
   at 18 GiB and 99.63% at 20 GiB; at 12 GiB the warm pass issues 1,029,243 disk reads
-  (3.93 GiB) versus 8,421,267 / 32.30 GiB at 0 cache (-87.8%). 14 GiB and 16 GiB are
-  below the production floor, 16/18/20 GiB also give up KV page capacity, and 18/20 GiB
-  require an explicit token cap override, so the shipped 12 GiB value stays.
+  (3.93 GiB) versus 8,421,267 / 32.30 GiB at 0 cache (-87.8%). 14 GiB and 16 GiB
+  remain below the production floor.
 
 Receipts: initial five legs (`cache{0,1,2,4,12}g`) are in
 `head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/`; the rerun and capability

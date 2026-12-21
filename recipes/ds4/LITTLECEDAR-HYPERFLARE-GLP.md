@@ -6,18 +6,18 @@ baseline Hyperflare-Inference, how the model-alias proxy and runtime plugin
 work, which compatibility patches are carried, and where the serving image,
 prepared core, and GLP steering vector come from.
 
-The shipped arm is the `zz-` trial recipe
-[`zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml).
-It serves one prepared TP=4 Flare core under two model names:
+The shipped production arm is
+[`deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml).
+It carries the `lcg_favorite` tag and serves one prepared TP=4 Flare core under two model names:
 
 | Request model name | `steering_scale` | Result |
 |:--|--:|:--|
 | `deepseek-ai/DeepSeek-V4.1-Flash-1214` | `0.0` | Unsteered baseline |
 | `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` | `1.0` | GLP-steered (GLP-L40 spec-v3 vector, layers 1-30) |
 
-The recipe is an unqualified smoke-test candidate, not a production deployment.
-`FLARE_AUTH=0`, the proxy is not a TLS gateway, and the runbook records the
-remaining production gates in
+The recipe ships as the `lcg_favorite` production arm. `FLARE_AUTH=0`, the
+proxy is not a TLS gateway, and the runbook records the remaining deployment
+gates in
 [the Flare weightless runbook](https://github.com/littlecedar/hyperflare-inference/blob/main/docs/flare-dsv41-weightless.md). This
 document records architecture, patches, and provenance as verified on
 2026-12-21; a result summary is intentionally left for a later addendum.
@@ -421,7 +421,7 @@ availability gate for the pinned vector.
 ### Recipe configuration
 
 Key settings in
-[`zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml):
+[`deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml):
 
 | Setting | Value | Why |
 |:--|:--|:--|
@@ -437,9 +437,10 @@ Key settings in
 | `defaults.rendezvous_port` | `29800` | Rank-0 TCP rendezvous for ranks 1-3 |
 | `defaults.offline` / `prestaged` / `roce_switch_only` / `no_advertise` | `true` / `true` / `true` / `true` | Rank-local startup and switched CX7 RoCEv2; keep rank-0 Flare out of discovery behind the proxy |
 | `defaults.max_model_len` | `1048576` | Scheduler KV-demand/fit metadata only; the plugin validates it but does not forward a Flare flag |
-| `defaults.max_num_seqs` | `16` | Passed as `--max-concurrency`; scheduler concurrency/KV slot cap (Flare's prepared package owns KV capacity) |
+| `defaults.max_num_seqs` | `16` | Passed as `--max-concurrency`; scheduler concurrency/KV slot cap |
+| `defaults.kv_cache_limit` | `10485760` | Passed as `--kv-cache-limit`; 10,485,760 tokens = 81,920 KV pages, matching the previous c10 KV capacity |
 | `defaults.embedding_table_storage` | `disk` | Engram stays disk-backed; plugin also accepts `ram`/`hybrid` with conflict checks, but the recipe stays on disk because hybrid promotion exceeds safe headroom |
-| `defaults.embedding_table_cache_size` | `12GiB` | Row-cache size selected from the deterministic fixed-prompt profile in [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md) |
+| `defaults.embedding_table_cache_size` | `20GiB` | Row-cache size selected from the deterministic fixed-prompt profile in [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md), shipped with the explicit KV cap |
 | `defaults.embedding_table_resident_scales` | `true` | Pins Engram scales in host RAM per rank; requires disk storage |
 | `defaults.embedding_table_workers` | `1` | Disk read worker count retained after the RAM A/B sweep in [`FLARE-ENGRAM-CACHE-IMPACT.md`](FLARE-ENGRAM-CACHE-IMPACT.md) |
 | `defaults.served_model_name` / `steered_model_name` | `...-1214` / `...-1214-Weightless` | External aliases owned by the proxy |
@@ -612,7 +613,7 @@ flowchart LR
 
   subgraph Published["Published artifacts"]
     CORE["littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless<br/>@94496e4adea3256a4b9f873fb67c5539b202fe20<br/>publisher: littlecedar / Little Cedar Group"]
-    RECIPE["recipes/ds4/<br/>zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"]
+    RECIPE["recipes/ds4/<br/>deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"]
   end
 
   HFI -->|"+4 preparation commits"| LFI
@@ -647,7 +648,7 @@ Commit IDs and digests are the authority; prose names are labels.
 | Serving image | `Dockerfile.flare-dsv41-weightless`; local build tag `littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias`; repinned by commit `0369c31dba3da734908bf0fd7f8259cd77490196` | `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc` | GHCR manifest/config read on 2026-12-21: single `linux/arm64` image, created 2026-12-18T23:09:45-05:00, config digest `sha256:6159bd7f327c4e01b122e9f144762ec1f42ce4ebfce84d4c35382ea9574d4519`, labels: source `https://github.com/littlecedar/sparkrun-recipe-registry`, description pinning Flare `d1010f77...`, licenses `Apache-2.0 AND AGPL-3.0-or-later`. Built with Rust 1.94.1; contains `flare` and `flare-glp-proxy`, no core/checkpoint/GLP file. |
 | Model-alias proxy | [`recipes/ds4/flare-glp-proxy`](flare-glp-proxy/) (Rust crate, `AGPL-3.0-or-later`) | Compiled into the serving image as `/usr/local/bin/flare-glp-proxy` | Introduced in commit `22971bb7`; Chat thinking alias normalization in commit `ebaef64b`; image repin in `0369c31d` states it carries the thinking-alias build. The image label records the Flare commit but not a proxy source commit; the proxy-commit association comes from the commit message rather than an image label. |
 | Preparation image | `Dockerfile.flare-dsv41-weightless-prepare`; local tag `littlecedar-flare-prepare:dsv41-weightless-a0df39ba` | Local-only build; no GHCR package declared | Bundles `ignition` with the GLP v3 recipes fork, `flare` for offline `flare inspect`, and `huggingface-hub`; built on arm64 GB10 per runbook |
-| Registry recipe | [`recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml) | `zz-` trial candidate | Stack introduced in `22971bb7`; migrated to the `flare-glp` runtime plugin in `a8797a5f`; publisher-source and tune changes through `e13896c4` and `5384cf5d`; current pins are in the YAML |
+| Registry recipe | [`recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml) | Shipped production arm (`lcg_favorite`) | Stack introduced in `22971bb7`; migrated to the `flare-glp` runtime plugin in `a8797a5f`; publisher-source and tune changes through `e13896c4` and `5384cf5d`; promoted with 20 GiB cache, 10,485,760-token KV cap and `max_num_seqs: 16`; current pins are in the YAML |
 
 The export and publishing pipeline is scripted in
 [`export-flare-dsv41-weightless-core.sh`](export-flare-dsv41-weightless-core.sh)
@@ -724,15 +725,15 @@ Not independently verified here (open items):
   and distribution entry as integrity/availability checks; whether a later
   runtime will read the staged file or the mod will remain purely a pairing
   gate is not stated in the current tree.
-- **Production qualification.** The recipe is still a `zz-` unqualified
-  candidate with `FLARE_AUTH=0`; production approval requires the gates in the
-  runbook, including TLS/access control, both-name evidence, and the benchmark
-  summary to be added later.
+- **Production qualification.** The recipe ships as the `lcg_favorite`
+  production arm with `FLARE_AUTH=0`; deployment still requires the TLS and
+  access-control gates in the runbook. Recorded dual-name evidence carries the
+  steered refusal anomalies noted in the runbook.
 
 ## References
 
 - Recipe:
-  [`zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml)
+  [`deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml)
 - Runbook:
   [Flare weightless runbook](https://github.com/littlecedar/hyperflare-inference/blob/main/docs/flare-dsv41-weightless.md)
 - Plugin install:
