@@ -3094,13 +3094,20 @@ def _batch_title(klass: str, members: list[dict[str, Any]]) -> str:
     return f"Repair {len(members)} PRs ({klass}): {numbers}"[:300]
 
 
+def _merge_head(merge: dict[str, Any]) -> str:
+    """The PR head a merge record is bound to, whatever its state named it."""
+    return str(
+        merge.get("head_sha") or merge.get("batch_head") or merge.get("armed_head") or ""
+    ).strip()
+
+
 def _repair_member_record(item: Item, merge: dict[str, Any], paths: list[str] | tuple[str, ...], output: str) -> dict[str, Any]:
     return {
         "pr_number": int(merge.get("pr_number") or 0),
         "pr_url": str(merge.get("pr_url") or item.pr_url or ""),
         "merge_item_id": item.id,
         "head_branch": str(merge.get("head_branch") or item.pr_branch or ""),
-        "head_sha": str(merge.get("head_sha") or ""),
+        "head_sha": _merge_head(merge),
         "paths": [str(path) for path in paths],
         "output": str(output)[:OUTPUT_EXCERPT],
         "outcome": "",
@@ -3351,7 +3358,7 @@ def _ensure_fix_item(
                 "pr_url": str(merge.get("pr_url") or item.pr_url or ""),
                 "merge_item_id": item.id,
                 "head_branch": head_branch,
-                "head_sha": str(merge.get("head_sha") or ""),
+                "head_sha": _merge_head(merge),
                 "paths": [str(path) for path in paths],
                 "output": str(output)[:OUTPUT_EXCERPT],
                 "repair_class": klass,
@@ -3372,11 +3379,42 @@ def _pr_key(pr_url: str) -> tuple[str, int]:
     return (pr_slug(pr_url), _pr_number_from_url(pr_url))
 
 
+def seed_repair_head(db: FactoryDB, fix: Item, *, actor: str) -> Item:
+    """Backfill a repair card's pre-repair head from its linked merge card.
+
+    Cards created while the PR was armed in the merge queue snapshot
+    ``merge.armed_head`` rather than ``merge.head_sha``. Recover that baseline
+    and persist it so ``repair_effectiveness`` can prove the head moved.
+    """
+    spec = fix.spec if isinstance(fix.spec, dict) else {}
+    current = spec.get("merge_fix") if isinstance(spec.get("merge_fix"), dict) else {}
+    if not current or str(current.get("head_sha") or "").strip():
+        return fix
+    merge_item_id = str(current.get("merge_item_id") or "").strip()
+    if not merge_item_id:
+        return fix
+    merge_item = db.get_item(merge_item_id)
+    if merge_item is None:
+        return fix
+    head = _merge_head(_merge_state(merge_item))
+    if not head:
+        return fix
+    try:
+        return db.update_item(
+            fix.id,
+            expected_version=fix.version,
+            actor=actor,
+            spec={**spec, "merge_fix": {**current, "head_sha": head}},
+        )
+    except ConflictError:
+        return db.get_item(fix.id) or fix
+
+
 def _refresh_fix_head(
     db: FactoryDB, fix: Item, merge: dict[str, Any], *, actor: str
 ) -> None:
     """Point a reused repair card at the head the latest block saw."""
-    head = str(merge.get("head_sha") or "")
+    head = _merge_head(merge)
     spec = dict(fix.spec) if isinstance(fix.spec, dict) else {}
     current = spec.get("merge_fix") if isinstance(spec.get("merge_fix"), dict) else {}
     if not head or str(current.get("head_sha") or "") == head:
