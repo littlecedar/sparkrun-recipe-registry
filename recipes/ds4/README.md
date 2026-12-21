@@ -789,7 +789,10 @@ repo, itself a downstream of MiaAI-Lab's).
 | Engram | disk-backed table, `embedding_table_cache_size: 20GiB`, resident scales (`1.4 GiB` host RAM per rank), one worker |
 | Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc` — digest-pinned public arm64 serving image |
 | Tags | `fast`, `large_context`, `lcg_favorite`, `reasoning`, `agent`, `vision`, `tools`, `uncensored` |
+| License | MIT for the DeepSeek-V4.1-Flash-1214 base, the littlecedar core, and the msuiche GLP-L40 vector (vector repo HF-gated `auto`); provenance in LITTLECEDAR-HYPERFLARE-GLP.md |
 | Status | **Shipped production arm** (`🌲 lcg_favorite`). |
+
+The GLP-L40 vector is a cyber-refusal ablation, not a general uncensored model, and its Hugging Face repo is `gated: auto`, so a cache miss requires an accepted Hugging Face token.
 
 **What it serves.** One prepared TP=4 Flare core under two model names: stock
 `deepseek-ai/DeepSeek-V4.1-Flash-1214` (`steering_scale=0.0`) and
