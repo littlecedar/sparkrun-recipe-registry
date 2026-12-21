@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: local-inference-lab/Qwen3.8-Flash-Next-NVFP4
-model_revision: 6c01ac378d22f6652c9f392c87700496eca8e5dc
+model_revision: c7905098299b9db92f4fa6814759be6e609632f7
 runtime: vllm
 # Candidate only: the nine shipped b12x arms stay on cf5a2a53 until this arm's A/B lands.
 container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:ed000ba638169f27676fdfe22860a2b1630d2d2c8f13cf867cafd48318b5542c
