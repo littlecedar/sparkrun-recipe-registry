@@ -336,8 +336,9 @@ ready batch enqueues immediately rather than waiting for `minimumEntriesToMerge`
 The job holds the DB-backed `merge_lock` row in two separate scopes
 (`FactoryDB.acquire_merge_lock`): PREPARE (resolve, fast path, clone, rebase, gate, push) and ADMIT
 (re-view the PR, prove the base, `gh pr merge --match-head-commit`). The CI wait runs between them
-with no lock held, so a cap above one lets a waiting merge overlap the next job's prepare while one
-prepare and one merge call stay in flight at a time. A merge that finds the lock held at prepare
+with no lock held, and merge dispatch is single-flight (other queued merge jobs wait with
+`merge_in_flight`), so no competing job overlaps a prepare or batch wait while one prepare and one
+merge call stay in flight at a time. A merge that finds the lock held at prepare
 defers with a 10 s backoff (`MERGE_LOCK_RETRY_S`); admission polls the lock for up to
 `MERGE_ADMIT_LOCK_WAIT_S` (120 s) and then defers, because the competing scope is bounded by the
 gate timeout or the merge call's 300 s. The row records the holder process

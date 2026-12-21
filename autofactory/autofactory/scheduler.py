@@ -104,10 +104,10 @@ def _iso_epoch(text: Any) -> float:
         return 0.0
 
 # The merge lane is its own slot: it never consumes the support track or a
-# support stage cap, because a mechanical merge is not agent work. The cap is
-# ``merge_lane_cap`` (absent/null = unlimited, the shipped default; a positive
-# integer caps, live in the budget document's caps section); prepare and admit
-# stay serialized by the DB merge lock either way.
+# support stage cap, because a mechanical merge is not agent work. Dispatch is
+# single-flight (one merge_pr job runs at a time; others wait as
+# ``merge_in_flight``), and ``merge_lane_cap`` remains an optional upper bound
+# live in the budget document's caps section.
 MERGE_LANE_CAP_DEFAULT: int | None = None
 # GitHub's merge queue serializes the landings itself: it builds and merges one
 # merge group at a time, so a deep queue buys a continuously fed queue (no idle
@@ -5027,10 +5027,14 @@ class FactoryScheduler:
         if item.kind is ItemKind.MERGE_PR:
             # The merge lane: its own slot, exempt from the support track,
             # stage caps and the global total (a merge is not a stage turn).
-            # None is unlimited; a positive integer caps.
+            # ``merge_lane_cap`` is an optional upper bound, but dispatch is
+            # single-flight: a second merge job stays queued while one runs, so
+            # it can neither bounce on the merge lock nor abort a prepared batch.
             cap = limits.merge_lane_cap
             if cap is not None and merge_active >= cap:
                 return "at_merge_lane_limit"
+            if merge_active >= 1:
+                return "merge_in_flight"
             return ""
         if is_merge_repair(item):
             # Repairs have their own live lever; they consume no support track or

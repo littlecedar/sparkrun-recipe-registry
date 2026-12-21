@@ -515,8 +515,9 @@ that lane and never means unlimited; merge jobs are exempt, and both merge lanes
 default: merge repairs use the optional top-level `merge_repair` lever (absent or null =
 unlimited; a positive integer caps, 0 stops; exempt from the track and stage caps but still
 bounded by `max_parallel_runs`) and merge jobs the optional `merge_lane_cap` lever (`[scheduler]`
-or the same file; absent or null = unlimited, a positive integer caps, 0 is refused), and a
-support track cap of `0` stops that queue. An older daemon rejects the whole limits file once it
+or the same file; absent or null = unlimited, a positive integer caps, 0 is refused) while merge
+dispatch is single-flight (queued merge jobs wait with `merge_in_flight`), and a support track cap
+of `0` stops that queue. An older daemon rejects the whole limits file once it
 contains `merge_repair` or `merge_lane_cap: null`, so delete those keys before rolling back. A
 rejected save shows the API's own sentence (for example
 `stages.authoring must be <= 64`) and leaves the editor open.

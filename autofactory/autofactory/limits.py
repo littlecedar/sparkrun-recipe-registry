@@ -11,7 +11,8 @@ valid and fails closed: it refuses dispatch rather than meaning unlimited. The
 exceptions are ``merge_repair`` and ``merge_lane_cap``: absent or ``null`` means
 unlimited (the shipped default), a positive integer caps starts, and
 ``merge_repair``'s ``0`` still stops repairs; ``merge_lane_cap`` refuses ``0``
-both in config and here.
+both in config and here. Merge dispatch is single-flight regardless, so
+``merge_lane_cap`` is an upper bound.
 """
 
 from __future__ import annotations
