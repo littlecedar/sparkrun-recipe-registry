@@ -785,7 +785,7 @@ repo, itself a downstream of MiaAI-Lab's).
 | Model | [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) at `1589ebaa…` for runtime-cache identity; serves the published `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` TP=4 GLP core at `94496e4a…` |
 | Second name | `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`, the same loaded core with the GLP-L40 spec-v3 vector (layers 1-30) applied per request at `steering_scale=1.0` |
 | Topology | TP=4, four GB10 nodes, one rank per node, switched ConnectX-7 RoCEv2 |
-| Context / concurrency | 1,048,576-token scheduler ceiling; `max_num_seqs: 16` and `kv_cache_limit: 10485760` (10,485,760 tokens = 81,920 KV pages, matching the previous c10 KV capacity) |
+| Context / concurrency | 1,048,576-token scheduler ceiling; `max_num_seqs: 16` and `kv_cache_limit: 10485760` (nominally 81,920 KV pages; 2026-12-21 production boot self-limited to 81,009 pages `limited by memory`) |
 | Engram | disk-backed table, `embedding_table_cache_size: 20GiB`, resident scales (`1.4 GiB` host RAM per rank), one worker |
 | Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc` — digest-pinned public arm64 serving image |
 | Tags | `fast`, `large_context`, `lcg_favorite`, `reasoning`, `agent`, `vision`, `tools`, `uncensored` |
@@ -800,14 +800,22 @@ cache isolation by `core_parameters`.
 **Defaults.** `embedding_table_storage: disk`,
 `embedding_table_cache_size: 20GiB`, `embedding_table_resident_scales: true`,
 `embedding_table_workers: 1`, `max_num_seqs: 16`, and
-`kv_cache_limit: 10485760` (10,485,760 tokens = 81,920 KV pages). The plugin
-renders `--embedding-table-cache-size 20GiB`, `--max-concurrency 16`, and
+`kv_cache_limit: 10485760` (nominally 10,485,760 tokens = 81,920 KV pages; the
+2026-12-21 production boot self-limited to 81,009 pages). The plugin renders
+`--embedding-table-cache-size 20GiB`, `--max-concurrency 16`, and
 `--kv-cache-limit 10485760`.
 
 **Measured evidence.**
-- Deterministic Engram row-cache profile: 20 GiB warm steady hit rate 99.63%,
-  min MemAvailable 9.18 GiB (above the 8.15 GiB production floor), measured
-  with an 8,388,608-token KV cap; see
+- Production boot at the shipped configuration (2026-12-21,
+  `head:~/benchmarks/flare-prod-20261221/launch.log`): all four ranks reported
+  KV allocation 81,009 pages / 10,369,152 tokens (`limited by memory`) and
+  minimum MemAvailable 7.213 / 7.720 / 7.700 / 7.682 GiB on .31-.34, below the
+  8.1469 GiB production-floor reference; SwapFree unchanged, no OOM/restart,
+  earlyoom active. This is one boot+smoke, not a steady-state throughput sweep;
+  see [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md#shipped-production-boot-2026-12-21).
+- Deterministic Engram row-cache profile (8,388,608-token KV cap): 20 GiB warm
+  steady hit rate 99.63%, min MemAvailable 9.18 GiB (above the 8.15 GiB
+  production floor); see
   [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md).
 - Recorded dual-name routes, quality, and refusal evidence (2026-12-19,
   `rcpt-383d7f021a7c`) and the t28 row-cache sweep are in

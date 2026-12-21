@@ -18,12 +18,15 @@ earlier split impact and profile-only notes.
 | `embedding_table_resident_scales` | `true` | t40 retained |
 | `embedding_table_workers` | `1` | t40 retained (changed from 4) |
 | `embedding_table_cache_size` | `20GiB` | 2026-12-21 warm-reuse sweep |
-| `kv_cache_limit` | `10485760` tokens (81,920 KV pages) | matches prior c10 KV capacity |
+| `kv_cache_limit` | `10485760` tokens (81,920 KV pages nominal) | requested; 2026-12-21 production boot self-limited to 81,009 pages `limited by memory` |
 | `max_num_seqs` | `16` | current recipe default |
 
-The 18 GiB and 20 GiB cache legs were measured with an 8,388,608-token KV cap, not the
-shipped 10,485,760-token cap; see **Caveats and interpretation** below. Every sweep
-below used image digest
+The 18 GiB and 20 GiB profile legs were measured with an 8,388,608-token KV cap. The
+shipped 10,485,760-token cap was later booted in production: the engine self-limited
+KV to 81,009 pages (10,369,152 tokens), and per-rank minimum MemAvailable was
+7.213-7.720 GiB, below the 8.1469 GiB production-floor reference; see
+[Shipped production boot (2026-12-21)](#shipped-production-boot-2026-12-21). Every
+sweep and the production boot below used image digest
 `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc`
 (core revision `94496e4adea3256a4b9f873fb67c5539b202fe20`) unless a section says
 otherwise. Historical receipt paths retain the recipe's original `zz-` prefix on the
@@ -32,13 +35,14 @@ head.
 ## Contents
 
 1. [Summary and interpretation](#summary-and-interpretation)
-2. [Shared workload, safety, and measurement conventions](#shared-workload-safety-and-measurement-conventions)
-3. [Deterministic C4 row-cache profile](#deterministic-c4-row-cache-profile)
-4. [Warm-reuse and KV-capped sweep (2026-12-21)](#warm-reuse-and-kv-capped-sweep-2026-12-21)
-5. [Self-repeating workload impact sweep (t28)](#self-repeating-workload-impact-sweep-t28)
-6. [Official non-GLP Flare baseline comparison (2026-12-19)](#official-non-glp-flare-baseline-comparison-2026-12-19)
-7. [Flare Engram RAM A/B sweep (t40, 2026-12-20)](#flare-engram-ram-ab-sweep-t40-2026-12-20)
-8. [Flare hybrid Engram storage feasibility (t41, 2026-12-20)](#flare-hybrid-engram-storage-feasibility-t41-2026-12-20)
+2. [Shipped production boot (2026-12-21)](#shipped-production-boot-2026-12-21)
+3. [Shared workload, safety, and measurement conventions](#shared-workload-safety-and-measurement-conventions)
+4. [Deterministic C4 row-cache profile](#deterministic-c4-row-cache-profile)
+5. [Warm-reuse and KV-capped sweep (2026-12-21)](#warm-reuse-and-kv-capped-sweep-2026-12-21)
+6. [Self-repeating workload impact sweep (t28)](#self-repeating-workload-impact-sweep-t28)
+7. [Official non-GLP Flare baseline comparison (2026-12-19)](#official-non-glp-flare-baseline-comparison-2026-12-19)
+8. [Flare Engram RAM A/B sweep (t40, 2026-12-20)](#flare-engram-ram-ab-sweep-t40-2026-12-20)
+9. [Flare hybrid Engram storage feasibility (t41, 2026-12-20)](#flare-hybrid-engram-storage-feasibility-t41-2026-12-20)
 
 ## Summary and interpretation
 
@@ -84,17 +88,19 @@ head.
   minimum has ~1.03 GiB headroom above the floor. The 16GiB leg without a KV cap
   auto-reduced KV to 118,328 pages and 3,582 snapshot slots because of memory; the
   18/20GiB legs planned 65,536 pages `limited by token limit`.
-- **Shipped recipe and what remains unmeasured.** The recipe ships `20GiB` cache,
+- **Shipped recipe and production boot (2026-12-21).** The recipe ships `20GiB` cache,
   `kv_cache_limit: 10485760`, `max_num_seqs: 16`, and the t40-retained settings
-  (`disk`, resident scales true, one worker). The 20GiB/8M-KV leg's 9.1769 GiB
-  minimum is the closest measured memory evidence for the shipped arm; the extra
-  2,097,152 KV tokens from 8M to 10M were not measured with the 20GiB cache in this
-  consolidation, so shipped-20GiB/10M-KV memory is **expected from the 8M leg and
-  untested at the 10M cap**. The 20GiB cache's throughput/decode-ladder performance
-  on the shipped arm is likewise not yet measured in these sweeps (t28/t40 through
-  this work measured 1GiB/8GiB/16GiB and c10; the deterministic profile measured
-  prefill/Engram hit rate, not the decode ladder). Historical shipped-state notes in
-  the t28/t40/t41 sections are retained as provenance.
+  (`disk`, resident scales true, one worker). The production boot recorded in
+  `head:~/benchmarks/flare-prod-20261221/launch.log` self-limited KV to 81,009 pages /
+  10,369,152 tokens (`limited by memory`, 911 pages below the nominal 81,920-page cap)
+  and measured per-rank minimum MemAvailable 7.213 / 7.720 / 7.700 / 7.682 GiB on
+  .31-.34, all below the 8.1469 GiB production-floor reference by 0.43-0.93 GiB
+  (node-31 lowest). SwapFree was unchanged, no OOM or restart occurred, and earlyoom
+  stayed active. This is one production boot+smoke, not a steady-state sweep:
+  throughput and latency at the shipped configuration were not measured, and the
+  boot did not run the C4 profile. The earlier 20GiB/8M-KV leg measured 9.1769 GiB
+  minimum; historical shipped-state notes in the t28/t40/t41 sections remain
+  provenance.
 - **RAM settings (t40).** Resident scales true cost ~1.43 GiB and roughly halved
   disk reads/bytes/wait; workers 1 beat 4 on disk wait and first-depth8k time without
   a throughput penalty; 8GiB and 16GiB caches were not retained under the repeating
@@ -116,6 +122,58 @@ head.
   `verify-flare-dsv41-weightless.sh` occurred on several legs; retry/fresh-boot
   receipts passed 6/6. The failure is a verifier/proxy path flake, not attributed to
   Engram settings.
+
+## Shipped production boot (2026-12-21)
+
+The shipped arm was booted in production from the head with the
+fence-derived command
+`sparkrun run @littlecedar/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless -H <node-31>,<node-32>,<node-33>,<node-34> --cluster WOPR`
+(lease `lease-98f723d2ca23` on `.31-.34` records `port: 8000`). Task
+`cbc02d2d0e50e1d5_76705a1b2421` ran containers
+`sparkrun_cbc02d2d0e50e1d5_76705a1b2421_node_0..3` on the four ranks with
+image
+`ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc`
+(local image id
+`sha256:6159bd7f327c4e01b122e9f144762ec1f42ce4ebfce84d4c35382ea9574d4519`).
+The rendered command carried `--max-concurrency 16 --kv-cache-limit 10485760
+--embedding-table-cache-size 20GiB --embedding-table-resident-scales` and the
+rest of the recipe defaults.
+
+All four ranks reported
+`Plan cache. per GPU: ... KV target 10485760 tokens · 81009 KV pages · 2453 shared snapshot slots ...`,
+`Allocate cache. 8.7 GiB · 10369152 KV tokens · 2453 shared snapshot slots · limited by memory`,
+and `Prepare embedding tables. ... 20480 MiB row cache`. The engine therefore
+self-limited to **81,009 pages / 10,369,152 KV tokens** (911 pages / 116,608
+tokens below the nominal 81,920-page 10M cap) because KV, tables, and overhead
+did not fit the memory admission budget. Startup completed in 20.6-24.6 s per
+rank.
+
+| Rank | Min MemAvailable GiB | Current MemAvailable GiB | SwapFree kB (unchanged) |
+|---|---:|---:|---:|
+| node-31 | **7.213** | 7.45 | 16,740,988 |
+| node-32 | 7.720 | 7.97 | 16,738,900 |
+| node-33 | 7.700 | 7.98 | 16,735,440 |
+| node-34 | 7.682 | 7.97 | 16,745,508 |
+
+All four minima are below the 8.1469 GiB production-floor reference by
+~0.43-0.93 GiB (node-31 lowest). `OOMKilled=false`, `RestartCount=0`, kernel
+OOM lines were 0, and earlyoom was active. **This is the shipped-state memory
+margin risk**: one boot, no swap growth, and no OOM; the 20GiB/8M-KV capability
+leg had measured 9.1769 GiB minimum. The scheduler remained paused; the serve
+and proxy stayed running after the probes.
+
+Endpoint checks: proxy `:4000`
+(`http://<head>:4000/v1/models`) listed both model names and aliases.
+Streaming probes through `:4000` for both names returned HTTP 200 SSE:
+`enable_thinking=false` returned content `OK`, and `enable_thinking=true`
+returned a reasoning stream. Rank-0 `node-31:8000/v1/models` listed both
+canonical names; `127.0.0.1:18000/health` was ok; `/metrics?format=json` was
+live. Fence `lease-98f723d2ca23` records `port: 8000`, so derived health probes
+use `http://node-31:8000/v1/models`. This is one production boot+smoke, not a
+steady-state sweep; throughput and latency at the shipped configuration were
+not measured here.
+
+Receipt: `head:~/benchmarks/flare-prod-20261221/launch.log`.
 
 ## Shared workload, safety, and measurement conventions
 
@@ -742,10 +800,12 @@ Min MemAvailable stayed above the 8.1469 GiB production floor.
   sets `embedding_table_cache_size: 20GiB`, `kv_cache_limit: 10485760` (10,485,760
   tokens = 81,920 KV pages, matching the previous c10 KV capacity), and
   `max_num_seqs: 16`. The 20 GiB capability leg (measured with an 8,388,608-token KV
-  cap, not the shipped 10,485,760-token cap) reached 99.63% warm steady hit rate, min
-  MemAvailable 9.1769 GiB (above the 8.1469 GiB production floor), and triggered no
-  guard or OOM. Memory at the shipped 20GiB/10,485,760-token configuration is expected
-  from the 8,388,608-token leg and was not directly measured here. Warm steady hit rate
+  cap) reached 99.63% warm steady hit rate, min MemAvailable 9.1769 GiB (above the
+  8.1469 GiB production floor), and triggered no guard or OOM. The subsequent
+  production boot at the shipped 10,485,760-token cap self-limited KV to 81,009 pages
+  / 10,369,152 tokens (`limited by memory`) and measured min MemAvailable 7.213-7.720
+  GiB across ranks, below the 8.1469 GiB floor reference; see
+  [Shipped production boot (2026-12-21)](#shipped-production-boot-2026-12-21). Warm steady hit rate
   is 25.08% at 1 GiB, 31.98% at 2 GiB, 45.08% at 4 GiB, 68.45% at 8 GiB, 83.88% at
   11 GiB, 87.87% at 12 GiB, 94.34% at 14 GiB, 97.76% at 16 GiB, 99.16% at 18 GiB and
   99.63% at 20 GiB; at 12 GiB the warm pass issues 1,029,243 disk reads (3.93 GiB)
@@ -785,8 +845,10 @@ hit rate 22.88% at 1 GiB rising to 46.53% at 12 GiB, and the 2026-12-21 warm-reu
 KV-capped legs moved the shipped recipe to `embedding_table_cache_size: 20GiB`,
 `kv_cache_limit: 10485760` (10,485,760 tokens = 81,920 KV pages), and `max_num_seqs: 16`,
 flagged `lcg_favorite` (minimum MemAvailable 9.18 GiB at the 8,388,608-token KV cap leg
-against the 8.15 GiB production floor). The 1 GiB retention verdict below is historical
-for the repeating workload.
+against the 8.15 GiB production floor; the later production boot at the shipped
+10,485,760-token cap self-limited to 81,009 pages and measured 7.21-7.72 GiB minimum,
+below the floor — see [Shipped production boot (2026-12-21)](#shipped-production-boot-2026-12-21)).
+The 1 GiB retention verdict below is historical for the repeating workload.
 
 ### Method
 
