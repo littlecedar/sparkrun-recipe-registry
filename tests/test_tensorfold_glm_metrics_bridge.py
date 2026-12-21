@@ -34,9 +34,9 @@ LAUNCHERS = {
     / "tensorfold-glm-exl3-launcher" / "launcher.py",
 }
 RECIPES = {
-    "glm53-3bpw": REPO_ROOT / "recipes" / "glm"
+    "glm53-3bpw": REPO_ROOT / "attic" / "glm"
     / "glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml",
-    "glm-exl3-4bpw": REPO_ROOT / "recipes" / "glm"
+    "glm-exl3-4bpw": REPO_ROOT / "attic" / "glm"
     / "glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml",
 }
 

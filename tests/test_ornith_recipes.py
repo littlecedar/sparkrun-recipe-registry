@@ -65,7 +65,7 @@ RECIPE_DIR = REPO_ROOT / "recipes" / "ornith"
 
 NINE_B = RECIPE_DIR / "ornith-1.5-9b-nvfp4-dflash-sglang.yaml"
 THIRTY_FIVE_B = RECIPE_DIR / "ornith-1.5-35b-a3b-nvfp4-dflash2-sglang.yaml"
-FORTY_NINE_SEVEN_B = RECIPE_DIR / "littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml"
+FORTY_NINE_SEVEN_B = REPO_ROOT / "attic" / "ornith" / "littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml"
 YARN_1M = RECIPE_DIR / "ornith-1.5-35b-a3b-nvfp4-yarn-1m-sglang.yaml"
 
 NINE_B_REPO = "ornith-ai/Ornith-1.5-9B-NVFP4"

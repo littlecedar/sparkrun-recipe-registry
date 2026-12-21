@@ -6,24 +6,24 @@
     "shipped": 1
    },
    "cybersec": {
-    "attic": 1,
-    "shipped": 11
+    "attic": 5,
+    "shipped": 8
    },
    "decision": {
-    "attic": 8,
-    "shipped": 6
+    "attic": 9,
+    "shipped": 5
    },
    "ds4": {
-    "attic": 32,
-    "shipped": 10
+    "attic": 33,
+    "shipped": 9
    },
    "explore": {
     "attic": 38,
     "shipped": 24
    },
    "glm": {
-    "attic": 4,
-    "shipped": 3
+    "attic": 7,
+    "shipped": 0
    },
    "hy": {
     "attic": 0,
@@ -34,8 +34,8 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 17,
-    "shipped": 3
+    "attic": 18,
+    "shipped": 2
    },
    "ling": {
     "attic": 2,
@@ -50,12 +50,12 @@
     "shipped": 21
    },
    "ornith": {
-    "attic": 13,
-    "shipped": 5
+    "attic": 14,
+    "shipped": 4
    },
    "qwen3": {
-    "attic": 6,
-    "shipped": 2
+    "attic": 8,
+    "shipped": 0
    },
    "qwen4": {
     "attic": 38,
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 168,
-   "shipped": 121
+   "attic": 181,
+   "shipped": 109
   }
  },
  "counts": {
-  "families": 139,
-  "recipes": 289
+  "families": 140,
+  "recipes": 290
  },
  "families": [
   {
@@ -167,7 +167,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "daisyrose",
    "quants": [
     "bf16"
@@ -175,8 +175,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/qwen3/zz-daisyrose-27b-bf16-thinking-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "27B"
    ]
@@ -242,7 +242,7 @@
    ]
   },
   {
-   "attic": 20,
+   "attic": 21,
    "family": "deepseek-v4.1-flash",
    "quants": [
     "bfloat16",
@@ -255,7 +255,7 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 9,
+   "shipped": 8,
    "shipped_path": "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
    "sizes": [
     "552B"
@@ -292,7 +292,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "deepseek-v4.1-flash-2.9bpw-engram",
    "quants": [
     "exl3"
@@ -300,8 +300,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "552B"
    ]
@@ -455,7 +455,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "glm-5.3-3.0bpw",
    "quants": [
     "exl3"
@@ -463,8 +463,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/glm/glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "753B"
    ]
@@ -485,7 +485,7 @@
    ]
   },
   {
-   "attic": 3,
+   "attic": 5,
    "family": "glm-5.3-flash-4bpw",
    "quants": [
     "exl3"
@@ -493,8 +493,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 2,
-   "shipped_path": "recipes/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang-boot2.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "169B"
    ]
@@ -807,7 +807,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "inkling-2-small",
    "quants": [
     "nvfp4"
@@ -815,14 +815,14 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/inkling/zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "594B"
    ]
   },
   {
-   "attic": 2,
+   "attic": 3,
    "family": "jev",
    "quants": [
     "bf16"
@@ -830,8 +830,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/decision/jev-27b-decision-vllm.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "27B",
     "9B"
@@ -1430,6 +1430,21 @@
   },
   {
    "attic": 0,
+   "family": "mubit-3.1-secops-cti",
+   "quants": [
+    "bf16"
+   ],
+   "runtimes": [
+    "vllm"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/cybersec/mubit-llama-3.1-8b-secops-cti-bf16-vllm.yaml",
+   "sizes": [
+    "8B"
+   ]
+  },
+  {
+   "attic": 0,
    "family": "muse-glimmer-kquant-17gb-k-m",
    "quants": [
     "q4_k_m"
@@ -1586,7 +1601,7 @@
    ]
   },
   {
-   "attic": 1,
+   "attic": 2,
    "family": "ornith-1.5-mtp-graft",
    "quants": [
     "nvfp4"
@@ -1594,8 +1609,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/ornith/littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "397B"
    ]
@@ -1676,12 +1691,12 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "qwen3-coder-next-autoround",
    "quants": [],
    "runtimes": [],
-   "shipped": 1,
-   "shipped_path": "recipes/qwen3/qwen3-coder-next-int4-autoround-vllm.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": []
   },
   {
@@ -1765,7 +1780,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "qwen3.8-aeon-ultimate-uncensored",
    "quants": [
     "nvfp4"
@@ -1773,8 +1788,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/cybersec/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "27B"
    ]
@@ -1829,7 +1844,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 2,
    "family": "qwen3.8-flash-next-uncensored",
    "quants": [
     "nvfp4"
@@ -1838,8 +1853,8 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 2,
-   "shipped_path": "recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "180B"
    ]
@@ -2228,29 +2243,25 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-sglang:dsv41-pin-fabbe8615bb9@sha256:19977a033c24964080e4796c1f88c5e97f19c0a95506dadda0301919c65a250b",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:7717585a874b07dcd9df9f5ea776985b591cb3c213abd0e8ebe4a680e3e07214",
    "draft_model": "",
    "eval_only": false,
-   "family": "deepseek-v4.1-flash-2.9bpw-engram",
-   "kv_dtype": "fp8",
+   "family": "mubit-3.1-secops-cti",
+   "kv_dtype": "bf16",
    "lane": "cybersec",
-   "license": "unstated",
-   "max_nodes": 2,
-   "min_nodes": 2,
-   "model": "littlecedar/DeepSeek-V4.1-Flash-EXL3-2.9bpw-with-engram",
-   "model_dtype": "exl3",
-   "model_params": "552B",
-   "model_revision": "48afcd1c4f2d73594d9d496b9f7bbb4559ddb9e8",
-   "path": "recipes/cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml",
-   "quant": "exl3",
-   "runtime": "sglang",
-   "served": "drowzeys/DeepSeek-V4.1-Flash-Abliterated-Cybersecurity-Unleashed",
+   "license": "llama3.1",
+   "max_nodes": 0,
+   "min_nodes": 0,
+   "model": "MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI",
+   "model_dtype": "bf16",
+   "model_params": "8B",
+   "model_revision": "6cb1ed73c06222c1ba16500f7ff942a0f2f9a12a",
+   "path": "recipes/cybersec/mubit-llama-3.1-8b-secops-cti-bf16-vllm.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI",
    "status": "shipped",
-   "tags": [
-    "fast",
-    "large_context",
-    "single_user"
-   ]
+   "tags": []
   },
   {
    "base_model": "",
@@ -2389,30 +2400,6 @@
    "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
    "draft_model": "",
    "eval_only": false,
-   "family": "qwen3.8-aeon-ultimate-uncensored",
-   "kv_dtype": "fp8_e4m3",
-   "lane": "cybersec",
-   "license": "unstated",
-   "max_nodes": 0,
-   "min_nodes": 0,
-   "model": "sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "27B",
-   "model_revision": "8d5a3317b4fcb6f278e1cde7fcae5ed88a27443a",
-   "path": "recipes/cybersec/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml",
-   "quant": "nvfp4",
-   "runtime": "sglang",
-   "served": "sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "vision"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
-   "draft_model": "",
-   "eval_only": false,
    "family": "qwen3.8-uncensored",
    "kv_dtype": "fp8_e4m3",
    "lane": "cybersec",
@@ -2458,54 +2445,6 @@
   },
   {
    "base_model": "",
-   "container": "lmsysorg/sglang:dev-cu13-qwen38-next-local@sha256:9d2a843c706c74bc259c0d9abf360551eb2734e1e7d255ab012a6965f10480b6",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.8-flash-next-uncensored",
-   "kv_dtype": "bf16",
-   "lane": "cybersec",
-   "license": "unstated",
-   "max_nodes": 0,
-   "min_nodes": 2,
-   "model": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "180B",
-   "model_revision": "cd56f6c148c6287cf26fa6618223ad046b9af27c",
-   "path": "recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml",
-   "quant": "nvfp4",
-   "runtime": "sglang",
-   "served": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "vision"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.8-flash-next-uncensored",
-   "kv_dtype": "bf16",
-   "lane": "cybersec",
-   "license": "unstated",
-   "max_nodes": 0,
-   "min_nodes": 2,
-   "model": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "180B",
-   "model_revision": "cd56f6c148c6287cf26fa6618223ad046b9af27c",
-   "path": "recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "vision"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "lmsysorg/sglang:dev-clef@sha256:73a6d2c9ff5f3c2a67a1e9bd46f6407387fe62d75fad8c30d2ddfb4194374c1c",
    "draft_model": "",
    "eval_only": false,
@@ -2527,31 +2466,6 @@
    "tags": [
     "decision",
     "smol",
-    "classifier"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "jev",
-   "kv_dtype": "",
-   "lane": "decision",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "autotrust/JEV-27B",
-   "model_dtype": "bf16",
-   "model_params": "27B",
-   "model_revision": "14b425269ed24452e0a5ad5a8f3e51d139647a88",
-   "path": "recipes/decision/jev-27b-decision-vllm.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "autotrust/JEV-27B",
-   "status": "shipped",
-   "tags": [
-    "decision",
     "classifier"
    ]
   },
@@ -2719,28 +2633,6 @@
     "tools",
     "uncensored"
    ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-picom@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "deepseek-v4.1-flash",
-   "kv_dtype": "",
-   "lane": "ds4",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-   "model_dtype": "mxfp4",
-   "model_params": "552B",
-   "model_revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
-   "path": "recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml",
-   "quant": "mxfp4",
-   "runtime": "vllm",
-   "served": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-   "status": "shipped",
-   "tags": []
   },
   {
    "base_model": "",
@@ -3599,88 +3491,6 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-sglang:tensorfold-glm53-0.6.0-ddfad35@sha256:366c2d4e0d0a066f909650c4aa8df49c4a467b47a082a3cd177bef59d2b7f076",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "glm-5.3-3.0bpw",
-   "kv_dtype": "",
-   "lane": "glm",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "bertholomus/GLM-5.3-EXL3-3.0bpw",
-   "model_dtype": "exl3",
-   "model_params": "753B",
-   "model_revision": "7f0573836c44803030912ffe5d051ca7587edfd6",
-   "path": "recipes/glm/glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml",
-   "quant": "exl3",
-   "runtime": "sglang",
-   "served": "GLM-5.3-EXL3-3.0bpw",
-   "status": "shipped",
-   "tags": [
-    "large_context",
-    "reasoning",
-    "tools"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/miaai-lab/glm-5.3-flash-exl3-2x-dgx-sparks-tensorfold@sha256:eb17e092fa56ea23ca385c3aba0a4250d0cb46c705b9455f2e4c29d1ca4847e8",
-   "draft_model": "incoai/GLM-5.3-Flash-DFlash2",
-   "eval_only": false,
-   "family": "glm-5.3-flash-4bpw",
-   "kv_dtype": "fp8",
-   "lane": "glm",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold",
-   "model_dtype": "exl3",
-   "model_params": "169B",
-   "model_revision": "76c0b5173166d2795dd48860f45d8224817f894c",
-   "path": "recipes/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang-boot2.yaml",
-   "quant": "exl3",
-   "runtime": "sglang",
-   "served": "GLM-5.3-Flash-EXL3",
-   "status": "shipped",
-   "tags": [
-    "large_context",
-    "fast",
-    "reasoning",
-    "tools",
-    "vision"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/miaai-lab/glm-5.3-flash-exl3-2x-dgx-sparks-tensorfold@sha256:eb17e092fa56ea23ca385c3aba0a4250d0cb46c705b9455f2e4c29d1ca4847e8",
-   "draft_model": "incoai/GLM-5.3-Flash-DFlash2",
-   "eval_only": false,
-   "family": "glm-5.3-flash-4bpw",
-   "kv_dtype": "fp8",
-   "lane": "glm",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold",
-   "model_dtype": "exl3",
-   "model_params": "169B",
-   "model_revision": "76c0b5173166d2795dd48860f45d8224817f894c",
-   "path": "recipes/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml",
-   "quant": "exl3",
-   "runtime": "sglang",
-   "served": "GLM-5.3-Flash-EXL3",
-   "status": "shipped",
-   "tags": [
-    "large_context",
-    "fast",
-    "reasoning",
-    "tools",
-    "vision"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56",
    "draft_model": "",
    "eval_only": false,
@@ -3958,35 +3768,6 @@
     "agent",
     "lora",
     "apache-2.0"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:nightly@sha256:c17e9d88fd35e9e0aebad2c09aaa3df5d469378744855db24f3210d8a6db5441",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "inkling-2-small",
-   "kv_dtype": "bfloat16",
-   "lane": "inkling",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "thinkingmachines/Inkling-2-Small",
-   "model_dtype": "nvfp4",
-   "model_params": "594B",
-   "model_revision": "4d564489295e30e9341a9822a8046f0c9ded1a7b",
-   "path": "recipes/inkling/zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "thinkingmachines/Inkling-2-Small",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "tools",
-    "multimodal",
-    "large_context",
-    "agent"
    ]
   },
   {
@@ -4821,34 +4602,6 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:b94ac8ac47603f9c3d14f88c12b90eacbc37c7a42f922631cb8c9ac80f7b37c3",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "ornith-1.5-mtp-graft",
-   "kv_dtype": "fp8",
-   "lane": "ornith",
-   "license": "unstated",
-   "max_nodes": 0,
-   "min_nodes": 4,
-   "model": "littlecedar/Ornith-1.5-397B-NVFP4-MTP-Graft",
-   "model_dtype": "nvfp4",
-   "model_params": "397B",
-   "model_revision": "b4864e449b75e694a2f3af95791b50d775dbd8ac",
-   "path": "recipes/ornith/littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "",
-   "status": "shipped",
-   "tags": [
-    "lcg_favorite",
-    "vision",
-    "reasoning",
-    "agent",
-    "tools"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98",
    "draft_model": "",
    "eval_only": false,
@@ -4963,59 +4716,6 @@
     "reasoning",
     "agent",
     "tools"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3-coder-next-autoround",
-   "kv_dtype": "",
-   "lane": "qwen3",
-   "license": "unstated",
-   "max_nodes": 0,
-   "min_nodes": 1,
-   "model": "Intel/Qwen3-Coder-Next-int4-AutoRound",
-   "model_dtype": "",
-   "model_params": "",
-   "model_revision": "79c8a6bb73b7946095d7ece1f8fc68535f7c9ab8",
-   "path": "recipes/qwen3/qwen3-coder-next-int4-autoround-vllm.yaml",
-   "quant": "",
-   "runtime": "",
-   "served": "",
-   "status": "shipped",
-   "tags": [
-    "lcg_favorite",
-    "fast"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "daisyrose",
-   "kv_dtype": "bf16",
-   "lane": "qwen3",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "RadixArk/DaisyRose-27B",
-   "model_dtype": "bf16",
-   "model_params": "27B",
-   "model_revision": "64a4ec665091bb0c1931babce4e97e686eef3c5c",
-   "path": "recipes/qwen3/zz-daisyrose-27b-bf16-thinking-sglang.yaml",
-   "quant": "bf16",
-   "runtime": "sglang",
-   "served": "RadixArk/DaisyRose-27B",
-   "status": "shipped",
-   "tags": [
-    "trial",
-    "vision",
-    "reasoning",
-    "tools",
-    "apache-2.0"
    ]
   },
   {
@@ -5452,6 +5152,104 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-sglang:dsv41-pin-fabbe8615bb9@sha256:19977a033c24964080e4796c1f88c5e97f19c0a95506dadda0301919c65a250b",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash-2.9bpw-engram",
+   "kv_dtype": "fp8",
+   "lane": "cybersec",
+   "license": "unstated",
+   "max_nodes": 2,
+   "min_nodes": 2,
+   "model": "littlecedar/DeepSeek-V4.1-Flash-EXL3-2.9bpw-with-engram",
+   "model_dtype": "exl3",
+   "model_params": "552B",
+   "model_revision": "48afcd1c4f2d73594d9d496b9f7bbb4559ddb9e8",
+   "path": "attic/cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml",
+   "quant": "exl3",
+   "runtime": "sglang",
+   "served": "drowzeys/DeepSeek-V4.1-Flash-Abliterated-Cybersecurity-Unleashed",
+   "status": "attic",
+   "tags": [
+    "fast",
+    "large_context",
+    "single_user"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8-aeon-ultimate-uncensored",
+   "kv_dtype": "fp8_e4m3",
+   "lane": "cybersec",
+   "license": "unstated",
+   "max_nodes": 0,
+   "min_nodes": 0,
+   "model": "sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "27B",
+   "model_revision": "8d5a3317b4fcb6f278e1cde7fcae5ed88a27443a",
+   "path": "attic/cybersec/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4",
+   "status": "attic",
+   "tags": [
+    "vision"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:dev-cu13-qwen38-next-local@sha256:9d2a843c706c74bc259c0d9abf360551eb2734e1e7d255ab012a6965f10480b6",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8-flash-next-uncensored",
+   "kv_dtype": "bf16",
+   "lane": "cybersec",
+   "license": "unstated",
+   "max_nodes": 0,
+   "min_nodes": 2,
+   "model": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "180B",
+   "model_revision": "cd56f6c148c6287cf26fa6618223ad046b9af27c",
+   "path": "attic/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
+   "status": "attic",
+   "tags": [
+    "vision"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8-flash-next-uncensored",
+   "kv_dtype": "bf16",
+   "lane": "cybersec",
+   "license": "unstated",
+   "max_nodes": 0,
+   "min_nodes": 2,
+   "model": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "180B",
+   "model_revision": "cd56f6c148c6287cf26fa6618223ad046b9af27c",
+   "path": "attic/cybersec/qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
+   "status": "attic",
+   "tags": [
+    "vision"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
    "draft_model": "incoai/Ornith-1.5-122B-DFlash2",
    "eval_only": true,
@@ -5502,6 +5300,31 @@
     "decision",
     "smol",
     "cpu",
+    "classifier"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "jev",
+   "kv_dtype": "",
+   "lane": "decision",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "autotrust/JEV-27B",
+   "model_dtype": "bf16",
+   "model_params": "27B",
+   "model_revision": "14b425269ed24452e0a5ad5a8f3e51d139647a88",
+   "path": "attic/decision/jev-27b-decision-vllm.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "autotrust/JEV-27B",
+   "status": "attic",
+   "tags": [
+    "decision",
     "classifier"
    ]
   },
@@ -5718,6 +5541,28 @@
     "gguf",
     "large_context"
    ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-picom@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash",
+   "kv_dtype": "",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+   "model_dtype": "mxfp4",
+   "model_params": "552B",
+   "model_revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+   "path": "attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml",
+   "quant": "mxfp4",
+   "runtime": "vllm",
+   "served": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+   "status": "attic",
+   "tags": []
   },
   {
    "base_model": "",
@@ -7541,6 +7386,88 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-sglang:tensorfold-glm53-0.6.0-ddfad35@sha256:366c2d4e0d0a066f909650c4aa8df49c4a467b47a082a3cd177bef59d2b7f076",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "glm-5.3-3.0bpw",
+   "kv_dtype": "",
+   "lane": "glm",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "bertholomus/GLM-5.3-EXL3-3.0bpw",
+   "model_dtype": "exl3",
+   "model_params": "753B",
+   "model_revision": "7f0573836c44803030912ffe5d051ca7587edfd6",
+   "path": "attic/glm/glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml",
+   "quant": "exl3",
+   "runtime": "sglang",
+   "served": "GLM-5.3-EXL3-3.0bpw",
+   "status": "attic",
+   "tags": [
+    "large_context",
+    "reasoning",
+    "tools"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/miaai-lab/glm-5.3-flash-exl3-2x-dgx-sparks-tensorfold@sha256:eb17e092fa56ea23ca385c3aba0a4250d0cb46c705b9455f2e4c29d1ca4847e8",
+   "draft_model": "incoai/GLM-5.3-Flash-DFlash2",
+   "eval_only": false,
+   "family": "glm-5.3-flash-4bpw",
+   "kv_dtype": "fp8",
+   "lane": "glm",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold",
+   "model_dtype": "exl3",
+   "model_params": "169B",
+   "model_revision": "76c0b5173166d2795dd48860f45d8224817f894c",
+   "path": "attic/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang-boot2.yaml",
+   "quant": "exl3",
+   "runtime": "sglang",
+   "served": "GLM-5.3-Flash-EXL3",
+   "status": "attic",
+   "tags": [
+    "large_context",
+    "fast",
+    "reasoning",
+    "tools",
+    "vision"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/miaai-lab/glm-5.3-flash-exl3-2x-dgx-sparks-tensorfold@sha256:eb17e092fa56ea23ca385c3aba0a4250d0cb46c705b9455f2e4c29d1ca4847e8",
+   "draft_model": "incoai/GLM-5.3-Flash-DFlash2",
+   "eval_only": false,
+   "family": "glm-5.3-flash-4bpw",
+   "kv_dtype": "fp8",
+   "lane": "glm",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold",
+   "model_dtype": "exl3",
+   "model_params": "169B",
+   "model_revision": "76c0b5173166d2795dd48860f45d8224817f894c",
+   "path": "attic/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml",
+   "quant": "exl3",
+   "runtime": "sglang",
+   "served": "GLM-5.3-Flash-EXL3",
+   "status": "attic",
+   "tags": [
+    "large_context",
+    "fast",
+    "reasoning",
+    "tools",
+    "vision"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374",
    "draft_model": "incoai/GLM-5.3-Flash-DFlash2",
    "eval_only": false,
@@ -8308,6 +8235,35 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:nightly@sha256:c17e9d88fd35e9e0aebad2c09aaa3df5d469378744855db24f3210d8a6db5441",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-small",
+   "kv_dtype": "bfloat16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "thinkingmachines/Inkling-2-Small",
+   "model_dtype": "nvfp4",
+   "model_params": "594B",
+   "model_revision": "4d564489295e30e9341a9822a8046f0c9ded1a7b",
+   "path": "attic/inkling/zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "thinkingmachines/Inkling-2-Small",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "reasoning",
+    "tools",
+    "multimodal",
+    "large_context",
+    "agent"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
    "draft_model": "",
    "eval_only": false,
@@ -8431,6 +8387,34 @@
    "status": "attic",
    "tags": [
     "broken"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:b94ac8ac47603f9c3d14f88c12b90eacbc37c7a42f922631cb8c9ac80f7b37c3",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "ornith-1.5-mtp-graft",
+   "kv_dtype": "fp8",
+   "lane": "ornith",
+   "license": "unstated",
+   "max_nodes": 0,
+   "min_nodes": 4,
+   "model": "littlecedar/Ornith-1.5-397B-NVFP4-MTP-Graft",
+   "model_dtype": "nvfp4",
+   "model_params": "397B",
+   "model_revision": "b4864e449b75e694a2f3af95791b50d775dbd8ac",
+   "path": "attic/ornith/littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "",
+   "status": "attic",
+   "tags": [
+    "lcg_favorite",
+    "vision",
+    "reasoning",
+    "agent",
+    "tools"
    ]
   },
   {
@@ -8759,6 +8743,31 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3-coder-next-autoround",
+   "kv_dtype": "",
+   "lane": "qwen3",
+   "license": "unstated",
+   "max_nodes": 0,
+   "min_nodes": 1,
+   "model": "Intel/Qwen3-Coder-Next-int4-AutoRound",
+   "model_dtype": "",
+   "model_params": "",
+   "model_revision": "79c8a6bb73b7946095d7ece1f8fc68535f7c9ab8",
+   "path": "attic/qwen3/qwen3-coder-next-int4-autoround-vllm.yaml",
+   "quant": "",
+   "runtime": "",
+   "served": "",
+   "status": "attic",
+   "tags": [
+    "lcg_favorite",
+    "fast"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/miaai-lab/qwen3.8-27b-dgx-spark-tensorfold@sha256:043d192b9e1725f55c5439fc9672055de891433e5b31448ed8963918e3c460e9",
    "draft_model": "",
    "eval_only": false,
@@ -8878,6 +8887,34 @@
    "status": "attic",
    "tags": [
     "vision"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "daisyrose",
+   "kv_dtype": "bf16",
+   "lane": "qwen3",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "RadixArk/DaisyRose-27B",
+   "model_dtype": "bf16",
+   "model_params": "27B",
+   "model_revision": "64a4ec665091bb0c1931babce4e97e686eef3c5c",
+   "path": "attic/qwen3/zz-daisyrose-27b-bf16-thinking-sglang.yaml",
+   "quant": "bf16",
+   "runtime": "sglang",
+   "served": "RadixArk/DaisyRose-27B",
+   "status": "attic",
+   "tags": [
+    "trial",
+    "vision",
+    "reasoning",
+    "tools",
+    "apache-2.0"
    ]
   },
   {
@@ -9850,6 +9887,6 @@
    ]
   }
  ],
- "source_commit": "984db31e50d30f2432d600c5dfad836ff4468d54",
+ "source_commit": "19d4a870a389b57dee679d32c1c12b1edceaf03f",
  "version": 1
 }

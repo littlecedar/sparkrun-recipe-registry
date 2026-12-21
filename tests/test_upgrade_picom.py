@@ -347,7 +347,6 @@ class PinPhase(unittest.TestCase):
     SITES = (
         "Dockerfile.picom-ds41f",
         "deepseek-v4.1-flash-1017-picom-tp4-1m.yaml",
-        "deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml",
         "README.md",
     )
 
@@ -492,7 +491,7 @@ exec "$FAKE_REAL_PYTHON" "$@"
             dockerfile = (persist / "Dockerfile.picom-ds41f").read_text()
             self.assertEqual(dockerfile.count(f"ARG PICOM_REF={self.COMMIT}"), 2)
             self.assertIn(f"ds41f-{self.COMMIT[:7]}", dockerfile)
-            for name in self.SITES[1:3]:
+            for name in self.SITES[1:-1]:
                 self.assertIn(f"@sha256:{self.DIGEST}", (persist / name).read_text(), name)
             self.assertIn(f"sha256:{self.DIGEST[:8]}…", (persist / "README.md").read_text())
             self.assertEqual(list(persist.glob(".upgrade-picom.*")), [])

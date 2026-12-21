@@ -1181,7 +1181,7 @@ def run_decision_arm(
             stub.write_text(body)
             stub.chmod(0o755)
         if recipe_text is None:
-            recipe_line = "RECIPE=recipes/decision/jev-27b-decision-vllm.yaml\n"
+            recipe_line = "RECIPE=attic/decision/jev-27b-decision-vllm.yaml\n"
         else:
             recipe = tmp / "arm-recipe.yaml"
             recipe.write_text(recipe_text, encoding="utf-8")

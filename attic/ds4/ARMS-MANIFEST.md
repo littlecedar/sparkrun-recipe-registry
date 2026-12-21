@@ -41,6 +41,7 @@ to attic), so the #2 arm is archived here; the active retirement batch
 `retire-abac56e6a401` does not claim it.
 
 - `recipes/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml` — #2 overall and #1 in `ds4` · 52.9 · 2026-12-13 · verdict failed · 0.0 GB · DeepSeek-V4.1-Flash. The 1017 vLLM weightless TP=4 1M probe (local `spark-ds41f:1107` tag, never booted). Model `deepseek-ai/DeepSeek-V4.1-Flash-1017` **retained**: shared with shipped ds4 arms. Archived to `attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml`.
+
 ## Retirement batch `retire-abac56e6a401` (2026-12-21)
 
 Operator-selected retirement batch `retire-abac56e6a401`; each line is the authoritative ranked row (score · evidence · verdict · model GB · family) and the batch provenance.

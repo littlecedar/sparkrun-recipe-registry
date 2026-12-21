@@ -32,7 +32,7 @@ TOOL_PATH = REPO_ROOT / "tools" / "build-dsv41-combined.py"
 LAUNCHER = REPO_ROOT / "mods" / "tensorfold-dsv41-launcher" / "launcher.py"
 COMBINED_RECIPE = (
     REPO_ROOT
-    / "recipes"
+    / "attic"
     / "cybersec"
     / "deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml"
 )

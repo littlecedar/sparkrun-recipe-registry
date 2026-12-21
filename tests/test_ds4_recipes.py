@@ -3374,7 +3374,7 @@ class PicomLaneNegativeControls(unittest.TestCase):
 # guards execute the launcher's own block instead of restating it.
 # --------------------------------------------------------------------------
 PICOM_EXACT_RECIPE = RECIPE_DIR / "deepseek-v4.1-flash-1017-picom-tp4-1m.yaml"
-PICOM_OEA_RECIPE = RECIPE_DIR / "deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml"
+PICOM_OEA_RECIPE = ATTIC_DIR / "deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml"
 PICOM_OEA_VALUE = "4,12,9"
 
 
