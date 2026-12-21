@@ -477,6 +477,8 @@ runs (unauthorized swap-growth trigger, since removed) remain preserved under
 | 12GiB | ok | yes | 2506.7 | 46.55% | 87.87% | 49.74% | 55,240,384 | 9,291,443 | 212.37 | 9.9496 | 368 | none |
 | 14GiB | ok (below floor expected) | yes | 2516.1 | 47.19% | 94.34% | 50.83% | 54,049,660 | 4,340,448 | 207.66 | 7.6949 | 4 | none |
 | 16GiB | ok (below floor expected) | yes | 2482.0 | 47.57% | 97.76% | 51.45% | 53,362,662 | 1,641,755 | 205.51 | 7.3291 | 4 | none |
+| 18GiB | ok (below floor expected) | yes | 2449.3 | 47.38% | 99.16% | 51.38% | 53,428,518 | 524,269 | 204.72 | 11.0087 | 4 | none |
+| 20GiB | ok (below floor expected) | yes | 2442.0 | 47.63% | 99.63% | 51.64% | 53,156,468 | 148,062 | 204.48 | 9.1769 | 4 | none |
 
 \* At cache size 0 the row cache is disabled, so counters stay zero and hit rate is `n/a`;
 `compare` normalizes that baseline to 0% for `Delta` and gain/GiB. `Min MemAvailable GiB`
@@ -486,6 +488,15 @@ and 16 GiB rows are below-production-floor capability legs run with `TP4_FLOOR_K
 completed with no guard trigger or OOM. The 16 GiB boot allocated 118,328 KV pages
 (15,145,984 KV tokens) and 3,582 shared snapshot slots with limiting cause `memory`
 instead of 131,072 pages / 3,968 slots / `auto`.
+
+The 18 GiB and 20 GiB rows are off-recipe capability points run with the same flags plus
+an explicit KV cap (`-o kv_cache_limit=8388608`, rendered `--kv-cache-limit 8388608`;
+bare positive token count = 8,388,608 tokens) and `max_num_seqs=16`. All four ranks
+planned `KV target 8388608 tokens · 65536 KV pages · 1984 shared snapshot slots` and
+allocated `7.0 GiB · 8388608 KV tokens · 1984 shared snapshot slots · limited by token
+limit`; their row caches were 18,432 MiB and 20,480 MiB. Both ran with `TP4_FLOOR_KB=0`
+and `--below-floor-expected`; neither triggered the guard or OOM, and their measured
+Min MemAvailable stayed above the 8.1469 GiB production floor.
 
 ### Fill pass (pass 1, valid cold curve)
 
@@ -500,6 +511,8 @@ instead of 131,072 pages / 3,968 slots / `auto`.
 | 12GiB | 6,318 mean / 10,835 max | 9.9496 | 46.548% | +46.548 | 3.88 | 47,209,528 | 54,211,066 | 5.586 | 8,676,819 | 44,632,214 / 45,894,856 | 54,442,275 | 208.4438 | 2527.960 | 22,785.0 | 89.33 | 22,469.4 / 28,104.7 | 4,062 | 10.451 | 1.000 | yes |
 | 14GiB | 6,318 mean / 10,835 max | 7.6949 | 47.188% | +47.188 | 3.37 | 47,865,339 | 53,569,076 | 5.520 | 4,083,253 | 49,414,202 / 53,564,440 | 53,757,718 | 205.8170 | 2565.975 | 22,298.6 | 87.42 | 22,703.5 / 31,292.8 | 4,025 | 10.452 | 1.000 | yes |
 | 16GiB | 6,318 mean / 10,835 max | 7.3291 | 47.574% | +47.574 | 2.97 | 48,251,127 | 53,172,569 | 5.479 | 1,562,990 | 52,031,743 / 61,234,024 | 53,488,078 | 204.7826 | 2451.953 | 22,427.7 | 87.93 | 22,417.5 / 30,624.5 | 4,069 | 10.451 | 1.000 | yes |
+| 18GiB | 6,318 mean / 10,835 max | 11.0087 | 47.383% | +47.383 | 2.63 | 48,050,531 | 53,357,536 | 5.498 | 505,350 | 53,129,003 / 68,903,608 | 53,399,845 | 204.4503 | 2453.995 | 22,681.8 | 88.93 | 21,965.1 / 27,670.0 | 4,122 | 10.450 | 1.000 | yes |
+| 20GiB | 6,318 mean / 10,835 max | 9.1769 | 47.627% | +47.627 | 2.38 | 48,311,675 | 53,125,152 | 5.474 | 144,133 | 53,504,336 / 76,573,192 | 53,377,616 | 204.3589 | 2445.987 | 22,730.3 | 89.11 | 22,026.3 / 28,472.3 | 4,133 | 10.453 | 1.000 | yes |
 
 ### Warm-reuse steady pass (pass 2, valid)
 
@@ -514,6 +527,8 @@ instead of 131,072 pages / 3,968 slots / `auto`.
 | 12GiB | 6,337 mean / 8,578 max | 9.9496 | 117.3 | 87.871% | +87.871 | 7.32 | 7,457,375 | 1,029,318 | 1.269 | 614,624 | 44,682,863 / 45,894,856 | 1,029,243 | 3.9293 | 50.060 | 8,774.0 | 34.30 | 13,249.0 / 15,098.7 | 6,914 | 10.463 | 1.001 | yes |
 | 14GiB | 6,337 mean / 8,578 max | 7.6949 | 105.3 | 94.339% | +94.339 | 6.74 | 8,008,093 | 480,584 | 0.593 | 257,195 | 49,494,530 / 53,564,440 | 482,369 | 1.8408 | 27.427 | 4,581.4 | 17.90 | 12,041.4 / 13,624.0 | 7,703 | 10.466 | 1.001 | yes |
 | 16GiB | 6,337 mean / 8,578 max | 7.3291 | 97.1 | 97.760% | +97.760 | 6.11 | 8,297,368 | 190,093 | 0.234 | 78,765 | 52,101,015 / 61,234,024 | 190,601 | 0.7272 | 11.758 | 1,962.8 | 7.67 | 10,983.0 / 12,358.1 | 8,353 | 10.464 | 1.001 | yes |
+| 18GiB | 6,337 mean / 8,578 max | 11.0087 | 95.0 | 99.164% | +99.164 | 5.51 | 8,415,819 | 70,982 | 0.088 | 18,919 | 53,171,288 / 68,903,608 | 71,055 | 0.2711 | 6.251 | 747.7 | 2.92 | 10,680.0 / 12,098.2 | 8,535 | 10.464 | 1.001 | yes |
+| 20GiB | 6,337 mean / 8,578 max | 9.1769 | 93.7 | 99.631% | +99.631 | 4.98 | 8,455,899 | 31,316 | 0.039 | 3,929 | 53,529,815 / 76,573,192 | 31,355 | 0.1196 | 4.433 | 334.7 | 1.31 | 10,410.9 / 11,876.1 | 8,658 | 10.464 | 1.001 | yes |
 
 `Prompt size` is the pinned pass distribution's mean / max prompt tokens, including the
 30-token chat-template overhead (see Prompt-size distribution above).
@@ -546,25 +561,39 @@ instead of 131,072 pages / 3,968 slots / `auto`.
   to 118,328 pages (15,145,984 KV tokens) and 3,582 shared snapshot slots `limited by
   memory`. Both are below the 8.1469 GiB production floor and remain capability points,
   not ship candidates.
+- **KV-capped 18 GiB and 20 GiB capability legs (`head e2ebac1c`,
+  `-o kv_cache_limit=8388608`, `receipts-warm-20261221-kv8m`):** both ran at
+  `max_num_seqs=16` under `--below-floor-expected` / `TP4_FLOOR_KB=0` with earlyoom/cgroup
+  OOM armed, and both completed `ok=true`, `valid=true`, no guard trigger, and no
+  earlyoom/cgroup OOM evidence. 18 GiB: min MemAvailable 11.0087 GiB (per-rank 11.01 /
+  11.37 / 11.40 / 11.46 GiB), max swap drop 4 KiB, fill 47.383%, warm 99.164%, disk reads
+  53,399,845 / 71,055, KV 65,536 pages `limited by token limit`. 20 GiB: min MemAvailable
+  9.1769 GiB (per-rank 9.18 / 9.60 / 9.61 / 9.56 GiB), max swap drop 4 KiB, fill 47.627%,
+  warm 99.631%, disk reads 53,377,616 / 31,355, KV 65,536 pages `limited by token limit`.
+  The 20 GiB row cache buys +0.467 pp warm hit rate over 18 GiB but leaves 1.83 GiB less
+  minimum headroom; both have less KV capacity than the shipped auto-capped 131,072 pages.
 - **12 GiB remains clean:** min MemAvailable 9.9496 GiB (per-rank 9.95-10.38 GiB), max
   swap drop 368 KiB, guard none, KV auto-capped at 16 contexts / 131072 pages, both
   passes `valid: true`.
 - **compare:** over the seven ship-grid valid legs (`cache0`, `cache1g`, `cache2g`,
-  `cache4g`, `cache8g`, `cache11g`, `cache12g`) exits 0; over all nine valid receipts
-  including `cache14g` and `cache16g` it also exits 0, with matching schedule checksums,
-  prompt-list checksums and per-pass tokenization hashes. Every row is valid and warm
-  `vs_fill` is 1.000-1.003x.
+  `cache4g`, `cache8g`, `cache11g`, `cache12g`) exits 0; over all eleven valid receipts
+  including `cache14g`, `cache16g`, `cache18g` and `cache20g` it also exits 0, with
+  matching schedule checksums, prompt-list checksums and per-pass tokenization hashes.
+  Every row is valid and warm `vs_fill` is 1.000-1.003x.
 - **Ship decision unchanged:** 12 GiB remains supported and shipped; no recipe change.
   Warm steady hit rate is 25.08% at 1 GiB, 31.98% at 2 GiB, 45.08% at 4 GiB, 68.45% at
-  8 GiB, 83.88% at 11 GiB, 87.87% at 12 GiB, 94.34% at 14 GiB and 97.76% at 16 GiB;
-  at 12 GiB the warm pass issues 1,029,243 disk reads (3.93 GiB) versus 8,421,267 /
-  32.30 GiB at 0 cache (-87.8%). 14 GiB and 16 GiB are below the production floor (and
-  16 GiB also gives up KV page capacity), so the shipped 12 GiB value stays.
+  8 GiB, 83.88% at 11 GiB, 87.87% at 12 GiB, 94.34% at 14 GiB, 97.76% at 16 GiB, 99.16%
+  at 18 GiB and 99.63% at 20 GiB; at 12 GiB the warm pass issues 1,029,243 disk reads
+  (3.93 GiB) versus 8,421,267 / 32.30 GiB at 0 cache (-87.8%). 14 GiB and 16 GiB are
+  below the production floor, 16/18/20 GiB also give up KV page capacity, and 18/20 GiB
+  require an explicit token cap override, so the shipped 12 GiB value stays.
 
 Receipts: initial five legs (`cache{0,1,2,4,12}g`) are in
 `head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/`; the rerun and capability
 legs (`cache{8,11,14,16}g`) are in
-`head:~/benchmarks/flare-engram-cache/receipts-warm-20261221/`; the earlier failed 8 GiB
+`head:~/benchmarks/flare-engram-cache/receipts-warm-20261221/`; the KV-capped capability
+legs (`cache{18,20}g`) are in
+`head:~/benchmarks/flare-engram-cache/receipts-warm-20261221-kv8m/`; the earlier failed 8 GiB
 and 11 GiB receipts remain in `receipts-warm-20261220/` as history. Each receipt holds
 `engram-cache-profile.json`, `engram-cache-profile.pass{1,2}-{before,after}.prom`,
 `launch.log`, `docker-*.log`, `run.log`; sweep logs and per-leg logs are under each root
