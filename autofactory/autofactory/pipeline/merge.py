@@ -2271,6 +2271,9 @@ def _try_fast_merge(
                          detail="local no-ff merge conflicted; using the rebase path")
             return None
         gated_tree = _git_out(tree, "rev-parse", "HEAD^{tree}")
+        # A red gate creates the PR's repair card from this dict; it must carry
+        # the pre-repair head so repair_effectiveness can prove the fix moved it.
+        merge = {**merge, "head_sha": head_sha}
         gate_block = _gate_or_block(
             db, item, merge, tree, pr_number,
             remote=remote, base=base, actor=actor,
@@ -2279,7 +2282,7 @@ def _try_fast_merge(
         )
         if gate_block is not None:
             return gate_block
-        merge = {**merge, "gated_base": base_sha, "head_sha": head_sha}
+        merge = {**merge, "gated_base": base_sha}
         item = db.update_item(
             item.id, expected_version=item.version, spec=_merge_spec(item, merge), actor=actor
         )
