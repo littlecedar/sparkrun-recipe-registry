@@ -644,6 +644,73 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(report.support_dispatched, ())
         self.assertEqual(handlers[Stage.BACKLOG].call_count, 1)
 
+    def test_merge_lane_dispatches_single_flight_without_queued_version_churn(self) -> None:
+        first = self.db.create_item(
+            kind=ItemKind.MERGE_PR,
+            title="Merge PR #1",
+            item_id="item-merge-pr-1",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            pr_url="https://github.com/example/repo/pull/1",
+            spec={"merge": {"pr_number": 1, "state": "queued"}},
+            actor="test",
+        )
+        second = self.db.create_item(
+            kind=ItemKind.MERGE_PR,
+            title="Merge PR #2",
+            item_id="item-merge-pr-2",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            pr_url="https://github.com/example/repo/pull/2",
+            spec={"merge": {"pr_number": 2, "state": "queued"}},
+            actor="test",
+        )
+        calls: list[str] = []
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers={Stage.BACKLOG: lambda it: calls.append(it.id)},
+            support_dispatch=True,
+            support_max_runs=1,
+            merge_lane_cap=32,
+            dispatch_slots_fn=lambda: 8,
+            clock=lambda: time.time() + 10.0,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, (first.id,))
+        self.assertEqual(calls, [first.id])
+        self.assertEqual(self.db.get_item(first.id).status, ItemStatus.RUNNING)
+        waiting = self.db.get_item(second.id)
+        self.assertEqual(waiting.status, ItemStatus.QUEUED)
+        self.assertEqual(waiting.version, second.version)
+        self.assertEqual(report.skipped_reasons[second.id], "merge_in_flight")
+
+        again = scheduler.tick(max_dispatches=4)
+        self.assertEqual(again.support_dispatched, ())
+        self.assertEqual(calls, [first.id])
+        self.assertEqual(self.db.get_item(second.id).version, second.version)
+        self.assertEqual(again.skipped_reasons[second.id], "merge_in_flight")
+
+        self.db.transition_item(
+            first.id,
+            to_stage=Stage.VERIFYING,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        self.db.transition_item(
+            first.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        next_report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(next_report.support_dispatched, (second.id,))
+        self.assertEqual(calls, [first.id, second.id])
+
     def test_support_cap_is_one_lever_with_production_priority(self) -> None:
         for idx in range(2):
             self.db.create_item(

@@ -565,13 +565,14 @@ under bounded retries, and exhaustion opens a resolver case while leaving the PR
 cards described above; `POST /api/items` defaults them to `asset_acquisition` and validates
 `spec.asset` (download key/repo/revision, build requirements), defaulting `no_pr_reason`.
 `merge_pr` items are the exception: the board's Merge button queues one and it runs in a lane of
-its own that never consumes the support track or a stage cap (`merge_lane_cap`, absent or null =
-unlimited, the shipped default; a positive integer caps with reason `at_merge_lane_limit`, and 0 is
-refused), ranked ahead of agent work. Each
-merge takes the DB-backed `merge_lock` row twice — for PREPARE (resolve, clone, rebase, gate,
-push) and for ADMIT (re-view, base check, `gh pr merge --match-head-commit`) — and the CI wait in
-between holds no lock, so at a cap above one a waiting merge overlaps the next job's prepare while
-one prepare and one merge call stay in flight at a time. A merge lands only on the exact base the
+its own that never consumes the support track or a stage cap (`merge_lane_cap` is an optional upper
+bound; absent or null means unlimited, a positive integer caps with reason `at_merge_lane_limit`,
+and 0 is refused), ranked ahead of agent work. Merge dispatch is single-flight: one `merge_pr` job
+runs at a time, and other queued jobs wait without transitioning, with skip reason
+`merge_in_flight`. Each merge takes the DB-backed `merge_lock` row twice — for PREPARE (resolve,
+clone, rebase, gate, push) and for ADMIT (re-view, base check, `gh pr merge --match-head-commit`) —
+and the CI wait in between holds no lock, but no competing merge job is dispatched to contend for
+it. A merge lands only on the exact base the
 local gate tested: the record carries `gated_base` (the base sha the tree was rebased onto), a base
 that moves after the gate re-prepares (two attempts per round, three rounds, then a 60 s
 deferral), a busy prepare defers with a 10 s backoff, a busy admit polls the lock for up to 120 s,

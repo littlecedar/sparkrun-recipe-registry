@@ -616,7 +616,10 @@ named in `AGENTS.md`; PATCH releases do not.
   default), a positive integer still caps merge jobs with skip reason `at_merge_lane_limit`, and
   `0` stays refused because it has no stop meaning for merges. Negative values are refused naming
   the key. `GET /api/scheduler/limits` reports `merge_lane_cap` plus an explicit `merge_lane:
-  "unlimited"`, and the caps screen says "unlimited" in words.
+  "unlimited"`, and the caps screen says "unlimited" in words. Merge dispatch is single-flight:
+  only one `merge_pr` job runs at a time, while other queued merge jobs stay queued with skip
+  reason `merge_in_flight` and no version transition, so they no longer bounce through
+  running/deferred or contend with a prepared batch for the merge lock.
 - The board receipts page hides receipts whose item is drained (dismissed or
   retired) by default and states the count with an include link
   (`?include_drained=1`). `GET /api/receipts` gained an optional
