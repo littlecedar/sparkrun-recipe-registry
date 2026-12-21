@@ -13,7 +13,9 @@ you judge the evidence it gives you and return one verdict.
 - `fail` means the evidence is wrong or incomplete. Name the earlier stage that
   should repair it (`authoring`, `researching` or `backlog`).
 - `inconclusive` means you cannot judge without a fleet boot or an operator
-  decision. Explain what is missing; the daemon escalates.
+  decision, or a merge repair's pushed head still has checks pending. Explain
+  what is missing; the daemon escalates, except a merge repair waiting on
+  pending checks is deferred and re-verified after CI concludes.
 - When the item carries a requested verification boot, the boot evidence is in
   the stage input. Trust the recorded `boot_verdict` and `oom_verdict` over any
   prose. A non-healthy boot can never be a `pass`.
@@ -56,7 +58,9 @@ differs from `merge_fix.head_sha`, and its checks are green
 input; when the payload marks that state stale or does not carry it, one
 `gh pr view <n> --json state,headRefOid,statusCheckRollup` is the only probe
 allowed. A merged or closed PR cannot pass; the daemon retires a superseded
-repair before the turn.
+repair before the turn. While checks on the pushed head are still pending,
+return `inconclusive` naming them; the factory defers the card and re-verifies
+it once CI has concluded rather than escalating.
 
 A batch repair (`item.spec.merge_fix_batch`) carries `repair_batch` in the
 input: the class and each member's recorded head, outcome and live state.

@@ -723,6 +723,33 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
+    def test_deferred_result_that_requeued_itself_does_not_reset_episode(self) -> None:
+        item = self._running_support(Stage.VERIFYING)
+        queued = self.db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+            reason="deferred: repair checks still pending",
+        )
+        self.rt._settle(
+            queued,
+            SimpleNamespace(
+                ok=True,
+                deferred=True,
+                exec_status="deferred",
+                error="repair checks still pending",
+            ),
+        )
+        resets = [
+            event
+            for event in self.db.list_recent_events(
+                entity_type="item", entity_id=item.id
+            )
+            if event.event_type == "troubleshooting.episode_reset"
+        ]
+        self.assertEqual(resets, [])
+
     def test_stale_conflict_error_never_settles_over_the_newer_run(self) -> None:
         """A vN handler's CAS conflict must not preempt the live newer dispatch."""
         item = self._running(Stage.PERFORMANCE_ASSESSMENT)

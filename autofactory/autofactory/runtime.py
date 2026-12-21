@@ -1411,7 +1411,9 @@ class FactoryRuntime:
             if (
                 current is not None
                 and bool(getattr(result, "ok", False))
-                and str(getattr(result, "exec_status", "") or "") != "paused"
+                and str(getattr(result, "exec_status", "") or "")
+                not in {"paused", "deferred"}
+                and not bool(getattr(result, "deferred", False))
             ):
                 # A completed stage starts a fresh troubleshooting episode: its
                 # attempt/deadline counters must not carry into the next failure.

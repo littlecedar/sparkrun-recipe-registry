@@ -55,6 +55,7 @@ from autofactory.pipeline.asset import (
     requeue_consumer_for_asset,
 )
 from autofactory.pipeline.merge import (
+    REPAIR_WAIT_S,
     ensure_merge_fix_item,
     is_batch_repair,
     linked_pr_number,
@@ -593,6 +594,67 @@ def _repair_batch_context(
             )
         members.append(entry)
     return {"class": repair_class(item), "members": members}
+
+
+def _single_repair_pending_detail(
+    item: Item, pr_state: dict[str, Any] | None
+) -> str:
+    """The wait detail when a single-PR repair's pushed head is awaiting CI."""
+    if not isinstance(pr_state, dict) or not pr_state:
+        return ""
+    effective, reason, evidence = repair_effectiveness(item, None, pr_state=pr_state)
+    if effective or reason != "repair_check_pending":
+        return ""
+    number = int(evidence.get("pr_number") or 0)
+    head = str(evidence.get("new_head") or "")[:12]
+    return (
+        f"repair PR #{number} head {head} checks are still pending; "
+        "re-verify once CI concludes"
+    )
+
+
+def _batch_repair_pending_detail(
+    batch_context: dict[str, Any] | None, db: FactoryDB
+) -> str:
+    """The wait detail when every live batch member is only awaiting pending CI."""
+    if not isinstance(batch_context, dict):
+        return ""
+    pending: list[str] = []
+    for member in batch_context.get("members") or []:
+        if not isinstance(member, dict):
+            return ""
+        outcome = str(member.get("outcome") or "")
+        if outcome == "dropped":
+            card = db.get_item(str(member.get("card_id") or ""))
+            if card is None or card.stage is Stage.RETIRED:
+                return ""
+            continue
+        state = str(member.get("state") or "").upper()
+        if outcome == "skipped":
+            if state in {"MERGED", "CLOSED"}:
+                continue
+            return ""
+        if outcome != "fixed":
+            return ""
+        if state == "MERGED":
+            continue
+        old_head = str(member.get("head_sha") or "").strip()
+        live_head = str(member.get("live_head") or "").strip()
+        if state != "OPEN" or not old_head or not live_head or live_head == old_head:
+            return ""
+        verdict = str(member.get("check_verdict") or "")
+        if verdict == "green":
+            continue
+        if verdict == "pending":
+            pending.append(f"#{int(member.get('pr_number') or 0)}")
+            continue
+        return ""
+    if not pending:
+        return ""
+    return (
+        f"repair checks are still pending on {', '.join(pending)}; "
+        "re-verify once CI concludes"
+    )
 
 
 def _support_spec(
@@ -4638,24 +4700,24 @@ def run_support_stage(
             )
         turn += 1
         attempt_number = len(attempts) + 1
-        if (
-            attempt_number > 1
-            and item.stage is Stage.VERIFYING
-            and repair_batch_context is None
-        ):
+        if attempt_number > 1 and item.stage is Stage.VERIFYING:
             # A retry can outlive the dispatch-time probe (CI finishes while
             # the previous attempt ran). Refresh the linked PR once per retry
             # so the input and the apply-time guard share the current state.
-            pr_number = linked_pr_number(item)
-            pr_state = (
-                pr_input_state(probe_pr_state(cfg, pr_number))
-                if pr_number > 0
-                else None
-            )
-            if pr_state is None:
-                context.pop("pr", None)
+            if repair_batch_context is not None:
+                repair_batch_context = _repair_batch_context(item, cfg, probe=True)
+                context["repair_batch"] = repair_batch_context
             else:
-                context["pr"] = pr_state
+                pr_number = linked_pr_number(item)
+                pr_state = (
+                    pr_input_state(probe_pr_state(cfg, pr_number))
+                    if pr_number > 0
+                    else None
+                )
+                if pr_state is None:
+                    context.pop("pr", None)
+                else:
+                    context["pr"] = pr_state
         turn_context = dict(context)
         turn_context["attempt"] = attempt_number
         previous = attempts[-1] if attempts else (interruptions[-1] if interruptions else None)
@@ -4783,6 +4845,69 @@ def run_support_stage(
         return result
 
     failed = attempts[-1] if attempts else {}
+    if (
+        attempts
+        and str(failed.get("error_class") or "") in {"inconclusive", "repair_ineffective"}
+    ):
+        current = db.get_item(item.id) or item
+        if current.stage is Stage.VERIFYING:
+            wait_detail = (
+                _batch_repair_pending_detail(repair_batch_context, db)
+                if repair_batch_context is not None
+                else _single_repair_pending_detail(current, pr_state)
+            )
+            if wait_detail:
+                # A push whose CI is still running is a normal wait, not a
+                # capability failure: boundedly defer the verifying stage and
+                # retry once GitHub can prove the checks green.
+                db.note_deferral(
+                    current.id,
+                    current.stage.value,
+                    wait_detail[:280],
+                    db.active_blocker_nodes(),
+                )
+                try:
+                    updated = db.transition_item(
+                        current.id,
+                        to_status=ItemStatus.QUEUED,
+                        expected_status=ItemStatus.RUNNING,
+                        expected_version=current.version,
+                        updates={"next_retry_at": time.time() + REPAIR_WAIT_S},
+                        actor=actor,
+                        reason=f"deferred: {wait_detail}"[:300],
+                    )
+                except (ConflictError, InvalidTransitionError):
+                    updated = db.get_item(current.id) or current
+                db.finish_stage_run(
+                    run.id,
+                    status="deferred",
+                    cost_usd=cost_usd,
+                    tokens_in=tokens_in,
+                    tokens_out=tokens_out,
+                    model=model,
+                    provider=provider,
+                    output={
+                        "payload": payload,
+                        "attempts": attempts,
+                        "interruptions": interruptions,
+                        "turns": turn,
+                        "context_runs": context_runs,
+                        "deferred_reason": wait_detail,
+                    },
+                    log_path=log_path,
+                    error_class="repair_checks_pending",
+                    error_detail=wait_detail[:2000],
+                    actor=actor,
+                )
+                return SupportStageResult(
+                    ok=True,
+                    item=updated,
+                    deferred=True,
+                    error=wait_detail[:280],
+                    error_class="repair_checks_pending",
+                    detail=wait_detail[:2000],
+                    exec_status="deferred",
+                )
     if not attempts and interruptions:
         cause = str(interruptions[-1].get("cause") or "interrupted")
         db.finish_stage_run(
