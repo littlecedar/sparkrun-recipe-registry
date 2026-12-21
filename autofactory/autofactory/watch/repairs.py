@@ -663,15 +663,23 @@ def self_repair_failure(
         targets.append((item, entry))
     if not targets:
         return _refuse("self_repair_failure", "finding carries no usable item")
+    changed = 0
     for item, entry in targets:
-        gates.self_repair_item(
+        _updated, did_change = gates.self_repair_item(
             db,
             item,
             cls.name,
             actor="watch",
             instruction=str(entry.get("instruction") or cls.instruction),
         )
-    detail = f"self-repaired {len(targets)} item(s) for {cls.name}"
+        if did_change:
+            changed += 1
+    if not changed:
+        return _refuse(
+            "self_repair_failure",
+            "all affected items already have a live delegated repair",
+        )
+    detail = f"self-repaired {changed} item(s) for {cls.name}"
     _record(db, finding, "self_repair_failure", detail)
     return RepairResult("self_repair_failure", True, detail)
 

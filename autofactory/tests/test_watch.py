@@ -3553,6 +3553,38 @@ class TechnicalFailureWatchTests(_DBTestCase):
         self.assertFalse(result.applied)
         self.assertIn("owner gate", result.refusal)
 
+    def test_self_repair_failure_does_not_record_a_noop_second_pass(self) -> None:
+        item, _gate = self._tech_item("N", "Fit failed: truncated finish payload")
+        first = repairs.self_repair_failure(
+            self.db,
+            self._class_finding(self._snapshot(), "truncated_finish_payload"),
+            self._snapshot(),
+        )
+        self.assertTrue(first.applied)
+        after_first = self.db.get_item(item.id)
+        events_after_first = [
+            event
+            for event in self.db.list_events(limit=10000)
+            if event.event_type == "watch.repair_applied"
+        ]
+        self.assertEqual(len(events_after_first), 1)
+
+        second = repairs.self_repair_failure(
+            self.db,
+            self._class_finding(self._snapshot(), "truncated_finish_payload"),
+            self._snapshot(),
+        )
+        self.assertFalse(second.applied)
+        self.assertIn("live delegated repair", second.refusal)
+        after_second = self.db.get_item(item.id)
+        self.assertEqual(after_second.version, after_first.version)
+        events_after_second = [
+            event
+            for event in self.db.list_events(limit=10000)
+            if event.event_type == "watch.repair_applied"
+        ]
+        self.assertEqual(len(events_after_second), 1)
+
     def test_storage_pool_repair_delegates_without_resolver_escalation(self):
         item, gate = self._tech_item("Pool", "storage-refused: unpaired-bytes")
         snapshot = self._snapshot()

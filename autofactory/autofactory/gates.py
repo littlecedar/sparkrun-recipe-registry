@@ -1404,14 +1404,16 @@ def self_repair_item(
     *,
     actor: str,
     instruction: str = "",
-) -> Item:
+) -> tuple[Item, bool]:
     """Retry, repair stored state, delegate, or route one technical failure.
 
     A support item's own failure self-repairs on that item and closes its gate;
     a production item's failure keeps one delegated support child and a deferred
     gate, and the production item itself is never requeued. A card that spent its
     declared budget retires with a recorded verdict; an unknown class goes to the
-    resolver instead of opening an owner card or parking the item.
+    resolver instead of opening an owner card or parking the item. Returns the
+    refreshed item and whether anything changed; a gate already waiting on a
+    live delegated support child is a no-op with ``False``.
     """
     from . import estimates
 
@@ -1429,17 +1431,20 @@ def self_repair_item(
             f"${overrun['measured_usd']:.2f} of ${overrun['allowed_usd']:.2f} and "
             f"{overrun['measured_h']:.2f} h of {overrun['allowed_h']:.2f} h"
         )
-        return retire_budget_exhausted(
-            db,
-            item,
-            code_class=code_class,
-            reason=reason,
-            actor=actor,
-            evidence=overrun,
+        return (
+            retire_budget_exhausted(
+                db,
+                item,
+                code_class=code_class,
+                reason=reason,
+                actor=actor,
+                evidence=overrun,
+            ),
+            True,
         )
     enabled = bool(getattr(db, "technical_self_resolve", True))
     if cls is None or not enabled:
-        return _route_failure_to_resolver(db, item, failure, actor=actor)
+        return _route_failure_to_resolver(db, item, failure, actor=actor), True
     spec = _self_repair_spec(item, cls=cls, text=text, now=now)
 
     refreshed = db.get_item(item.id) or item
@@ -1479,7 +1484,7 @@ def self_repair_item(
             note=text or (cls.name if cls is not None else "technical failure"),
             actor=actor,
         )
-        return db.get_item(refreshed.id) or refreshed
+        return db.get_item(refreshed.id) or refreshed, True
 
     live = _live_technical_gates(db, refreshed.id)
 
@@ -1494,7 +1499,7 @@ def self_repair_item(
     if live and all(_has_live_delegate(gate) for gate in live):
         # Every technical gate already waits on its support child: a repeated
         # watch pass must not rewrite the item spec or bump its version.
-        return refreshed
+        return refreshed, False
     refreshed = db.update_item(
         refreshed.id, expected_version=refreshed.version, spec=spec
     )
@@ -1502,7 +1507,7 @@ def self_repair_item(
         if _has_live_delegate(gate):
             continue
         _delegate_self_repair(db, refreshed, gate, text=text, actor=actor, now=now)
-    return db.get_item(refreshed.id) or refreshed
+    return db.get_item(refreshed.id) or refreshed, True
 
 
 def selfresolve_gate(
