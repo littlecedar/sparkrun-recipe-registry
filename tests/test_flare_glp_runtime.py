@@ -530,6 +530,22 @@ class ConfigValidationTests(unittest.TestCase):
         self.assertInvalid("must be one of disk, hybrid, ram", embedding_table_storage="auto")
         self.assertInvalid("must be one of disk, hybrid, ram", embedding_table_storage="nvme")
 
+    def test_kv_cache_limit_accepts_modes_and_token_count(self):
+        for mode in ("memory", "context", "concurrency"):
+            recipe = FakeRecipe(defaults=glp_defaults(kv_cache_limit=mode), mode="cluster")
+            _, values, _ = self.runtime._validated_config(recipe)
+            self.assertEqual(values["kv_cache_limit"], mode)
+        for supplied, expected in ((8388608, "8388608"), ("8388608", "8388608"), ("262144", "262144")):
+            recipe = FakeRecipe(defaults=glp_defaults(kv_cache_limit=supplied), mode="cluster")
+            _, values, _ = self.runtime._validated_config(recipe)
+            self.assertEqual(values["kv_cache_limit"], expected)
+            _, _, flare, _ = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertEqual(flag_value(flare, "--kv-cache-limit"), expected)
+        for bad in (0, "0", -1, "8M", "8m", "8388608.0", True, " 8388608"):
+            self.assertInvalid("kv_cache_limit", kv_cache_limit=bad)
+
     def test_embedding_table_storage_ram_conflicts(self):
         self.assertInvalid(
             "embedding row cache requires disk table storage",
