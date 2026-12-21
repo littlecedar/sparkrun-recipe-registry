@@ -438,7 +438,8 @@ Key settings in
 | `defaults.offline` / `prestaged` / `roce_switch_only` / `no_advertise` | `true` / `true` / `true` / `true` | Rank-local startup and switched CX7 RoCEv2; keep rank-0 Flare out of discovery behind the proxy |
 | `defaults.max_model_len` | `1048576` | Scheduler KV-demand/fit metadata only; the plugin validates it but does not forward a Flare flag |
 | `defaults.max_num_seqs` | `16` | Passed as `--max-concurrency`; scheduler concurrency/KV slot cap |
-| `defaults.kv_cache_limit` | `10485760` | Passed as `--kv-cache-limit`; nominal 10,485,760 tokens = 81,920 KV pages, matching the previous c10 KV capacity; the 2026-12-21 production boot self-limited to 81,009 pages (10,369,152 tokens) `limited by memory` |
+| `defaults.kv_cache_limit` | `10485760` | Passed as `--kv-cache-limit`; nominal 10,485,760 tokens = 81,920 KV pages, matching the previous c10 KV capacity; the 2026-12-21 production boot (before `memory_limit`) self-limited to 81,009 pages (10,369,152 tokens) `limited by memory` |
+| `defaults.memory_limit` | `"-7.9GiB"` | Passed as `--memory-limit=-7.9GiB`; explicit Flare host reserve replaces the implicit 8.1469 GiB reserve + 64 MiB headroom, freeing ~252.8 MiB to cover the 84-92 MiB KV shortfall and admit nominal 81,920 pages (10,485,760 tokens); not yet re-booted at this reserve |
 | `defaults.embedding_table_storage` | `disk` | Engram stays disk-backed; plugin also accepts `ram`/`hybrid` with conflict checks, but the recipe stays on disk because hybrid promotion exceeds safe headroom |
 | `defaults.embedding_table_cache_size` | `20GiB` | Row-cache size selected from the deterministic fixed-prompt profile in [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md), shipped with the explicit KV cap |
 | `defaults.embedding_table_resident_scales` | `true` | Pins Engram scales in host RAM per rank; requires disk storage |
@@ -675,11 +676,11 @@ Existing measurement and evidence documents:
   qualification gates.
 - [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md) —
   deterministic fixed-prompt Engram cache profile and warm-reuse/KV-capped
-  sweep, the 2026-12-21 shipped production boot (self-limited to 81,009 KV
-  pages; min MemAvailable 7.21-7.72 GiB, below the 8.15 GiB floor reference;
-  one boot+smoke, no steady-state throughput), self-repeating row-cache impact
-  and RAM A/B sweeps, dual-name quality/refusal evidence, and hybrid-storage
-  geometry.
+  sweep, the 2026-12-21 shipped production boot (before `memory_limit`;
+  self-limited to 81,009 KV pages; min MemAvailable 7.21-7.72 GiB, below the
+  8.15 GiB floor reference; one boot+smoke, no steady-state throughput),
+  self-repeating row-cache impact and RAM A/B sweeps, dual-name quality/refusal
+  evidence, and hybrid-storage geometry.
 - [`comparison-1017-1214.md`](comparison-1017-1214.md) — 1017 vs 1214
   comparison, including GLP-L40 vector limits.
 - [`recipes/ds4/README.md`](README.md) — lane index and related measurement
