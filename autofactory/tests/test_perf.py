@@ -16,10 +16,17 @@ from unittest import mock
 
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult
+from autofactory.leases import LeaseManager
 from autofactory.models import ItemKind, ItemStatus, Stage
 from autofactory.pipeline.perf import infer_lane_kind, run_perf_stage
 from autofactory.ssh import SSHResult
-from tests.support import FakeSSHTransport, make_test_fleet_config, with_working_conditions
+from tests.support import (
+    FakeClock,
+    FakeSSHTransport,
+    make_test_fleet_config,
+    valid_guardrail_handler,
+    with_working_conditions,
+)
 
 RECIPE = "recipes/qwen4/arm.yaml"
 
@@ -415,6 +422,113 @@ class PerfStallGuardTests(unittest.TestCase):
         )
         self.assertEqual(receipt["failure_class"], "progress_stall")
         self.assertTrue(receipt["stall_evidence"]["progress"]["stalled"])
+
+
+class PerfLeaseLifetimeTests(unittest.TestCase):
+    """A perf lease covers the item budget and fails cleanly if it is lost."""
+
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.clock = FakeClock(wall=1_764_000_000.0)
+        self.ssh = FakeSSHTransport(self.fleet)
+        self.ssh.add_handler(valid_guardrail_handler())
+        self.ssh.pool_used_bytes = 100
+        self.lm = LeaseManager(
+            self.db, self.fleet, transport=self.ssh, clock=self.clock.time
+        )
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        (self.root / RECIPE).parent.mkdir(parents=True)
+        (self.root / RECIPE).write_text("model: org/arm\n", encoding="utf-8")
+        (self.root / "storage-budget.json").write_text(
+            json.dumps({"cap_bytes": 1000, "buffer_bytes": 100}), encoding="utf-8"
+        )
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="perf lease item",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            recipe_path=RECIPE,
+            spec={"budget": {"allowed_h": 8.0, "allowed_usd": 2.0}},
+        )
+        self.item = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+
+    def _run(self, executor, *, lease_ttl_s=None):
+        return run_perf_stage(
+            self.db,
+            self.fleet,
+            self.lm,
+            executor,
+            self.ssh,
+            self.item,
+            repo_dir=self.root,
+            receipts_root=self.root / "receipts",
+            lease_ttl_s=lease_ttl_s,
+            benchmark_runner=mock.Mock(side_effect=AssertionError("benchmark must not run")),
+            port_prober=lambda _nodes, _port: [],
+        )
+
+    def test_lease_ttl_covers_budget_hours(self) -> None:
+        res = self._run(_RecordingExecutor(), lease_ttl_s=7200.0)
+        self.assertNotEqual(res.error, "lease_expired")
+        leases = self.db.list_leases(include_released=True)
+        self.assertEqual(len(leases), 1)
+        self.assertAlmostEqual(leases[0].expires_at - self.clock.time(), 28800.0)
+
+    def test_leg_outliving_old_ttl_keeps_a_live_lease_for_launch(self) -> None:
+        clock = self.clock
+
+        class _SlowLegExecutor:
+            def execute(self, request):
+                clock.advance(8000.0)  # past the old 7200 s lease default
+                request.on_launch_recorded(
+                    {"run_id": request.run_id, "sparkrun_task_id": "task-a1"}
+                )
+                return ExecutionResult(
+                    run_id=request.run_id,
+                    status="preflight_failed",
+                    detail="stub",
+                    teardown_clean=True,
+                )
+
+        res = self._run(_SlowLegExecutor())
+        self.assertNotEqual(res.error, "lease_expired")
+        self.assertEqual(self.db.list_gates(item_id=self.item.id), [])
+        lease = self.db.list_leases(include_released=True)[0]
+        self.assertEqual(lease.launch_meta.get("sparkrun_task_id"), "task-a1")
+        self.assertTrue(lease.is_released)
+
+    def test_launch_after_lease_release_fails_cleanly_not_unknown_exception(self) -> None:
+        lm = self.lm
+        db = self.db
+
+        class _ReleasedLeaseExecutor:
+            def execute(self, request):
+                lease = db.list_leases(include_released=False)[0]
+                lm.release(lease.id, actor="test", reason="watchdog expiry")
+                request.on_launch_recorded(
+                    {"run_id": request.run_id, "sparkrun_task_id": "task-b1"}
+                )
+                return ExecutionResult(
+                    run_id=request.run_id,
+                    status="preflight_failed",
+                    detail="stub",
+                    teardown_clean=True,
+                )
+
+        res = self._run(_ReleasedLeaseExecutor())
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error, "lease_expired")
+        self.assertEqual(res.exec_status, "lease_expired")
+        self.assertIn("expired or was released", res.detail)
+        self.assertEqual(self.db.list_gates(item_id=self.item.id), [])
 
 
 class LaneKindTests(unittest.TestCase):

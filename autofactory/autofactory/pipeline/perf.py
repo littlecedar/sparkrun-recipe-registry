@@ -162,6 +162,32 @@ LANE_KIND_MAP: dict[str, str] = {
 
 _WEIGHTLESS_RECIPE_RE = re.compile(r"(?:^|-)weightless(?:-|$)")
 
+DEFAULT_PERF_LEASE_TTL_S = 7200.0
+
+
+class PerfLeaseExpiredError(RuntimeError):
+    """The perf lease expired or was released while the stage still needed it."""
+
+
+def perf_lease_ttl_s(item: Item, requested: float | None = None) -> float:
+    """Lease TTL covering the item's wall-clock budget, never below the 2 h floor."""
+    spec = item.spec if isinstance(item.spec, Mapping) else {}
+    budget = spec.get("budget") if isinstance(spec.get("budget"), Mapping) else {}
+    allowed_h = budget.get("allowed_h")
+    budget_ttl = 0.0
+    try:
+        if allowed_h is not None:
+            budget_ttl = max(0.0, float(allowed_h) * 3600.0)
+    except (TypeError, ValueError):
+        budget_ttl = 0.0
+    floor = DEFAULT_PERF_LEASE_TTL_S
+    if requested is not None:
+        try:
+            floor = max(floor, float(requested))
+        except (TypeError, ValueError):
+            pass
+    return max(floor, budget_ttl)
+
 
 def is_weightless_recipe(recipe_path: str) -> bool:
     """True for every active recipe whose filename carries the ``-weightless`` marker."""
@@ -594,7 +620,7 @@ def run_perf_stage(
     receipts_root: Path,
     profile_rel_path: str = "benchmarking/concurrency-ladder.yaml",
     benchmark_runner: Callable[[Item, ReadyContext, SSHTransport, str], tuple[dict[str, Any], dict[str, Any]]] | None = None,
-    lease_ttl_s: float = 7200.0,
+    lease_ttl_s: float | None = None,
     window_name: str = "",
     waive_excluded_nodes: tuple[str, ...] = (),
     live_containers_by_node: dict[str, list[str]] | None = None,
@@ -698,12 +724,13 @@ def run_perf_stage(
     excluded_nodes = {c.node_id for c in port_conflicts}
 
     # 1. Acquire atomic multi-rank lease for item's shape (tp * pp).
+    effective_lease_ttl_s = perf_lease_ttl_s(item, lease_ttl_s)
     try:
         lease: Lease = lease_manager.acquire_for_shape(
             item.node_cost,
             holder=f"perf:{item.id}",
             purpose=LeasePurpose.BENCHMARK,
-            ttl_s=lease_ttl_s,
+            ttl_s=effective_lease_ttl_s,
             item_id=item.id,
             memory_risky=item.memory_risky,
             window_name=window_name,
@@ -794,7 +821,17 @@ def run_perf_stage(
         ql: dict[str, Any] = {}
 
         def _launch_recorded(meta: dict[str, Any]) -> None:
-            lease_manager.record_launch(lease.id, meta, actor=actor)
+            try:
+                # Renew and validate the lease right before recording the launch:
+                # an expired or watchdog-released lease must abort the leg cleanly.
+                lease_manager.heartbeat(lease.id, ttl_s=effective_lease_ttl_s)
+                lease_manager.record_launch(lease.id, meta, actor=actor)
+            except ConflictError as exc:
+                raise PerfLeaseExpiredError(
+                    f"performance-assessment lease {lease.id} for {item.id} expired or was "
+                    f"released before launch {meta.get('run_id') or 'record'}; "
+                    f"refusing to launch without a live lease: {exc}"
+                ) from exc
             # Only a confirmed container reopens the run; the pre-launch record
             # has no task id and leaves the previous leg's teardown marker set.
             if str(meta.get("sparkrun_task_id") or "").strip():
@@ -869,6 +906,31 @@ def run_perf_stage(
                             "error": leg_res.log_channel_error,
                         },
                     )
+    except PerfLeaseExpiredError as exc:
+        detail = str(exc)
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            error_class="lease_expired",
+            error_detail=detail,
+            actor=actor,
+        )
+        current = db.get_item(item.id)
+        if current is None or db.latest_stage_run_id(item.id) != run.id:
+            return PerfStageResult(
+                ok=True,
+                item=current or item,
+                error="superseded_turn",
+                detail=f"item moved on to run {db.latest_stage_run_id(item.id)} while the lease expired",
+                exec_status="superseded",
+            )
+        return PerfStageResult(
+            ok=False,
+            item=current or item,
+            error="lease_expired",
+            detail=detail,
+            exec_status="lease_expired",
+        )
     except Exception as exc:
         tb = traceback.format_exc()
         db.finish_stage_run(
@@ -902,7 +964,29 @@ def run_perf_stage(
 
     # Release lease ONLY when teardown was verified clean across all ranks!
     if exec_res.teardown_clean:
-        lease_manager.release(lease.id, actor=actor, reason=f"perf finished ({exec_res.status})")
+        try:
+            lease_manager.release(lease.id, actor=actor, reason=f"perf finished ({exec_res.status})")
+        except ConflictError as exc:
+            detail = (
+                f"performance-assessment lease {lease.id} for {item.id} expired or was "
+                f"released during the run; teardown was verified clean: {exc}"
+            )
+            db.finish_stage_run(
+                run.id,
+                status="failed",
+                output={"teardown": exec_res.teardown_record()},
+                error_class="lease_expired",
+                error_detail=detail,
+                actor=actor,
+            )
+            return PerfStageResult(
+                ok=False,
+                item=db.get_item(item.id) or item,
+                execution=exec_res,
+                error="lease_expired",
+                detail=detail,
+                exec_status="lease_expired",
+            )
     else:
         db.finish_stage_run(
             run.id,
