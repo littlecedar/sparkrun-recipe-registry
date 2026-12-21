@@ -376,6 +376,13 @@ class ScheduledTaskRunner:
         self._deploy_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="autofactory-deploy-check"
         )
+        # Production-safety timers get their own worker too: a watch decision
+        # turn can hold the shared worker for its 900 s bound (measured
+        # 2026-12-21 10:01-10:15Z), blinding the 60 s fence keepalive and
+        # delaying a booked gap window.
+        self._guard_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="autofactory-scheduled-guard"
+        )
 
     def ensure_seeded(self) -> list[str]:
         """Insert the seed rows whose handlers exist, then apply the schedule layers.
@@ -525,11 +532,12 @@ class ScheduledTaskRunner:
             if not self._db.claim_scheduled_task(task.name, "scheduled", now=now):
                 continue
             started.append(task.name)
-            executor = (
-                self._deploy_executor
-                if task.name == "deploy-check"
-                else self._executor
-            )
+            if task.name == "deploy-check":
+                executor = self._deploy_executor
+            elif task.name in {"fence-keepalive", "gap-sweep"}:
+                executor = self._guard_executor
+            else:
+                executor = self._executor
             executor.submit(self._run, task.name)
         return started
 
@@ -542,6 +550,7 @@ class ScheduledTaskRunner:
         # TemporaryDirectory.cleanup()).
         self._executor.shutdown(wait=True, cancel_futures=True)
         self._deploy_executor.shutdown(wait=True, cancel_futures=True)
+        self._guard_executor.shutdown(wait=True, cancel_futures=True)
 
     def _run(self, name: str) -> None:
         task = self._db.get_scheduled_task(name)

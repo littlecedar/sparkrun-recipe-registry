@@ -9,6 +9,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The supervisor's periodic orphan-run sweep no longer interrupts a watch
+  decision turn while its card stays queued; the turn's own decision bound
+  closes it, and the startup sweep still closes one left by a daemon restart.
+- `fence-keepalive` and `gap-sweep` run on their own scheduled guard worker, so
+  a 900 s watch decision turn can no longer hold the shared worker, blind the
+  60 s fence health probe, or delay a booked gap window.
 - Check D resolves a flare-glp arm's served weight repo (`flare_glp.source.repository`)
   instead of its top-level runtime-cache leaf `model:`, so community quantisations of the
   base model no longer flood the support backlog, and the D finding reason names the
