@@ -1559,9 +1559,10 @@ class TechnicalSelfRepairTests(unittest.TestCase):
             pause_item=False,
             initial_status=GateStatus.DEFERRED,
         )
-        gates.self_repair_item(
+        _refreshed, changed = gates.self_repair_item(
             self.db, item, "triage_turn_timeout", actor="watch"
         )
+        self.assertFalse(changed)
         refreshed = self.db.get_item(child.id)
         self.assertIs(refreshed.status, ItemStatus.RUNNING)
         self.assertEqual(refreshed.version, child.version)

@@ -795,6 +795,10 @@ named in `AGENTS.md`; PATCH releases do not.
   turn could run and while the card that proposes the pin kept its own verdict. A card without a
   delegation block still retires on `no_trigger`, and a delegated card that overruns its declared
   budget still retires on `budget_exceeded`.
+- A no-op watch self-repair no longer records `watch.repair_applied` on every pass.
+  `gates.self_repair_item` now returns whether it changed the item, and `self_repair_failure`
+  refuses without recording when every affected technical gate already waits on a live delegated
+  support child.
 
 ### Added
 
