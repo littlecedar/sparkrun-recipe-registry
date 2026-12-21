@@ -2000,6 +2000,9 @@ class FactoryRuntime:
                     "workspace_path": str(workspace),
                     "last_triage_edits": applied_edits,
                 }
+                if current.track is Track.SUPPORT:
+                    support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
+                    spec["support"] = {**support, "workspace_path": str(workspace)}
                 finished = self.db.reassess_item(
                     current.id,
                     stage=target,
@@ -2120,7 +2123,29 @@ class FactoryRuntime:
             return False
         return stages.index(target) < stages.index(current)
 
+    @staticmethod
+    def _retained_workspace(item: Item) -> Path | None:
+        """The item's authored checkout when one is still on disk.
+
+        Support and pre-production work lives in a retained clone (often on an
+        unmerged branch), so triage must inspect and edit that tree rather than
+        a fresh base-branch clone where the authored files do not exist yet.
+        """
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
+        for raw in (support.get("workspace_path"), spec.get("workspace_path")):
+            value = str(raw or "").strip()
+            if not value:
+                continue
+            path = Path(value).resolve()
+            if path.is_dir():
+                return path
+        return None
+
     def _triage_workspace(self, item: Item) -> Path:
+        retained = self._retained_workspace(item)
+        if retained is not None:
+            return retained
         root = self.cfg.app.paths.workspaces_dir / f"{item.id}-troubleshooting"
         source = self.cfg.app.paths.repo_dir
         if (source / ".git").exists():
@@ -2273,22 +2298,27 @@ class FactoryRuntime:
     def _apply_workspace_edits(workspace: Path, edits: list[dict[str, str]]) -> list[dict[str, Any]]:
         root = workspace.resolve()
         applied: list[dict[str, Any]] = []
+        staged: dict[Path, str] = {}
         for edit in edits:
             target = (root / edit["path"]).resolve()
             try:
                 target.relative_to(root)
             except ValueError as exc:
                 raise ValueError(f"edit path escapes workspace: {edit['path']!r}") from exc
-            if not target.is_file():
-                raise ValueError(f"edit target does not exist: {edit['path']!r}")
-            text = target.read_text(encoding="utf-8")
+            text = staged.get(target)
+            if text is None:
+                if not target.is_file():
+                    raise ValueError(f"edit target does not exist: {edit['path']!r}")
+                text = target.read_text(encoding="utf-8")
             occurrences = text.count(edit["find"])
             if occurrences != 1:
                 raise ValueError(
                     f"edit find text occurs {occurrences} times in {edit['path']!r}; need exactly one"
                 )
-            target.write_text(text.replace(edit["find"], edit["replace"], 1), encoding="utf-8")
+            staged[target] = text.replace(edit["find"], edit["replace"], 1)
             applied.append({"path": edit["path"], "replacements": 1})
+        for target, text in staged.items():
+            target.write_text(text, encoding="utf-8")
         return applied
 
     def _escalate(

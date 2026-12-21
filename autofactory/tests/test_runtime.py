@@ -1413,6 +1413,44 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(actions[0].payload["applied"])
         self.assertEqual(actions[0].payload["target_stage"], "fit_assessment")
 
+    def test_reassess_edits_the_retained_support_workspace(self) -> None:
+        workspace = self.tmp / "state" / "workspaces" / "item-support-authoring"
+        recipe = workspace / "recipes" / "explore" / "a.yaml"
+        recipe.parent.mkdir(parents=True)
+        recipe.write_text("gpu_memory_utilization: 0.78\n", encoding="utf-8")
+        item = self._running_support(Stage.VERIFYING)
+        item = self.db.update_item(
+            item.id,
+            expected_version=item.version,
+            spec={"support": {"workspace_path": str(workspace)}},
+        )
+        payload = {
+            "action": "reassess",
+            "reason": "host memory pressure",
+            "confidence": "high",
+            "target_stage": "authoring",
+            "edits": [
+                {
+                    "path": "recipes/explore/a.yaml",
+                    "find": "gpu_memory_utilization: 0.78",
+                    "replace": "gpu_memory_utilization: 0.70",
+                }
+            ],
+        }
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(ok=True, payload=payload),
+        ):
+            self.rt._run_guarded(
+                lambda _it: SimpleNamespace(ok=False, error="boot failed"), item
+            )
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.AUTHORING, ItemStatus.QUEUED))
+        self.assertEqual(recipe.read_text(encoding="utf-8"), "gpu_memory_utilization: 0.70\n")
+        self.assertEqual(updated.spec["support"]["workspace_path"], str(workspace))
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
     def test_reassess_non_unique_find_escalates_as_triage_error(self) -> None:
         repo = self.tmp / "repo" / "recipes"
         repo.mkdir(parents=True)
