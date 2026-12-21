@@ -30,8 +30,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
   - [Launch caveats](#launch-caveats)
 - [deepseek-v4.1-flash-1214-flare-tp4-1m-weightless (shipped production arm)](#deepseek-v41-flash-1214-flare-tp4-1m-weightless-shipped-production-arm)
   - [Install the flare-glp runtime plugin](FLARE-GLP-PLUGIN-INSTALL.md)
-  - [Deterministic Engram row-cache profile](FLARE-ENGRAM-CACHE-PROFILE.md)
-  - [Engram row-cache impact](FLARE-ENGRAM-CACHE-IMPACT.md)
+  - [Engram row-cache profile and impact](FLARE-ENGRAM-CACHE-PROFILE.md)
   - [Hyperflare-GLP stack](LITTLECEDAR-HYPERFLARE-GLP.md)
 - [The vendored adapter set](#the-vendored-adapter-set)
 - [deepseek-v4.1-flash-tensorfold-tp2-1m-sglang](#deepseek-v41-flash-tensorfold-tp2-1m-sglang)
@@ -812,8 +811,8 @@ renders `--embedding-table-cache-size 20GiB`, `--max-concurrency 16`, and
   [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md).
 - Recorded dual-name routes, quality, and refusal evidence (2026-12-19,
   `rcpt-383d7f021a7c`) and the t28 row-cache sweep are in
-  [`FLARE-ENGRAM-CACHE-IMPACT.md`](FLARE-ENGRAM-CACHE-IMPACT.md); the steered
-  name's refusal anomalies remain recorded.
+  [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md#quality-routes-and-refusal-evidence);
+  the steered name's refusal anomalies remain recorded.
 - Architecture, image/core provenance, and compatibility patches are in
   [`LITTLECEDAR-HYPERFLARE-GLP.md`](LITTLECEDAR-HYPERFLARE-GLP.md); the
   operator runbook is
