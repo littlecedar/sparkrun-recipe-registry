@@ -42,15 +42,6 @@ metadata:
   model_vram: 64.3
   kv_dtype: fp8
   tags: ds4, reasoning, agent, fast, large_context, lcg_favorite, vision, tools, uncensored
-  caveats: >-
-    Base checkpoint deepseek-ai/DeepSeek-V4.1-Flash-1214 and the msuiche
-    GLP-L40 vector are MIT licensed. The vector Hugging Face repo
-    msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 is `gated: auto`,
-    so a cache miss needs an accepted Hugging Face token (staged by
-    mods/glp-vector-stage, revision
-    6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2, sha256
-    8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633).
-    This is a cyber-refusal ablation, not a general uncensored model.
 mods:
   - "mods/flare-glp-launcher"
   - "mods/glp-vector-stage"
