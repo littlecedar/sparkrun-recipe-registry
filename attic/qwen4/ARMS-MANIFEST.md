@@ -230,3 +230,9 @@ Frozen ranked list `retire-949b4908.json` (`tools/retire-select.py --json --now 
 
 - `attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml` — archival tombstone for update finding `00da1af53f51` (`WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all`), declined 2026-12-16 as incompatible-engine: `.ninfer` container artifacts served only by the custom NInfer-all engine, with no sparkrun runtime/plugin or SGLang loader; not a runnable arm.
 - `attic/qwen4/zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml` — archival tombstone for update finding `be1f705c877d` (`Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt`), declined 2026-12-16 as non-loadable format: lossy single-file Basalt/Stralith v0.8.0 bundle with no safetensors/config/tokenizer/processor files and no SGLang/vLLM/Transformers loader; not a runnable arm.
+
+## Ranked retirement (2026-12-21)
+
+Ranked list from `tools/retire-select.py --json --now 2026-12-21T11:11:41Z --base 1d15fdbf` (base `1d15fdbf37ac95f47e9d13a5072786b7796102b2`), retired to pair with the added retest probe `recipes/qwen4/zz-qwen3.8-flash-next-nvfp4-solo-vllm-b12x-retest.yaml`. Each line is the ranked-list row — rank · score · newest evidence · verdict · model GB · family — and the model's disposition.
+
+- `recipes/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml` — #1 · 61.5 · 2026-12-12 · verdict failed · 0.0 GB · Qwen4-35B. Archived to `attic/qwen4/arms/qwen4-35b-a3b-nvfp4-solo-vllm.yaml`; model `primitive-ai/Qwen4-35B-A3B-NVFP4` **retained** (not deleted by this conservation move).

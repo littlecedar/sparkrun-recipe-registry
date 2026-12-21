@@ -1,4 +1,4 @@
-"""The TTR A/B rig needs four arms to carry an `{extra_args}` slot.
+"""The TTR A/B rig needs three arms to carry an `{extra_args}` slot.
 
 Why: `-o extra_args=…` is the only override channel that reaches an engine flag,
 and a recipe without the slot swallows it silently (recipes/ds4/README.md:1356).
@@ -18,7 +18,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 ARMS = (
-    "recipes/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml",
     "recipes/qwen4/qwen4-35b-a3b-mxfp4-fp8attn-solo-vllm.yaml",
     "recipes/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml",
     "recipes/media/wemm-video-35b-a3b-nvfp4-av-vllm.yaml",

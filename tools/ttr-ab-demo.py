@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-DEFAULT_RECIPE = "recipes/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml"
+DEFAULT_RECIPE = "recipes/qwen4/qwen4-35b-a3b-mxfp4-fp8attn-solo-vllm.yaml"
 
 
 def _sparkrun_render(recipe_path: Path, overrides: list[str]):
