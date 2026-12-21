@@ -78,7 +78,7 @@ published core on Hugging Face.
 ```mermaid
 flowchart LR
   subgraph Host["sparkrun host"]
-    Recipe["Recipe: zz-...1214-flare-...-weightless.yaml"]
+    Recipe["Recipe: deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"]
     Plugin["flare-glp runtime plugin<br/>plugins/flare_glp_runtime.py"]
     Executor["flare-glp-docker executor<br/>coordinated teardown"]
     Recipe --> Plugin
@@ -442,7 +442,7 @@ Key settings in
 | `defaults.embedding_table_storage` | `disk` | Engram stays disk-backed; plugin also accepts `ram`/`hybrid` with conflict checks, but the recipe stays on disk because hybrid promotion exceeds safe headroom |
 | `defaults.embedding_table_cache_size` | `20GiB` | Row-cache size selected from the deterministic fixed-prompt profile in [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md), shipped with the explicit KV cap |
 | `defaults.embedding_table_resident_scales` | `true` | Pins Engram scales in host RAM per rank; requires disk storage |
-| `defaults.embedding_table_workers` | `1` | Disk read worker count retained after the RAM A/B sweep in [`FLARE-ENGRAM-CACHE-IMPACT.md`](FLARE-ENGRAM-CACHE-IMPACT.md) |
+| `defaults.embedding_table_workers` | `1` | Disk read worker count retained after the RAM A/B sweep in [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md#retained-settings-and-decision) |
 | `defaults.served_model_name` / `steered_model_name` | `...-1214` / `...-1214-Weightless` | External aliases owned by the proxy |
 | `defaults.steered_alpha` / `steering_param` | `1.0` / `steering_scale` | Injected core parameter for steered requests |
 | `defaults.allow_alpha_override` | `true` | Honors caller-supplied `core_parameters.steering_scale` on steered requests |
@@ -673,10 +673,10 @@ Existing measurement and evidence documents:
 - [Flare weightless runbook](https://github.com/littlecedar/hyperflare-inference/blob/main/docs/flare-dsv41-weightless.md) —
   dual-name pre-shipping evidence, readiness/timeout evidence, and production
   qualification gates.
-- [`FLARE-ENGRAM-CACHE-IMPACT.md`](FLARE-ENGRAM-CACHE-IMPACT.md) — Engram
-  row-cache sweep, RAM A/B sweep, and hybrid-storage geometry.
 - [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md) —
-  deterministic fixed-prompt Engram cache-profile sweep.
+  deterministic fixed-prompt Engram cache profile and warm-reuse/KV-capped
+  sweep, self-repeating row-cache impact and RAM A/B sweeps, dual-name
+  quality/refusal evidence, and hybrid-storage geometry.
 - [`comparison-1017-1214.md`](comparison-1017-1214.md) — 1017 vs 1214
   comparison, including GLP-L40 vector limits.
 - [`recipes/ds4/README.md`](README.md) — lane index and related measurement
@@ -762,7 +762,6 @@ Not independently verified here (open items):
   [`publish-flare-dsv41-weightless-hf.sh`](publish-flare-dsv41-weightless-hf.sh),
   [`verify-flare-dsv41-weightless.sh`](verify-flare-dsv41-weightless.sh)
 - Benchmark/evidence docs:
-  [`FLARE-ENGRAM-CACHE-IMPACT.md`](FLARE-ENGRAM-CACHE-IMPACT.md),
   [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md),
   [`comparison-1017-1214.md`](comparison-1017-1214.md)
 - Upstream Hyperflare-Inference:
