@@ -659,6 +659,9 @@ named in `AGENTS.md`; PATCH releases do not.
   which case the deploy moves them to `<state_dir>/deploy-untracked/` before the fast-forward. The
   operator's pause actor and reason survive the restart untouched, and no work dispatches while
   paused.
+- The `watch` scheduled task runs on its own worker, so a long watch decision turn no longer holds
+  the shared scheduled worker for up to its 900 s bound and delays `self-deploy`, `spend-rollups`,
+  and other periodic work.
 - The web badge and the TUI queue header now show one truthful update-pending state. The TUI
   header is one clipped row and appended the indicator after the health banner, where a long
   banner pushed it off screen; it now leads with the indicator and strips a stale copy from the

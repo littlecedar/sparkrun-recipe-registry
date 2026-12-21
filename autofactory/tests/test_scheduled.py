@@ -357,6 +357,43 @@ class RunnerTests(unittest.TestCase):
             "the timed-out run must free the single worker",
         )
 
+    def test_a_long_watch_pass_does_not_block_shared_scheduled_tasks(self) -> None:
+        release = threading.Event()
+        entered = threading.Event()
+        self.addCleanup(release.set)
+
+        def _watch(_ctx):
+            entered.set()
+            release.wait(5.0)
+            return HandlerResult("ok", "watch")
+
+        self.db.ensure_scheduled_task("watch", "watch", interval_s=300, timeout_s=60)
+        registry = {
+            "watch": _watch,
+            "self-deploy": lambda _ctx: HandlerResult("ok", "deployed"),
+            "spend-rollups": lambda _ctx: HandlerResult("ok", "rolled"),
+        }
+        runner = self._runner(lambda: registry)
+        self.assertEqual(runner.pass_due(), ["watch"])
+        self.assertTrue(entered.wait(2.0), "the watch pass never started")
+        self.db.ensure_scheduled_task(
+            "self-deploy", "self-deploy", interval_s=300, timeout_s=60
+        )
+        self.db.ensure_scheduled_task(
+            "spend-rollups", "spend-rollups", interval_s=300, timeout_s=60
+        )
+        self.assertEqual(
+            sorted(runner.pass_due()), ["self-deploy", "spend-rollups"]
+        )
+        for name in ("self-deploy", "spend-rollups"):
+            self.assertTrue(
+                wait_for(
+                    lambda: self.db.get_scheduled_task(name).last_outcome == "ok",
+                    timeout=2.0,
+                ),
+                f"a watch pass must not delay {name}",
+            )
+
     def test_a_long_watch_pass_does_not_block_the_fence_guard_tasks(self) -> None:
         release = threading.Event()
         self.addCleanup(release.set)
