@@ -1,0 +1,72 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding ac50fa348733 for
+# kindlingai/inkling-2-mini-exlr8-k2-k3-k4 (HF sha
+# c4903fc981dcf2968a0022769d61258ab0426d6b). See recipes/inkling/README.md
+# (Declined updates): the repo is an exlr8 (EXL3-derived trellis,
+# `library_name: trellis`, tags exlr8/exl3) pack served by kindlingai's custom
+# gr8/tesserax CUDA engine, not an SGLang-loadable NVFP4+MXFP8 checkpoint. Its
+# weights are experts/exlr8-layer-*.k{2,3,4}.safetensors with a bundled Q4_0
+# DFlash2 drafter rather than incoai's BF16 DFlash2 pairing. The base revision
+# matches the lane pin c9d028302cd0f035fdf8e7e91f089a4ce94d2195 and the license
+# is Apache-2.0 (not a blocker), but swapping it into the lane's SGLang arm
+# cannot load under the pinned lmsysorg/sglang:inkling-2-mini image and would
+# orphan the 2026-12-13 boot and measurement receipt.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: kindlingai/inkling-2-mini-exlr8-k2-k3-k4
+model_revision: c4903fc981dcf2968a0022769d61258ab0426d6b
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding ac50fa348733:
+  kindlingai/inkling-2-mini-exlr8-k2-k3-k4. An exlr8 (EXL3-derived trellis,
+  `library_name: trellis`, tags exlr8/exl3) pack served by kindlingai's custom
+  gr8/tesserax CUDA engine, not an SGLang-loadable NVFP4+MXFP8 checkpoint. Its
+  weights are experts/exlr8-layer-*.k{2,3,4}.safetensors with a bundled Q4_0
+  DFlash2 drafter rather than incoai's BF16 DFlash2 pairing. The base revision
+  matches the lane pin thinkingmachines/Inkling-2-Mini@c9d02830 and the
+  license is Apache-2.0, recorded and not a blocker. The lane arm serves
+  NVFP4+MXFP8 on GB10 CUDA with SGLang FA4 and incoai/Inkling-2-Mini-DFlash2
+  drafting, so adopting this pack cannot load under the pinned SGLang image
+  and would orphan the 2026-12-13 boot and measurement receipt. Not adopted;
+  archival only.
+metadata:
+  model_url: https://huggingface.co/kindlingai/inkling-2-mini-exlr8-k2-k3-k4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: exlr8
+  kv_dtype: bf16
+  tags: declined, exlr8, exl3, trellis, inkling, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: kindlingai/inkling-2-mini-exlr8-k2-k3-k4
+  # Tokenizer comes from the base checkpoint; the exlr8 pack is not SGLang-loadable.
+  tokenizer_path: thinkingmachines/Inkling-2-Mini
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --tokenizer-path {tokenizer_path}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}

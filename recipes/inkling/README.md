@@ -399,6 +399,27 @@ tombstone at [`attic/inkling/zz-declined-inkling-2-mini-llama-prune-38-text.yaml
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `ac50fa348733` — `kindlingai/inkling-2-mini-exlr8-k2-k3-k4` (declined 2026-12-21)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for
+`kindlingai/inkling-2-mini-exlr8-k2-k3-k4` (observed Hugging Face snapshot sha
+`c4903fc981dcf2968a0022769d61258ab0426d6b`, observed 2026-12-21). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| runtime / format | the repo is an `exlr8` (EXL3-derived trellis, `library_name: trellis`, tags `exlr8`/`exl3`) pack served by kindlingai's custom `gr8`/`tesserax` CUDA engine, not an SGLang-loadable NVFP4+MXFP8 checkpoint. Its weights are `experts/exlr8-layer-*.k{2,3,4}.safetensors`, so swapping it into the lane's pinned `lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de` image cannot load. |
+| drafter pairing | it bundles a Q4_0 DFlash2 drafter instead of the lane's `incoai/Inkling-2-Mini-DFlash2@4f9088ea…` BF16 DFLASH pairing; adopting it would orphan the 2026-12-13 boot and measurement receipt (`rcpt-04d307726cb6`). |
+| base revision | base revision matches the lane pin `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`, but the engine and drafter incompatibility still prevent adoption. |
+| revision pin | observed Hugging Face snapshot sha `c4903fc981dcf2968a0022769d61258ab0426d6b`, recorded on the tombstone. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged and still pins
+`thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. An archival
+tombstone at [`attic/inkling/zz-declined-kindlingai-inkling-2-mini-exlr8.yaml`](../../attic/inkling/zz-declined-kindlingai-inkling-2-mini-exlr8.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -445,6 +466,7 @@ harnesses, prompts and sampling.
 - [`zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml`](../../attic/inkling/zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml) — declined update tombstone for the shardiolabs NVFP4+FP8 checkpoint, not a runnable arm.
 - [`zz-declined-inkling-2-mini-nvfp4-mxfp8-loom.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-nvfp4-mxfp8-loom.yaml) — declined update tombstone for the AMD Loom-format 1bit-MONSTER pack, not a runnable arm.
 - [`zz-declined-inkling-2-mini-llama-prune-38-text.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-llama-prune-38-text.yaml) — declined update tombstone for the 80/128-expert REAP-pruned text-only `mkurman` checkpoint, not a runnable arm.
+- [`zz-declined-kindlingai-inkling-2-mini-exlr8.yaml`](../../attic/inkling/zz-declined-kindlingai-inkling-2-mini-exlr8.yaml) — declined update tombstone for the kindlingai `exlr8`/EXL3 trellis pack, not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small
