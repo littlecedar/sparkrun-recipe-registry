@@ -77,7 +77,7 @@ Flags live in `metadata.tags:`.
 Lane doc: [`recipes/ds4/README.md`](recipes/ds4/README.md).
 
 Aneda recipes need the registry's runtime plugin: [install and enable it](recipes/ds4/ANEDA-PLUGIN-INSTALL.md).
-The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [install and enable it](recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md).
+The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [install and enable it](recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md). Architecture, compatibility patches, and provenance: [LITTLECEDAR-HYPERFLARE-GLP.md](recipes/ds4/LITTLECEDAR-HYPERFLARE-GLP.md).
 
 | Recipe                                       | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |  Size |  Mem% | TP | Model Cards                                                      |
 |:---------------------------------------------|:------|-------:|-------:|-------:|--------:|------:|------:|---:|:-----------------------------------------------------------------|
