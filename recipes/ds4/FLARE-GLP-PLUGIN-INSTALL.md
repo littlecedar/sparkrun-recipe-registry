@@ -9,7 +9,7 @@ the default-managed `flare` runtime and does not replace or collide with it.
 Install it on the host that runs `sparkrun`, not inside the serving containers.
 The plugin distribution requires sparkrun `>=0.4.2a0,<0.5` and Python `>=3.12`.
 The recipe and its GLP core/staging artifacts are described in
-[the Flare weightless runbook](README.flare-dsv41-weightless.md).
+[the Flare weightless runbook](https://github.com/littlecedar/hyperflare-inference/blob/main/docs/flare-dsv41-weightless.md).
 
 ## Managed install (recommended)
 
