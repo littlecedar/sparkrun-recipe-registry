@@ -280,8 +280,8 @@ prompt, and the derived checksum was deterministic
 A pre-redesign single-pass smoke at `1GiB` and `max_num_seqs=16` ran the first 256
 prompts (`--limit 256`) on the four-node GB10 lease to prove the fresh-boot skip path,
 16-wide batch loop, token accounting and rank-0 counter scrape. It is historical workload
-evidence, not a two-pass sweep point; the follow-up warm 7-leg run above is the pending
-sweep.
+evidence, not a two-pass sweep point; the 2026-12-21 warm-reuse 7-leg run below is the
+completed sweep.
 
 | Field | Value |
 |---|---|
@@ -406,4 +406,92 @@ Receipts: `head:~/benchmarks/flare-engram-cache/receipts-20261220/zz-deepseek-v4
 `head:~/benchmarks/flare-engram-cache/receipts-20261220/sweep.log`; per-leg logs:
 `head:~/benchmarks/flare-engram-cache/receipts-20261220/logs/`. The scheduler was left
 paused with zero active leases/fences, and all four hosts finished with no containers or
+leftover guard/sampler processes.
+
+## Warm-reuse sweep results (2026-12-21)
+
+Measured on the same four GB10 ranks (node-31 to node-34) from head commit `55a78f3a`
+(includes PR #714's warm-replay pass and lookup guard), same recipe, image and
+`max_num_seqs=16` flags, with the autofactory scheduler paused and the production floor
+(`8.1469 GiB`) enforced by `engram-cache-leg.sh`. Receipts are in a fresh root:
+`head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/`. Pass 1 is the unchanged
+1,536-prompt fill (9,704,548 prompt tokens); pass 2 is the 128-prompt warm replay
+(811,081 prompt tokens, unique markers plus rotated 4-segment bodies). Every completed
+leg passed the lookup guard on both passes: fill 10.45-10.46 lookups/prompt token, warm
+10.38-10.47, `vs_fill` 1.000-1.002x, `valid: true`. All boots reported `KV auto-capped at
+16 contexts`, `131072` KV pages (`16,777,216` KV tokens), `3968` shared snapshot slots
+and `limited by auto` (loaded 80.11-80.18 GiB per rank); post-pass KV gauges were `null`
+in the rank-0 scrape, so the launch-log plan is the KV evidence. The fill hit rates match
+the first sweep within 0.05 pp at the shared points (22.90 vs 22.88 at 1 GiB, 28.00 vs
+28.21 at 2 GiB, 34.70 vs 34.87 at 4 GiB, 46.55 vs 46.53 at 12 GiB).
+
+### Per-leg summary and safety
+
+| Cache | Result | Valid | Elapsed s | Fill hit rate | Warm hit rate | Aggregate hit rate | Misses | Evictions | Disk GiB | Min MemAvailable GiB | Max swap drop KiB | Guard / trigger |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 0 | ok | yes | 3732.3 | n/a* | n/a* | n/a | 0 | 0 | 418.35 | 21.7004 | 0 | none |
+| 1GiB | ok | yes | 3167.8 | 22.90% | 25.08% | 23.07% | 84,575,326 | 29,112,531 | 325.85 | 20.7253 | 0 | none |
+| 2GiB | ok | yes | 3060.5 | 28.00% | 31.98% | 28.30% | 78,830,866 | 35,140,192 | 303.98 | 19.7031 | 0 | none |
+| 4GiB | ok | yes | 2875.7 | 34.70% | 45.08% | 35.50% | 70,899,142 | 35,481,269 | 272.92 | 17.8183 | 4 | none |
+| 8GiB | failed, pass 1 prompt 832/1536 | no | n/a | n/a | n/a | n/a | n/a | n/a | n/a | 13.8648 | 17,764 | node-32 `swap_growth` 16,743,204 -> 16,739,736 KiB |
+| 11GiB | failed, pass 1 prompt 32/1536 | no | n/a | n/a | n/a | n/a | n/a | n/a | n/a | 11.0479 | 1,212 | node-32 `swap_growth` 16,739,628 -> 16,738,460 KiB |
+| 12GiB | ok | yes | 2506.7 | 46.55% | 87.87% | 49.74% | 55,240,384 | 9,291,443 | 212.37 | 9.9496 | 368 | none |
+
+\* At cache size 0 the row cache is disabled, so counters stay zero and hit rate is `n/a`;
+`compare` normalizes that baseline to 0% for `Delta` and gain/GiB. The failed 8 GiB and
+11 GiB legs have no pass rows because the guard stopped the boot during pass 1.
+
+### Fill pass (pass 1, valid cold curve)
+
+| Cache | Hit rate | Delta vs 0 (pp) | Gain/GiB (pp) | Hits | Misses | Miss/prompt tok | Evictions | Resident / capacity rows | Disk reads | Disk GiB | Wait s | IOPS | MiB/s | Mean / p95 latency ms | Prompt tok/s | lookups/tok | vs_fill | valid |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 0 | n/a* | n/a | n/a | n/a* | n/a* | n/a* | 0 | 0 / 0 | 100,638,494 | 386.0486 | 4575.029 | 29,239.1 | 114.85 | 32,092.9 / 37,236.6 | 2,820 | 10.370 | 1.000 | yes |
+| 1GiB | 22.900% | +22.900 | 22.90 | 23,230,351 | 78,210,648 | 8.059 | 27,487,997 | 3,712,140 / 3,712,140 | 78,620,490 | 301.3380 | 3597.294 | 26,858.0 | 105.41 | 27,630.8 / 31,628.6 | 3,315 | 10.453 | 1.000 | yes |
+| 2GiB | 27.997% | +27.997 | 14.00 | 28,407,252 | 73,057,819 | 7.528 | 33,101,076 | 7,546,928 / 7,546,928 | 73,577,338 | 281.9399 | 3403.069 | 25,975.9 | 101.93 | 26,308.0 / 30,596.9 | 3,426 | 10.455 | 1.000 | yes |
+| 4GiB | 34.703% | +34.703 | 8.68 | 35,202,982 | 66,238,598 | 6.826 | 33,256,784 | 15,216,512 / 15,216,512 | 66,601,014 | 255.1327 | 3077.938 | 24,904.6 | 97.69 | 25,126.7 / 29,653.3 | 3,629 | 10.453 | 1.000 | yes |
+| 12GiB | 46.548% | +46.548 | 3.88 | 47,209,528 | 54,211,066 | 5.586 | 8,676,819 | 44,632,214 / 45,894,856 | 54,442,275 | 208.4438 | 2527.960 | 22,785.0 | 89.33 | 22,469.4 / 28,104.7 | 4,062 | 10.451 | 1.000 | yes |
+
+### Warm-reuse steady pass (pass 2, valid)
+
+| Cache | Elapsed s | Hit rate | Delta vs 0 (pp) | Gain/GiB (pp) | Hits | Misses | Miss/prompt tok | Evictions | Resident / capacity rows | Disk reads | Disk GiB | Wait s | IOPS | MiB/s | Mean / p95 latency ms | Prompt tok/s | lookups/tok | vs_fill | valid |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 0 | 290.4 | n/a* | n/a | n/a | n/a* | n/a* | n/a* | 0 | 0 / 0 | 8,421,267 | 32.3049 | 387.092 | 29,000.9 | 113.92 | 32,330.7 / 36,964.7 | 2,793 | 10.383 | 1.001 | yes |
+| 1GiB | 240.5 | 25.075% | +25.075 | 25.08 | 2,130,055 | 6,364,678 | 7.847 | 1,624,534 | 3,712,140 / 3,712,140 | 6,396,118 | 24.5125 | 290.688 | 26,591.8 | 104.36 | 27,479.9 / 31,097.1 | 3,372 | 10.473 | 1.002 | yes |
+| 2GiB | 228.0 | 31.978% | +31.978 | 15.99 | 2,713,955 | 5,773,047 | 7.118 | 2,039,116 | 7,546,928 / 7,546,928 | 5,752,679 | 22.0400 | 267.476 | 25,230.4 | 98.98 | 25,310.8 / 29,533.7 | 3,557 | 10.464 | 1.001 | yes |
+| 4GiB | 201.5 | 45.082% | +45.082 | 11.27 | 3,825,891 | 4,660,544 | 5.746 | 2,224,485 | 15,216,512 / 15,216,512 | 4,646,017 | 17.7871 | 215.709 | 23,060.5 | 90.41 | 22,562.4 / 26,583.3 | 4,026 | 10.463 | 1.001 | yes |
+| 12GiB | 117.3 | 87.871% | +87.871 | 7.32 | 7,457,375 | 1,029,318 | 1.269 | 614,624 | 44,682,863 / 45,894,856 | 1,029,243 | 3.9293 | 50.060 | 8,774.0 | 34.30 | 13,249.0 / 15,098.7 | 6,914 | 10.463 | 1.001 | yes |
+
+### Failures, compare and verdict
+
+- **8 GiB failed** during pass 1 at prompt 832/1536 (01:55:07Z) when the live swap guard
+  fired on node-32: `swap_growth base_SwapFree_kB=16743204 now_SwapFree_kB=16739736`
+  (3,468 KiB at trigger; max sampled drop 17,764 KiB over the run). Minimum MemAvailable
+  was 13.8648 GiB, well above the 8.1469 GiB floor, and earlyoom did not fire; the guard's
+  `sparkrun stop` ended the boot (`ok=false`, `valid=false`, `guard_triggered=true`).
+- **11 GiB failed** during pass 1 at prompt 32/1536 (01:58:28Z) on the same node-32 swap
+  guard: `swap_growth base_SwapFree_kB=16739628 now_SwapFree_kB=16738460` (1,212 KiB).
+  Minimum MemAvailable was 11.0479 GiB, above the floor, no earlyoom/OOM; the guard
+  stopped the boot (`ok=false`, `valid=false`, `guard_triggered=true`). The 11 GiB
+  swap-trigger failure recurred as the operator warned.
+- **12 GiB completed** cleanly after them: minimum MemAvailable 9.9496 GiB (per-rank
+  9.95-10.38 GiB), max swap drop 368 KiB, no guard/OOM, KV auto-capped at 16 contexts /
+  131072 pages, both passes `valid: true`.
+- **compare:** over the five valid legs (`cache0`, `cache1g`, `cache2g`, `cache4g`,
+  `cache12g`) exits 0 with matching schedule checksums, prompt-list checksums and
+  per-pass tokenization hashes; every row is valid and warm `vs_fill` is 1.001-1.002x.
+  Over all seven receipts it exits 1 because `cache8g` and `cache11g` are `ok=false`, as
+  designed.
+- **Ship decision unchanged:** 12 GiB remains supported and shipped; no recipe change.
+  The warm steady pass reaches 87.87% hit rate at 12 GiB (25.08% at 1 GiB, 31.98% at
+  2 GiB, 45.08% at 4 GiB), with 3.93 GiB of disk reads versus 32.30 GiB at 0 cache
+  (-87.8%) and 1,029,243 disk reads versus 8,421,267 at 0 cache. The 8 GiB and 11 GiB
+  failures are swap-trigger guard hits with MemAvailable above the production floor, not
+  low-memory or OOM events, and do not overturn 12 GiB.
+
+Receipts: `head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache{0,1,2,4,8,11,12}g/`
+(`engram-cache-profile.json`, `engram-cache-profile.pass{1,2}-{before,after}.prom`,
+`launch.log`, `docker-*.log`, `run.log`). Sweep log:
+`head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/sweep.log`; per-leg logs:
+`head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/logs/`. The scheduler stayed
+paused with zero active leases/fences, and all four hosts ended with no containers or
 leftover guard/sampler processes.
