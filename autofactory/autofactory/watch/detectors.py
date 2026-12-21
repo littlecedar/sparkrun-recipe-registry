@@ -474,6 +474,7 @@ def orphan_lease(snapshot: dict[str, Any]) -> list[Finding]:
             and lease.get("expires_at") is not None
             and float(lease["expires_at"]) < now
             and not str(lease.get("workload") or "").strip()
+            and not lease.get("launch_meta")
         ):
             reason = "expired_held"
         else:

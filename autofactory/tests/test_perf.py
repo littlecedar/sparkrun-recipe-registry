@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -214,6 +215,53 @@ class PerfStorageGateTests(unittest.TestCase):
         self.assertNotEqual(res.exec_status, "storage_refused")
         self.assertEqual(len(self.executor.requests), 1)
         self.lease_manager.acquire_for_shape.assert_called_once()
+
+    def test_a_long_leg_heartbeats_the_lease_before_releasing_it(self) -> None:
+        self._policy()
+        self.transport.pool_used_bytes = 100
+        self.lease_manager.acquire_for_shape.return_value = SimpleNamespace(
+            id="lease-1", node_ids=("node-31",), holder=f"perf:{self.item.id}"
+        )
+        heartbeat_seen = threading.Event()
+
+        def _heartbeat(lease_id, *, ttl_s, expected_holder=None):
+            heartbeat_seen.set()
+            return SimpleNamespace(id=lease_id, expires_at=0.0)
+
+        self.lease_manager.heartbeat.side_effect = _heartbeat
+
+        class _WaitingExecutor(_RecordingExecutor):
+            def execute(self, request):
+                self.requests.append(request)
+                if not heartbeat_seen.wait(timeout=2.0):
+                    raise AssertionError("benchmark leg ran without renewing its lease")
+                return ExecutionResult(
+                    run_id=request.run_id,
+                    status="preflight_failed",
+                    detail="stub",
+                    teardown_clean=True,
+                )
+
+        self.executor = _WaitingExecutor()
+        res = run_perf_stage(
+            self.db,
+            self.fleet,
+            self.lease_manager,
+            self.executor,  # type: ignore[arg-type]
+            self.transport,
+            self.item,
+            repo_dir=self.root,
+            receipts_root=self.root / "receipts",
+            benchmark_runner=mock.Mock(side_effect=AssertionError("benchmark must not run")),
+            lease_ttl_s=0.3,
+            port_prober=lambda _nodes, _port: [],
+        )
+        self.assertNotEqual(res.exec_status, "storage_refused")
+        self.assertTrue(heartbeat_seen.is_set())
+        self.lease_manager.heartbeat.assert_called_with(
+            "lease-1", ttl_s=0.3, expected_holder=f"perf:{self.item.id}"
+        )
+        self.lease_manager.release.assert_called_once()
 
     def test_leg_request_publishes_teardown_and_clears_only_on_confirmed_container(self) -> None:
         observed: dict[str, str] = {}
