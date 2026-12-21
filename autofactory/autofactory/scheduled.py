@@ -1,8 +1,9 @@
-"""Named in-daemon periodic work: interval cadence, one worker, timeout, backoff.
+"""Named in-daemon periodic work: interval cadence, isolated workers, timeout, backoff.
 
 A scheduled task is a row in ``scheduled_tasks`` plus an in-code handler. The
-runner claims due rows in one transaction, submits them to a single worker, and
-records the outcome on the row. There is no cron parser, no shell command, and
+runner claims due rows in one transaction, submits them to a shared worker or
+their dedicated worker (deploy check, fence/gap guard, watch), and records the
+outcome on the row. There is no cron parser, no shell command, and
 no runs table: the row carries the last outcome and ``events`` carries history.
 
 Cadence is a plain interval in seconds. ``next_run_at`` is set from the finish
@@ -383,6 +384,11 @@ class ScheduledTaskRunner:
         self._guard_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="autofactory-scheduled-guard"
         )
+        # The watch pass has its own worker so a long decision turn cannot delay
+        # self-deploy, spend rollups, or any other shared scheduled task.
+        self._watch_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="autofactory-scheduled-watch"
+        )
 
     def ensure_seeded(self) -> list[str]:
         """Insert the seed rows whose handlers exist, then apply the schedule layers.
@@ -536,6 +542,8 @@ class ScheduledTaskRunner:
                 executor = self._deploy_executor
             elif task.name in {"fence-keepalive", "gap-sweep"}:
                 executor = self._guard_executor
+            elif task.name == "watch":
+                executor = self._watch_executor
             else:
                 executor = self._executor
             executor.submit(self._run, task.name)
@@ -551,6 +559,7 @@ class ScheduledTaskRunner:
         self._executor.shutdown(wait=True, cancel_futures=True)
         self._deploy_executor.shutdown(wait=True, cancel_futures=True)
         self._guard_executor.shutdown(wait=True, cancel_futures=True)
+        self._watch_executor.shutdown(wait=True, cancel_futures=True)
 
     def _run(self, name: str) -> None:
         task = self._db.get_scheduled_task(name)

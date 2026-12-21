@@ -515,8 +515,9 @@ interval task), `timeout_s`, `enabled`, `next_run_at` and the last
 outcome; `events` carries history. `ScheduledTaskRunner.pass_due` claims due rows in one transaction
 (`claim_scheduled_task`: due test, live-signature test and claim write together; a live process
 signature is never displaced, a dead one is recovered at startup with `next_run_at=now`) and submits
-them to a shared worker, except `deploy-check` on a dedicated one, so a tick never waits on a
-handler and a stuck pass cannot delay the deploy check. The handler runs on a watcher-joined
+them to a shared worker, except `deploy-check`, `fence-keepalive`/`gap-sweep`, and `watch` on their
+own dedicated workers, so a tick never waits on a handler and a long watch decision pass cannot
+delay the deploy check, fence/gap guard tasks, self-deploy, or spend rollups. The handler runs on a watcher-joined
 thread: on timeout the row finishes `timed_out` and the worker is freed (the abandoned thread is a
 documented limit; `ctx.deadline_at` carries the row's own deadline so a handler loop can stop).
 Success sets `next_run_at` through `scheduled.py::next_due`: an interval task is
@@ -779,7 +780,7 @@ Module map:
 | `gaps.py` | Pure gap logic: one-time and weekday recurrence (cross-midnight, documented `fold=0` DST policy), the lift rule, missed-window detection, and fail-closed validation of a gap and of the fence workload record with named refusal reasons |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all; the two pre-fence discovery intake passes, each reading its live policy from the store and stamping `stage_state` |
 | `stagepolicy.py`, `trackpolicy.py`, `intake.py`, `repin_ingest.py` | The live stage-policy store (`<state_dir>/stage-policies.json`), its strict document parser and the code defaults; `intake_new` promotion with screening refusals; `intake_repin` promotion with the recorded-evidence gates |
-| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, a shared worker plus a dedicated one for the deploy check, with timeout and interval backoff; the seeded ten-minute `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the Discovery track's scout stage — the sole sweep driver; its two intake stages are tick-driven and have no rows) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
+| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, a shared worker plus dedicated workers for the deploy check, fence/gap guard, and watch, with timeout and interval backoff; the seeded ten-minute `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the Discovery track's scout stage — the sole sweep driver; its two intake stages are tick-driven and have no rows) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
