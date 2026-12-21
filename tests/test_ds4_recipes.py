@@ -4039,7 +4039,6 @@ class BareHostCacheRealpath(unittest.TestCase):
         "deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml",
         "deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
         "deepseek-v4.1-flash-tensorfold-tp2-1m-sglang.yaml",
-        "deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml",
     )
 
     def test_arms_name_the_cache_realpath(self):

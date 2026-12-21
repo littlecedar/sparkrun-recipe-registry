@@ -11,11 +11,11 @@
    },
    "decision": {
     "attic": 8,
-    "shipped": 5
+    "shipped": 6
    },
    "ds4": {
-    "attic": 30,
-    "shipped": 11
+    "attic": 31,
+    "shipped": 10
    },
    "explore": {
     "attic": 38,
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 166,
+   "attic": 167,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 138,
-  "recipes": 287
+  "families": 139,
+  "recipes": 288
  },
  "families": [
   {
@@ -322,7 +322,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "deepseek-v4.1-flash-gsq-rco-coder-iq2-xxs",
    "quants": [
     "iq2_xxs"
@@ -330,8 +330,8 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "763B"
    ]
@@ -1475,6 +1475,21 @@
    ]
   },
   {
+   "attic": 0,
+   "family": "nvidia-nemotron-3.5-decision",
+   "quants": [
+    "nvfp4"
+   ],
+   "runtimes": [
+    "vllm"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/decision/nemotron-3.5-decision-8b-nvfp4-vllm.yaml",
+   "sizes": [
+    "8B"
+   ]
+  },
+  {
    "attic": 2,
    "family": "nvidia-nemotron-3.5-lightning",
    "quants": [
@@ -2568,6 +2583,32 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:nemotron-3.5-decision-8b@sha256:5a518e6015c5a32d379bb63d1c6ec8786ff9f540199c9da49ef7660ec0ffc2cc",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "nvidia-nemotron-3.5-decision",
+   "kv_dtype": "",
+   "lane": "decision",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "8B",
+   "model_revision": "ef1a265d1bb1cf78685ef48cf249a9e3e0b28535",
+   "path": "recipes/decision/nemotron-3.5-decision-8b-nvfp4-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4",
+   "status": "shipped",
+   "tags": [
+    "decision",
+    "classifier",
+    "official"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/littlecedar/littlecedar-llamacpp:decision2-3c64a58-cu135@sha256:495eac68096d8004f76bdfb1dadf446d9f2a01eff76505ab6e2a7488bdeceedc",
    "draft_model": "",
    "eval_only": false,
@@ -2677,33 +2718,6 @@
     "vision",
     "tools",
     "uncensored"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "deepseek-v4.1-flash-gsq-rco-coder-iq2-xxs",
-   "kv_dtype": "fp16",
-   "lane": "ds4",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF:IQ2_XXS",
-   "model_dtype": "iq2_xxs",
-   "model_params": "763B",
-   "model_revision": "54229d38d588a66d1c6cff08af7b281b9326c656",
-   "path": "recipes/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml",
-   "quant": "iq2_xxs",
-   "runtime": "llama-cpp",
-   "served": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF",
-   "status": "shipped",
-   "tags": [
-    "vision",
-    "reasoning",
-    "gguf",
-    "large_context"
    ]
   },
   {
@@ -5674,6 +5688,33 @@
     "decision",
     "smol",
     "classifier"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash-gsq-rco-coder-iq2-xxs",
+   "kv_dtype": "fp16",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF:IQ2_XXS",
+   "model_dtype": "iq2_xxs",
+   "model_params": "763B",
+   "model_revision": "54229d38d588a66d1c6cff08af7b281b9326c656",
+   "path": "attic/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml",
+   "quant": "iq2_xxs",
+   "runtime": "llama-cpp",
+   "served": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF",
+   "status": "attic",
+   "tags": [
+    "vision",
+    "reasoning",
+    "gguf",
+    "large_context"
    ]
   },
   {
@@ -9777,6 +9818,6 @@
    ]
   }
  ],
- "source_commit": "920299527c71c5688de31c73ddadc739a20f9f13",
+ "source_commit": "ed49af13cc56529b934426dababccec6d58fc7f2",
  "version": 1
 }

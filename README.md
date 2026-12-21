@@ -188,6 +188,7 @@ Prefill-only scorers, not chat models: the ladder columns are **req/s**, and a `
 | sol-2b-decision2-gguf-llamacpp | 🤏🚮  |    55.0% |     5.2 |      5.4 |      5.4 |       5.4 |  2.0GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/Decision-2.0-Sol-2B-GGUF] |
 | timestral-209m-forecast-cpu | 🤏🖥    |        — |        — |        — |        — |         — | 0.84GB |    — |   POST /forecast |  1 | [Model][mistralai/Timestral-209M]      |
 | kreflux-reward-9b-decision-vllm | 🚮 | — | — | — | — | — | 9B bf16 | — | score | 1 | [Model](https://huggingface.co/Kreflux-AI/Kreflux-Reward-9B) |
+| nemotron-3.5-decision-8b-nvfp4-vllm | 🚮 | — | — | — | — | — | 6.6GB | — | /v1/systemone | 1 | [Model][nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4] |
 
 * _Mem% is what the launch served at: SGLang `mem_fraction_static=0.82`._
 * _jev-27b has no measured cells: the 27B has no receipt yet._
@@ -386,6 +387,7 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [Intel/Qwen3-Coder-Next-int4-AutoRound]: https://huggingface.co/Intel/Qwen3-Coder-Next-int4-AutoRound
 [LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw]: https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw
 [Cloudflare/clef-flash]: https://huggingface.co/Cloudflare/clef-flash
+[nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4]: https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4
 [inclusionAI/Ling-3.0-flash-int4]: https://huggingface.co/inclusionAI/Ling-3.0-flash-int4
 [inclusionAI/Ling-3.0-flash-dspark]: https://huggingface.co/inclusionAI/Ling-3.0-flash-dspark
 [inclusionAI/LingSante-3.1-flash-MXFP4]: https://huggingface.co/inclusionAI/LingSante-3.1-flash-MXFP4
