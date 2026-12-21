@@ -9,6 +9,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Check D resolves a flare-glp arm's served weight repo (`flare_glp.source.repository`)
+  instead of its top-level runtime-cache leaf `model:`, so community quantisations of the
+  base model no longer flood the support backlog, and the D finding reason names the
+  observed child repo so sibling-quant cards stay distinguishable.
+- The resolver sweep skips a retired `not_fixable` case instead of re-recording
+  `resolver.no_fix` and bumping the case row on every supervisor tick; only the first
+  sweep retires affected work and records the verdict.
 - Resolver and reviewer turns get a staged read-only database tool at
   `.resolver/bin/resolver-db` instead of hand-rolling `sqlite3`: `tables`,
   `describe`, `item`, `gate`, `events`, `runs`, `case` and a bounded

@@ -826,7 +826,9 @@ while exit 1 (findings) proceeds, so a partial census is never claimed as clean 
 one is not a failure. Findings are deduped by `sha1(check_class|recipe_path|observed_identity)`
 and landed as `source=maintenance` cards carrying `spec.updates` (key, update kind, severity,
 recommendation/decline reason, evidence, proposed change, expected delta, run id, the
-deterministic finding). A triggered pin with a resolved old -> new diff lands queued at
+deterministic finding). Check D scans the repo a recipe actually serves: for a flare-glp arm
+that is `flare_glp.source.repository`, not the top-level `model:` runtime-cache leaf, and the
+finding reason names the observed child repo. A triggered pin with a resolved old -> new diff lands queued at
 `stage=intake_repin`, where the re-pin pass promotes it when its target is a recipe YAML.
 A maintenance-source finding (quant, lint, route, or a pin whose target is a mod script or
 other non-recipe file the re-pin lane cannot validate) maintains a shipped card's health
@@ -917,7 +919,8 @@ variable is the turn allowance (`20 x 1.5^(n-1)`, cap 200). The prompt and `case
 ceilings and the remaining turns; the runner counts `turn_end` events and fails the turn past the
 allowance (omp exposes no turn cap, so the model-visible countdown is a prompt-level approximation).
 A case whose trigger no longer holds (gate approved, item retired) closes as
-`resolved`/`anomaly_cleared` without a turn. A turn-limit stop gets one tool-free
+`resolved`/`anomaly_cleared` without a turn. A `not_fixable` verdict retires the affected
+work and records `resolver.no_fix` once; a retired case is terminal on later sweeps. A turn-limit stop gets one tool-free
 finish turn, and its transcript usage is recorded as real spend. The only owner
 escalation is a turn that exhausts its own $5.00 or 4 h ceiling: that opens the tier-3
 technical escalation with every iteration's verdicts and the turn ceilings. Approval applies through the normal branch -> PR -> merge-job lane (never a
