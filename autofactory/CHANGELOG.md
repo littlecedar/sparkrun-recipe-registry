@@ -15,7 +15,9 @@ named in `AGENTS.md`; PATCH releases do not.
   observed child repo so sibling-quant cards stay distinguishable.
 - The resolver sweep skips a retired `not_fixable` case instead of re-recording
   `resolver.no_fix` and bumping the case row on every supervisor tick; only the first
-  sweep retires affected work and records the verdict.
+  sweep retires affected work and records the verdict. An `applied` case saves only
+  when its merge job turns `merged` or `blocked`, not on every tick while the job
+  waits in the queue.
 - Resolver and reviewer turns get a staged read-only database tool at
   `.resolver/bin/resolver-db` instead of hand-rolling `sqlite3`: `tables`,
   `describe`, `item`, `gate`, `events`, `runs`, `case` and a bounded
