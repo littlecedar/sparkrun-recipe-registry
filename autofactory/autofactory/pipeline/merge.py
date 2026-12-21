@@ -425,7 +425,8 @@ def _prepare(
     if state == "MERGED":
         # A second run on a merged PR reports merged and does nothing else.
         return _merged(
-            db, item, merge, merge_commit=_merge_oid(view), actor=actor, detail="already merged"
+            db, item, merge, merge_commit=_merge_oid(view), actor=actor,
+            detail="already merged", repo_dir=repo_dir,
         )
     if state != "OPEN":
         return _block(
@@ -987,7 +988,7 @@ def _admit(
             outcome=_merged(
                 db, item, merge, merge_commit=oid, actor=actor,
                 detail="PR merged before this run completed its own merge call",
-                checks=ci_urls,
+                checks=ci_urls, repo_dir=repo_dir,
             )
         )
     if again_state != "OPEN":
@@ -1076,6 +1077,7 @@ def _admit(
                 actor=actor,
                 detail="merged",
                 checks=ci_urls,
+                repo_dir=repo_dir,
             )
         )
     probe: dict[str, Any] = {}
@@ -1631,7 +1633,7 @@ def _poll_armed(
         return _ArmedPoll(
             outcome=_merged(
                 db, item, merge, merge_commit=_merge_oid(view), actor=actor,
-                detail=f"merged by GitHub ({mode})",
+                detail=f"merged by GitHub ({mode})", repo_dir=repo_dir,
             )
         )
     if state != "OPEN":
@@ -2290,6 +2292,7 @@ def _try_fast_merge(
             return _merged(
                 db, item, merge, merge_commit="", actor=actor,
                 detail="PR merged before this run completed its own merge call",
+                repo_dir=repo_dir,
             )
         if again_state != "OPEN":
             return _block(
@@ -2376,6 +2379,7 @@ def _try_fast_merge(
             merge_commit=_merge_oid(final),
             actor=actor,
             detail="merged without a rebase",
+            repo_dir=repo_dir,
         )
     finally:
         shutil.rmtree(tree, ignore_errors=True)
@@ -3003,6 +3007,7 @@ def _merged(
     actor: str,
     detail: str = "",
     checks: list[str] | None = None,
+    repo_dir: Path | None = None,
 ) -> MergeOutcome:
     merge = {
         **merge,
@@ -3042,7 +3047,9 @@ def _merged(
         try:
             from autofactory.pipeline import merge_batch
 
-            merge_batch.note_member_merged(db, item, merge, actor=actor)
+            merge_batch.note_member_merged(
+                db, item, merge, actor=actor, repo_dir=repo_dir
+            )
         except Exception:  # noqa: BLE001 - batch bookkeeping must not fail a merge
             pass
     return MergeOutcome(ok=True, item=item, exec_status="merged")

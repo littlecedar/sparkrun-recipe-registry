@@ -4,10 +4,13 @@ GitHub's merge queue forms merge groups from enqueued PRs; this module removes
 the roulette by simulating the combined post-batch main tree first.  A batch
 leader selects compatible queued merge jobs (factory or operator Merge-button
 PRs, same-origin only), rebases each onto the predicted predecessor tip, gates
-the combined tree, pushes the chain with force-with-lease, waits for the
-combined required checks, and only then enqueues the members in order.  Batch
-state is append-only ``merge_batch.*`` events; membership lives in each
-member's merge spec (no new table).
+the combined tree, retains every original branch head under a private local
+ref, pushes the chain with force-with-lease, waits for the combined required
+checks, and only then enqueues the members in order.  An abort, ejection or
+lease expiry restores affected non-merged branches to their original heads
+with force-with-lease so stacked peer commits cannot leak into a later
+single-PR merge.  Batch state is append-only ``merge_batch.*`` events;
+membership lives in each member's merge spec (no new table).
 """
 
 from __future__ import annotations
@@ -32,6 +35,8 @@ BATCH_FIELDS = (
     "batch_base",
     "batch_tip",
     "batch_head",
+    "batch_orig_head",
+    "batch_branch",
     "batch_leader",
     "batch_role",
     "batch_created_at",
@@ -242,6 +247,151 @@ def _clear_member_specs(
         )
 
 
+def _member_payload(member: _Candidate, position: int) -> dict[str, Any]:
+    return {
+        "pr_number": member.pr_number,
+        "item_id": member.item_id,
+        "branch": member.branch,
+        "orig_head": member.orig_head,
+        "rebased_head": member.rebased_head,
+        "position": position,
+    }
+
+
+def _retention_ref(batch_id: str, pr_number: int) -> str:
+    return f"refs/autofactory/merge-batch/{batch_id}/{int(pr_number)}"
+
+
+def _drop_retention_refs(
+    repo_dir: Path, batch_id: str, pr_numbers: Sequence[int]
+) -> None:
+    for number in pr_numbers:
+        if int(number or 0) <= 0:
+            continue
+        merge_mod._git(
+            repo_dir,
+            "update-ref",
+            "-d",
+            _retention_ref(batch_id, int(number)),
+        )
+
+
+def _retain_original_heads(
+    tree: Path,
+    repo_dir: Path,
+    batch_id: str,
+    members: Sequence[_Candidate],
+) -> tuple[bool, str]:
+    """Keep every original branch commit locally before rewriting the remote branch."""
+    retained: list[int] = []
+    for member in members:
+        ref = _retention_ref(batch_id, member.pr_number)
+        proc = merge_mod._git(
+            tree,
+            "push",
+            "--quiet",
+            "--no-verify",
+            str(repo_dir),
+            f"{member.orig_head}:{ref}",
+        )
+        if proc.returncode != 0:
+            _drop_retention_refs(repo_dir, batch_id, retained)
+            return False, (
+                f"retaining original head for PR #{member.pr_number} failed: "
+                f"{merge_mod._excerpt(proc)[:300]}"
+            )
+        retained.append(member.pr_number)
+    return True, ""
+
+
+def _remote_branch_head(
+    repo_dir: Path, remote: str, branch: str
+) -> tuple[str | None, str]:
+    proc = merge_mod._git(repo_dir, "ls-remote", remote, f"refs/heads/{branch}")
+    if proc.returncode != 0:
+        return None, f"ls-remote {branch} failed: {merge_mod._excerpt(proc)[:300]}"
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == f"refs/heads/{branch}":
+            return parts[0], ""
+    return "", ""
+
+
+def _restore_member_branch(
+    repo_dir: Path,
+    remote: str,
+    batch_id: str,
+    entry: Mapping[str, Any],
+) -> tuple[bool, str]:
+    pr_number = int(entry.get("pr_number") or 0)
+    branch = str(entry.get("branch") or "")
+    orig_head = str(entry.get("orig_head") or "")
+    rebased_head = str(entry.get("rebased_head") or "")
+    if not branch and not orig_head and not rebased_head:
+        return True, ""
+    if not branch or not orig_head or not rebased_head:
+        return False, "missing branch, original head or rewritten head"
+    current, error = _remote_branch_head(repo_dir, remote, branch)
+    if current is None:
+        return False, error
+    if not current:
+        _drop_retention_refs(repo_dir, batch_id, [pr_number])
+        return True, ""
+    if current == orig_head:
+        _drop_retention_refs(repo_dir, batch_id, [pr_number])
+        return True, ""
+    if current != rebased_head:
+        return False, (
+            f"branch moved to {current[:12]} (expected {rebased_head[:12]}); "
+            "leaving it untouched"
+        )
+    ref = _retention_ref(batch_id, pr_number)
+    check = merge_mod._git(repo_dir, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    if check.returncode == 0:
+        source = ref
+    else:
+        exists = merge_mod._git(
+            repo_dir, "cat-file", "-e", f"{orig_head}^{{commit}}"
+        )
+        if exists.returncode != 0:
+            return False, f"original head {orig_head[:12]} is not retained locally"
+        source = orig_head
+    proc = merge_mod._git(
+        repo_dir,
+        "push",
+        "--quiet",
+        f"--force-with-lease=refs/heads/{branch}:{rebased_head}",
+        remote,
+        f"{source}:refs/heads/{branch}",
+    )
+    if proc.returncode != 0:
+        return False, f"restore push failed: {merge_mod._excerpt(proc)[:300]}"
+    _drop_retention_refs(repo_dir, batch_id, [pr_number])
+    return True, ""
+
+
+def _restore_branch_heads(
+    repo_dir: Path,
+    remote: str,
+    batch_id: str,
+    entries: Sequence[Mapping[str, Any]],
+) -> tuple[list[int], list[str]]:
+    restored: list[int] = []
+    errors: list[str] = []
+    for entry in entries:
+        pr_number = int(entry.get("pr_number") or 0)
+        try:
+            ok, why = _restore_member_branch(repo_dir, remote, batch_id, entry)
+        except merge_mod.MergeError as exc:
+            ok, why = False, str(exc)
+        if ok:
+            if pr_number > 0:
+                restored.append(pr_number)
+        else:
+            errors.append(f"PR #{pr_number or '?'}: {why}")
+    return restored, errors
+
+
 def _abort_batch(
     db: FactoryDB,
     plan: _BatchPlan,
@@ -250,7 +400,19 @@ def _abort_batch(
     actor: str,
     detail: str = "",
 ) -> merge_mod.MergeOutcome:
+    entries = [
+        _member_payload(member, pos + 1)
+        for pos, member in enumerate(plan.members)
+    ]
+    restored, restore_errors = _restore_branch_heads(
+        plan.repo_dir, plan.remote, plan.batch_id, entries
+    )
     _clear_member_specs(db, plan, actor=actor)
+    error_note = (
+        "; branch restore failed: " + "; ".join(restore_errors)
+        if restore_errors
+        else ""
+    )
     _emit_batch_event(
         db,
         plan.batch_id,
@@ -261,22 +423,18 @@ def _abort_batch(
             "base_sha": plan.base_sha,
             "tree_sha": plan.tree_sha,
             "reason": reason[:500],
-            "detail": detail[:2000],
-            "members": [
-                {
-                    "pr_number": member.pr_number,
-                    "item_id": member.item_id,
-                    "branch": member.branch,
-                    "position": pos + 1,
-                }
-                for pos, member in enumerate(plan.members)
-            ],
+            "detail": f"{detail}{error_note}"[:2000],
+            "restored_branches": restored,
+            "branch_restore_errors": restore_errors,
+            "members": entries,
         },
         actor=actor,
     )
     leader = db.get_item(plan.leader_item_id) or plan.members[0].item
+    detail_text = f"{reason}{error_note}"
     merge_mod._record_step(
-        db, leader, actor=actor, step="batch", status="aborted", detail=reason[:2000]
+        db, leader, actor=actor, step="batch", status="aborted",
+        detail=detail_text[:2000],
     )
     return merge_mod._defer_merge(
         db,
@@ -284,7 +442,7 @@ def _abort_batch(
         actor=actor,
         wait_s=merge_mod.BATCH_WAIT_POLL_S,
         step="batch",
-        detail=reason[:2000],
+        detail=detail_text[:2000],
     )
 
 
@@ -905,23 +1063,67 @@ def _prepare_plan(
                 db, item, actor=actor, wait_s=merge_mod.BATCH_WAIT_POLL_S,
                 step="batch", detail="base moved during batch gate; not pushing",
             )
+        retained, retain_detail = _retain_original_heads(
+            tree, repo_dir, batch_id, members
+        )
+        if not retained:
+            return merge_mod._defer_merge(
+                db,
+                item,
+                actor=actor,
+                wait_s=merge_mod.BATCH_WAIT_POLL_S,
+                step="batch",
+                detail=f"batch {batch_id}: {retain_detail}; not pushing"[:1000],
+            )
+
+        def _fail_pushes(
+            failure: str, pushed: list[_Candidate]
+        ) -> merge_mod.MergeOutcome:
+            restored, restore_errors = _restore_branch_heads(
+                repo_dir,
+                remote,
+                batch_id,
+                [
+                    _member_payload(member, pos)
+                    for pos, member in enumerate(pushed, start=1)
+                ],
+            )
+            _drop_retention_refs(
+                repo_dir,
+                batch_id,
+                [member.pr_number for member in members[len(pushed):]],
+            )
+            if restore_errors:
+                failure += "; branch restore failed: " + "; ".join(restore_errors)
+            return merge_mod._defer_merge(
+                db,
+                item,
+                actor=actor,
+                wait_s=merge_mod.BATCH_WAIT_POLL_S,
+                step="batch",
+                detail=failure[:1000],
+            )
+
         pushed: list[_Candidate] = []
         for member in members:
-            proc = merge_mod._git(
-                tree,
-                "push",
-                f"--force-with-lease=refs/heads/{member.branch}:{member.orig_head}",
-                remote,
-                f"{member.rebased_head}:refs/heads/{member.branch}",
-            )
+            try:
+                proc = merge_mod._git(
+                    tree,
+                    "push",
+                    f"--force-with-lease=refs/heads/{member.branch}:{member.orig_head}",
+                    remote,
+                    f"{member.rebased_head}:refs/heads/{member.branch}",
+                )
+            except merge_mod.MergeError as exc:
+                return _fail_pushes(
+                    f"batch push failed for PR #{member.pr_number}: {exc}",
+                    pushed,
+                )
             if proc.returncode != 0:
-                return merge_mod._defer_merge(
-                    db, item, actor=actor, wait_s=merge_mod.BATCH_WAIT_POLL_S,
-                    step="batch",
-                    detail=(
-                        f"batch push failed for PR #{member.pr_number}: "
-                        f"{merge_mod._excerpt(proc)[:500]}"
-                    ),
+                return _fail_pushes(
+                    f"batch push failed for PR #{member.pr_number}: "
+                    f"{merge_mod._excerpt(proc)[:500]}",
+                    pushed,
                 )
             pushed.append(member)
         plan = _BatchPlan(
@@ -954,6 +1156,8 @@ def _prepare_plan(
                 "batch_base": base_sha,
                 "batch_tip": members[-1].rebased_head,
                 "batch_head": member.rebased_head,
+                "batch_orig_head": member.orig_head,
+                "batch_branch": member.branch,
                 "batch_leader": item.id,
                 "batch_role": "leader" if position == 1 else "member",
                 "batch_created_at": time.time(),
@@ -970,13 +1174,8 @@ def _prepare_plan(
             "free_slots": free,
             "members": [
                 {
-                    "pr_number": member.pr_number,
-                    "item_id": member.item_id,
-                    "branch": member.branch,
-                    "orig_head": member.orig_head,
-                    "rebased_head": member.rebased_head,
+                    **_member_payload(member, pos),
                     "tree_sha": member.tree_sha,
-                    "position": pos,
                 }
                 for pos, member in enumerate(members, start=1)
             ],
@@ -1153,10 +1352,25 @@ def _enqueue_batch(
         )
         enqueued.append(member)
     suffix = plan.members[len(enqueued):]
+    restored_suffix: list[int] = []
+    suffix_errors: list[str] = []
+    if suffix:
+        restored_suffix, suffix_errors = _restore_branch_heads(
+            plan.repo_dir,
+            plan.remote,
+            plan.batch_id,
+            [
+                _member_payload(member, len(enqueued) + offset)
+                for offset, member in enumerate(suffix, start=1)
+            ],
+        )
     for member in suffix:
         job = db.get_item(member.item_id) or member.item
         current = merge_mod._merge_state(job)
         merge_mod._persist_merge(db, job, _clear_batch_spec(current), actor=actor)
+    failure_text = failure
+    if suffix_errors:
+        failure_text += "; branch restore failed: " + "; ".join(suffix_errors)
     enqueued_numbers = [member.pr_number for member in enqueued]
     _emit_batch_event(
         db,
@@ -1171,13 +1385,10 @@ def _enqueue_batch(
             "enqueued": enqueued_numbers,
             "failed_pr": plan.members[len(enqueued)].pr_number if failure and len(enqueued) < len(plan.members) else 0,
             "reason": failure,
+            "restored_branches": restored_suffix,
+            "branch_restore_errors": suffix_errors,
             "members": [
-                {
-                    "pr_number": member.pr_number,
-                    "item_id": member.item_id,
-                    "branch": member.branch,
-                    "position": pos,
-                }
+                _member_payload(member, pos)
                 for pos, member in enumerate(plan.members, start=1)
             ],
         },
@@ -1188,12 +1399,12 @@ def _enqueue_batch(
     if str(leader_merge.get("state") or "") == "armed":
         detail = (
             f"batch {plan.batch_id} enqueued {len(enqueued)} PR(s)"
-            + (f"; {failure}" if failure else "")
+            + (f"; {failure_text}" if failure_text else "")
         )
         return merge_mod._defer_armed_poll(db, leader, actor=actor, detail=detail[:1000])
     if failure:
         merge_mod._record_step(
-            db, leader, actor=actor, step="batch", status="aborted", detail=failure[:2000]
+            db, leader, actor=actor, step="batch", status="aborted", detail=failure_text[:2000]
         )
     return merge_mod._defer_merge(
         db,
@@ -1201,7 +1412,7 @@ def _enqueue_batch(
         actor=actor,
         wait_s=merge_mod.BATCH_WAIT_POLL_S,
         step="batch",
-        detail=(failure or f"batch {plan.batch_id} enqueue deferred")[:2000],
+        detail=(failure_text or f"batch {plan.batch_id} enqueue deferred")[:2000],
     )
 
 
@@ -1335,13 +1546,49 @@ def _wait_batched(
     if state in {"aborted", "completed", "ejected"} or not record or (
         last_at and now - last_at > merge_mod.BATCH_LEASE_S
     ):
+        restore_note = ""
+        if state != "completed":
+            entries = (
+                record.get("members")
+                if isinstance(record.get("members"), list)
+                else []
+            )
+            entry = next(
+                (
+                    member
+                    for member in entries
+                    if isinstance(member, dict)
+                    and str(member.get("item_id") or "") == item.id
+                ),
+                None,
+            )
+            if entry is None:
+                entry = {
+                    "pr_number": int(merge.get("pr_number") or 0),
+                    "branch": str(
+                        getattr(item, "pr_branch", "")
+                        or merge.get("batch_branch")
+                        or ""
+                    ),
+                    "orig_head": str(merge.get("batch_orig_head") or ""),
+                    "rebased_head": str(
+                        merge.get("batch_head") or merge.get("armed_head") or ""
+                    ),
+                }
+            _gh_bin, remote, _base, repo_dir = _gh_settings(cfg)
+            _restored, restore_errors = _restore_branch_heads(
+                repo_dir, remote, batch_id, [entry]
+            )
+            if restore_errors:
+                restore_note = "; branch restore failed: " + "; ".join(restore_errors)
         cleaned = _clear_batch_spec(merge)
         fresh = merge_mod._persist_merge(db, item, cleaned, actor=actor)
         merge_mod._record_step(
             db, fresh, actor=actor, step="batch", status="replanned",
             detail=(
-                f"batch {batch_id} {state or 'expired'}; clearing membership and re-planning"
-            ),
+                f"batch {batch_id} {state or 'expired'}; clearing membership "
+                f"and re-planning{restore_note}"
+            )[:2000],
         )
         return merge_mod._defer_merge(
             db,
@@ -1349,7 +1596,7 @@ def _wait_batched(
             actor=actor,
             wait_s=merge_mod.BATCH_WAIT_POLL_S,
             step="batch",
-            detail=f"batch {batch_id} {state or 'expired'}; re-planning",
+            detail=f"batch {batch_id} {state or 'expired'}; re-planning{restore_note}"[:2000],
         )
     return _deferred(
         item,
@@ -1366,7 +1613,7 @@ def note_member_ejection(
     evidence: Mapping[str, Any],
     actor: str,
 ) -> None:
-    """Cancel queued later batch members and record the batch ejection."""
+    """Cancel queued later batch members, restore branches, record ejection."""
     batch_id = str(merge.get("batch_id") or "")
     if not batch_id:
         return
@@ -1374,8 +1621,42 @@ def note_member_ejection(
     record = states.get(batch_id) or {}
     members = record.get("members") if isinstance(record.get("members"), list) else []
     position = int(merge.get("batch_position") or 0)
-    gh_bin, _remote, base, repo_dir = _gh_settings(cfg)
+    current_pr = int(merge.get("pr_number") or 0)
+    gh_bin, remote, base, repo_dir = _gh_settings(cfg)
     slug = merge_mod._pr_slug(str(merge.get("pr_url") or item.pr_url or ""))
+    current_raw = next(
+        (
+            member
+            for member in members
+            if isinstance(member, dict)
+            and (
+                (position and int(member.get("position") or 0) == position)
+                or (current_pr and int(member.get("pr_number") or 0) == current_pr)
+                or str(member.get("item_id") or "") == item.id
+            )
+        ),
+        {},
+    )
+    restore_entries: list[dict[str, Any]] = [
+        {
+            "pr_number": int(current_raw.get("pr_number") or current_pr or 0),
+            "branch": str(
+                current_raw.get("branch")
+                or getattr(item, "pr_branch", "")
+                or merge.get("batch_branch")
+                or ""
+            ),
+            "orig_head": str(
+                current_raw.get("orig_head") or merge.get("batch_orig_head") or ""
+            ),
+            "rebased_head": str(
+                current_raw.get("rebased_head")
+                or merge.get("batch_head")
+                or merge.get("armed_head")
+                or ""
+            ),
+        }
+    ]
     for member in members:
         try:
             member_pos = int(member.get("position") or 0)
@@ -1394,6 +1675,26 @@ def note_member_ejection(
             ItemStatus.RETIRED,
         }:
             continue
+        restore_entries.append(
+            {
+                "pr_number": number,
+                "branch": str(
+                    member.get("branch")
+                    or getattr(job, "pr_branch", "")
+                    or current.get("batch_branch")
+                    or ""
+                ),
+                "orig_head": str(
+                    member.get("orig_head") or current.get("batch_orig_head") or ""
+                ),
+                "rebased_head": str(
+                    member.get("rebased_head")
+                    or current.get("batch_head")
+                    or current.get("armed_head")
+                    or ""
+                ),
+            }
+        )
         if state == "armed" and slug:
             try:
                 probe = mq.probe_pr_queue(
@@ -1412,9 +1713,21 @@ def note_member_ejection(
         merge_mod._record_step(
             db, job, actor=actor, step="batch", status="suffix_cancelled",
             detail=(
-                f"batch {batch_id} member PR #{int(merge.get('pr_number') or 0)} ejected; "
+                f"batch {batch_id} member PR #{current_pr} ejected; "
                 "clearing this member for re-planning"
             ),
+        )
+    restored, restore_errors = _restore_branch_heads(
+        repo_dir, remote, batch_id, restore_entries
+    )
+    if restore_errors:
+        merge_mod._record_step(
+            db,
+            item,
+            actor=actor,
+            step="batch",
+            status="restore_failed",
+            detail=("; ".join(restore_errors))[:2000],
         )
     _emit_batch_event(
         db,
@@ -1423,10 +1736,12 @@ def note_member_ejection(
         {
             "batch_id": batch_id,
             "state": "ejected",
-            "ejected_pr": int(merge.get("pr_number") or 0),
+            "ejected_pr": current_pr,
             "position": position,
             "class": str(evidence.get("class") or ""),
             "reason": str(evidence.get("reason") or ""),
+            "restored_branches": restored,
+            "branch_restore_errors": restore_errors,
         },
         actor=actor,
     )
@@ -1438,11 +1753,16 @@ def note_member_merged(
     merge: Mapping[str, Any],
     *,
     actor: str,
+    repo_dir: Path | None = None,
 ) -> None:
     """Append ``completed`` once every batch member is merged."""
     batch_id = str(merge.get("batch_id") or "")
     if not batch_id:
         return
+    if repo_dir is not None:
+        _drop_retention_refs(
+            Path(repo_dir), batch_id, [int(merge.get("pr_number") or 0)]
+        )
     states = merge_batch_states(db, batch_id)
     record = states.get(batch_id) or {}
     if str(record.get("state") or "") == "completed":
