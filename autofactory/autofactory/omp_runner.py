@@ -1238,8 +1238,8 @@ def _validate_support_authoring(payload: dict[str, Any]) -> dict[str, Any]:
         raise OmpSchemaError(f"authoring payload has unknown key(s): {sorted(unknown)}")
     members = _support_members(payload)
     paths_raw = payload.get("paths")
-    if not isinstance(paths_raw, list) or (not paths_raw and not members):
-        raise OmpSchemaError("authoring payload requires a non-empty 'paths' list")
+    if not isinstance(paths_raw, list):
+        raise OmpSchemaError("authoring payload requires a 'paths' list")
     paths = [_support_path(p, idx, key="paths") for idx, p in enumerate(paths_raw)]
     if len(paths) > 50:
         raise OmpSchemaError("authoring payload 'paths' exceeds 50 entries")

@@ -881,6 +881,66 @@ class SupportPipelineTests(unittest.TestCase):
         assert receipt is not None
         self.assertEqual(receipt.boot_verdict, "no_repository_change")
 
+    def test_authoring_noop_merge_repair_with_verify_advances_to_verifying(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.AUTHORING,
+            spec={
+                "merge_fix": {
+                    "pr_number": 645,
+                    "head_branch": "autofactory/item-8c6fb8693a56",
+                    "head_sha": "a" * 40,
+                }
+            },
+        )
+        prior = IsolatedWorkspace(
+            source_repo=src,
+            workspaces_root=cfg.app.paths.workspaces_dir,
+            item_id=item.id,
+            run_id="prior",
+            sparkrun_bin=cfg.app.sparkrun.binary,
+            gh_bin=cfg.app.github.gh_binary,
+        )
+        prior.clone()
+        spec = dict(item.spec)
+        spec["support"] = {"workspace_path": str(prior.path)}
+        item = self.db.update_item(
+            item.id, expected_version=item.version, spec=spec, actor="test"
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": [],
+                "summary": "the PR branch already carries the pushed repair",
+                "request_boot": False,
+                "reason": "the live head is repaired; no further edit was needed",
+                "requires": [
+                    {"kind": "verify", "summary": "re-check PR #645 checks and mergeability"}
+                ],
+                "members": [],
+                "cost_usd": 0.0,
+                "duration_h": 0.0,
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        support = updated.spec["support"]
+        self.assertEqual(support["artifacts"]["paths"], [])
+        self.assertEqual(support["artifacts"]["changed_files"], [])
+        self.assertEqual(support["artifacts"]["commit_sha"], "")
+        self.assertTrue(support["artifacts"]["receipt_id"])
+        self.assertNotIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
+        events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "support.retry_required"
+        ]
+        self.assertEqual(events, [])
+
     def test_runtime_item_validates_the_arm_on_its_own_shape(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)
         cfg = _cfg(
