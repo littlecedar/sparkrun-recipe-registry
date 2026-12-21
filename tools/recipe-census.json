@@ -14,7 +14,7 @@
     "shipped": 6
    },
    "ds4": {
-    "attic": 31,
+    "attic": 32,
     "shipped": 10
    },
    "explore": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 167,
+   "attic": 168,
    "shipped": 121
   }
  },
  "counts": {
   "families": 139,
-  "recipes": 288
+  "recipes": 289
  },
  "families": [
   {
@@ -242,7 +242,7 @@
    ]
   },
   {
-   "attic": 19,
+   "attic": 20,
    "family": "deepseek-v4.1-flash",
    "quants": [
     "bfloat16",
@@ -2779,6 +2779,38 @@
    "model_dtype": "mxfp4",
    "model_params": "552B",
    "model_revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+   "path": "recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe.yaml",
+   "quant": "mxfp4",
+   "runtime": "flare-glp",
+   "served": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+   "status": "shipped",
+   "tags": [
+    "ds4",
+    "reasoning",
+    "agent",
+    "fast",
+    "large_context",
+    "lcg_favorite",
+    "vision",
+    "tools",
+    "uncensored"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash",
+   "kv_dtype": "fp8",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+   "model_dtype": "mxfp4",
+   "model_params": "552B",
+   "model_revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
    "path": "recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml",
    "quant": "mxfp4",
    "runtime": "flare-glp",
@@ -2849,36 +2881,6 @@
     "large_context",
     "single_user",
     "vision"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "spark-ds41f:1107",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "deepseek-v4.1-flash",
-   "kv_dtype": "fp8",
-   "lane": "ds4",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-   "model_dtype": "mxfp4",
-   "model_params": "552B",
-   "model_revision": "1bae0e1088993b9b82de08f59de5be5a34e42170",
-   "path": "recipes/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml",
-   "quant": "mxfp4",
-   "runtime": "vllm",
-   "served": "deepseek-v4.1-flash",
-   "status": "shipped",
-   "tags": [
-    "ds4",
-    "reasoning",
-    "agent",
-    "large_context",
-    "vision",
-    "tools",
-    "uncensored"
    ]
   },
   {
@@ -5030,7 +5032,7 @@
    "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "180B",
-   "model_revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
    "path": "recipes/qwen4/qwen3.8-flash-next-nvfp4-labquant-highcon-sglang.yaml",
    "quant": "nvfp4",
    "runtime": "sglang",
@@ -5055,7 +5057,7 @@
    "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "180B",
-   "model_revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
    "path": "recipes/qwen4/qwen3.8-flash-next-nvfp4-labquant-sglang.yaml",
    "quant": "nvfp4",
    "runtime": "sglang",
@@ -5253,7 +5255,7 @@
    "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "180B",
-   "model_revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
    "path": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
    "quant": "nvfp4",
    "runtime": "vllm",
@@ -6112,6 +6114,36 @@
     "reasoning",
     "agent",
     "probe"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "spark-ds41f:1107",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash",
+   "kv_dtype": "fp8",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+   "model_dtype": "mxfp4",
+   "model_params": "552B",
+   "model_revision": "1bae0e1088993b9b82de08f59de5be5a34e42170",
+   "path": "attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml",
+   "quant": "mxfp4",
+   "runtime": "vllm",
+   "served": "deepseek-v4.1-flash",
+   "status": "attic",
+   "tags": [
+    "ds4",
+    "reasoning",
+    "agent",
+    "large_context",
+    "vision",
+    "tools",
+    "uncensored"
    ]
   },
   {
@@ -8954,7 +8986,7 @@
    "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "180B",
-   "model_revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
    "path": "attic/qwen4/arms/qwen3.8-flash-next-labquant-tp4-sglang.yaml",
    "quant": "nvfp4",
    "runtime": "sglang",
@@ -9818,6 +9850,6 @@
    ]
   }
  ],
- "source_commit": "ed49af13cc56529b934426dababccec6d58fc7f2",
+ "source_commit": "984db31e50d30f2432d600c5dfad836ff4468d54",
  "version": 1
 }

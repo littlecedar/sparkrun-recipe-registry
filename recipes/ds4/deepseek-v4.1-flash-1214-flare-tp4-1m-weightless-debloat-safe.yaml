@@ -1,0 +1,105 @@
+recipe_version: "2"
+# Top-level model/revision select sparkrun's runtime-cache leaf and served
+# metadata; the serving core comes from flare_glp.source below.
+model: deepseek-ai/DeepSeek-V4.1-Flash-1214
+model_revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
+flare_glp:
+  source:
+    repository: littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
+    revision: 94496e4adea3256a4b9f873fb67c5539b202fe20
+    publisher_namespace: littlecedar
+    publisher_public_key: cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce
+    publisher_name: Little Cedar Group
+runtime: flare-glp
+executor: flare-glp-docker
+container: ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc
+distribution_config:
+  models:
+    entries:
+      # Published TP=4 GLP core and steering vector; the top-level model is
+      # the runtime-cache leaf, not the served weights.
+      - name: littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
+        revision: 94496e4adea3256a4b9f873fb67c5539b202fe20
+      - name: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
+        revision: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
+min_nodes: 4
+max_nodes: 4
+description: >-
+  Debloat-safe production arm: DeepSeek-V4.1-Flash-1214 on 4x DGX Spark
+  (GB10, SM121) whose stock desktop and non-serving background services are
+  removed, served by the registry's `flare-glp` runtime plugin (stock
+  Hyperflare `flare` behind the Rust `flare-glp-proxy` model-alias proxy) over
+  switched ConnectX-7 RoCEv2, exposing stock
+  `deepseek-ai/DeepSeek-V4.1-Flash-1214` (`steering_scale=0.0`) and
+  GLP-steered `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`
+  (`steering_scale=1.0`, GLP-L40 spec-v3 vector, layers 1-30) from one loaded
+  TP=4 runtime core with automatic PrefixHistory cache isolation. Its memory
+  defaults are a faithful clone of the default `-weightless` recipe and
+  assume a debloated host.
+metadata:
+  model_url: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: mxfp4
+  model_mtp_dtype: mxfp4
+  model_vram: 64.3
+  kv_dtype: fp8
+  tags: ds4, reasoning, agent, fast, large_context, lcg_favorite, vision, tools, uncensored
+mods:
+  - "mods/flare-glp-launcher"
+  - "mods/glp-vector-stage"
+executor_config:
+  entrypoint: ""
+  network: host
+  devices:
+    - /dev/infiniband
+  cap_add:
+    - IPC_LOCK
+  ulimit:
+    - memlock=-1:-1
+    - nofile=65535:65535
+env:
+  FLARE_NODE_RANK: "{launch.node_rank}"
+  FLARE_NODE_HOST: "{launch.node_host}"
+  FLARE_AUTH: "0"
+  GLP_REPO: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
+  GLP_REVISION: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
+  GLP_FILE: glp.dsv41-flash-1214-GLP-40-L1-30.gguf
+  GLP_SHA256: 8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633
+defaults:
+  tensor_parallel: 4
+  # Scheduler KV-cache metadata only; Flare's prepared package owns capacity.
+  max_model_len: 1048576
+  port: 8000
+  host: 0.0.0.0
+  internal_host: 127.0.0.1
+  internal_port: 18000
+  rendezvous_port: 29800
+  offline: true
+  prestaged: true
+  roce_switch_only: true
+  no_advertise: true
+  # Engram stays disk-backed; resident scales pin scales in host RAM per rank.
+  embedding_table_storage: disk
+  embedding_table_cache_size: 20GiB
+  embedding_table_resident_scales: true
+  embedding_table_workers: 1
+  max_num_seqs: 16
+  # Negative value is Flare's host RAM reserve; the implicit reserve is larger
+  # and leaves KV admission short of the cap.
+  memory_limit: "-7.9GiB"
+  # 10,485,760 tokens = 81,920 KV pages, matching the previous c10 KV capacity.
+  kv_cache_limit: 10485760
+  served_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214
+  steered_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless
+  steered_alpha: 1.0
+  steering_param: steering_scale
+  allow_alpha_override: true
+  max_body_bytes: 134217728
+  proxy_startup_timeout: 180s
+readiness:
+  # The proxy binds 8000 only after Helios loads all ranks and /v1/models
+  # advertises steering_scale covering steered_alpha.
+  inference: false
+  port_timeout_s: 600
+  health_timeout_s: 300

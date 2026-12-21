@@ -10,7 +10,9 @@ earlier split impact and profile-only notes.
 **Current shipped state (2026-12-21).** Recipe
 `recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` (weightless
 `flare-glp` arm, both served names `deepseek-ai/DeepSeek-V4.1-Flash-1214` and
-`deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`) is flagged `lcg_favorite` and sets:
+`deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`) is flagged `lcg_favorite` and sets
+the values below. Its `-debloat-safe` sibling carries the same pins, defaults, and
+served names for debloated hosts.
 
 | Key | Shipped value | Basis |
 |---|---|---|
