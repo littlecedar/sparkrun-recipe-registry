@@ -384,9 +384,9 @@ is incomplete, 11 GiB is recorded as failed, not as a valid curve point or ship 
 The swap trigger was an unauthorized guard added to the sampler and has since been
 removed from `tools/engram-cache-leg.sh`, `tools/engram-cache-profile.py` and the head
 `mem-sampler.sh`. Swap drop is recorded in receipts but does not stop or fail a leg. This
-failure was guard-only; only the 8 GiB and 11 GiB warm legs will be re-run under the
-memory-floor-only guard (the other five warm arms, 0/1/2/4/12 GiB, stay as measured), with
-rerun results pending.
+failure was guard-only; the 8 GiB and 11 GiB warm legs have since been re-run under the
+memory-floor-only guard in the warm-reuse section below (the other five warm arms,
+0/1/2/4/12 GiB, stay as measured).
 
 `engram-cache-profile.py compare` with the current lookup guard marks every pass-2 row in
 this run `INVALID` (0.22-0.38 lookups/prompt token, 0.021x-0.036x fill coverage) and exits
@@ -418,24 +418,29 @@ leftover guard/sampler processes.
 
 ## Warm-reuse sweep results (2026-12-21)
 
-Measured on the same four GB10 ranks (node-31 to node-34) from head commit `55a78f3a`
-(includes PR #714's warm-replay pass and lookup guard), same recipe, image and
-`max_num_seqs=16` flags, with the autofactory scheduler paused and the production floor
-(`8.1469 GiB`) enforced by `engram-cache-leg.sh`. Receipts are in a fresh root:
-`head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/`. Pass 1 is the unchanged
-1,536-prompt fill (9,704,548 prompt tokens); pass 2 is the 128-prompt warm replay
-(811,081 prompt tokens, unique markers plus rotated 4-segment bodies). Every completed
-leg passed the lookup guard on both passes: fill 10.45-10.46 lookups/prompt token, warm
-10.38-10.47, `vs_fill` 1.000-1.002x, `valid: true`. All boots reported `KV auto-capped at
-16 contexts`, `131072` KV pages (`16,777,216` KV tokens), `3968` shared snapshot slots
-and `limited by auto` (loaded 80.11-80.18 GiB per rank); post-pass KV gauges were `null`
-in the rank-0 scrape, so the launch-log plan is the KV evidence. The fill hit rates match
-the first sweep within 0.05 pp at the shared points (22.90 vs 22.88 at 1 GiB, 28.00 vs
-28.21 at 2 GiB, 34.70 vs 34.87 at 4 GiB, 46.55 vs 46.53 at 12 GiB). The 8 GiB and 11 GiB
-legs failed only because the unauthorized swap-growth trigger was armed; swap drop is now
-recorded but is not a guard. Only the 8 GiB and 11 GiB warm legs will be re-run under the
-memory-floor-only guard; the other five arms (0/1/2/4/12 GiB) stay as measured, and rerun
-results are pending.
+The initial five warm-reuse legs (0, 1, 2, 4, 12 GiB) were measured on the same four GB10
+ranks (node-31 to node-34) from head commit `55a78f3a` (PR #714's warm-replay pass and
+lookup guard), same recipe, image and `max_num_seqs=16` flags, with the autofactory
+scheduler paused and the production floor (`8.1469 GiB`) enforced by `engram-cache-leg.sh`,
+in `head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/`. The 8 GiB and 11 GiB
+legs were re-run on head `1fdb452b` (PR #717 removed the unauthorized swap-growth guard;
+swap is recorded only) in a fresh root
+`head:~/benchmarks/flare-engram-cache/receipts-warm-20261221/`, which also carries the
+14 GiB and 16 GiB below-production-floor capability legs (`TP4_FLOOR_KB=0`,
+`--below-floor-expected`, earlyoom/cgroup OOM armed). Pass 1 is the unchanged 1,536-prompt
+fill (9,704,548 prompt tokens); pass 2 is the 128-prompt warm replay (811,081 prompt
+tokens, unique markers plus rotated 4-segment bodies). Every leg passed the lookup guard
+on both passes: fill 10.37-10.46 lookups/prompt token, warm 10.38-10.48, `vs_fill`
+1.000-1.003x, `valid: true`. All boots reported `KV auto-capped at 16 contexts`; the
+0-14 GiB legs allocated `131072` KV pages (`16,777,216` KV tokens) and 3968 shared
+snapshot slots `limited by auto`, while the 16 GiB leg allocated `118328` KV pages
+(`15,145,984` KV tokens) and 3582 shared snapshot slots `limited by memory` (still 16
+contexts). Post-pass KV gauges were `null` in the rank-0 scrape, so the launch-log plan
+is the KV evidence. The fill hit rates match the first sweep within 0.1 pp at the shared
+points (22.90 vs 22.88 at 1 GiB, 28.00 vs 28.21 at 2 GiB, 34.70 vs 34.87 at 4 GiB, 42.59
+at 8 GiB, 45.89 at 11 GiB, 46.55 vs 46.53 at 12 GiB). The earlier 8 GiB and 11 GiB failed
+runs (unauthorized swap-growth trigger, since removed) remain preserved under
+`receipts-warm-20261220/` as history; the tables below use the rerun receipts.
 
 ### Per-leg summary and safety
 
@@ -445,15 +450,20 @@ results are pending.
 | 1GiB | ok | yes | 3167.8 | 22.90% | 25.08% | 23.07% | 84,575,326 | 29,112,531 | 325.85 | 20.7253 | 0 | none |
 | 2GiB | ok | yes | 3060.5 | 28.00% | 31.98% | 28.30% | 78,830,866 | 35,140,192 | 303.98 | 19.7031 | 0 | none |
 | 4GiB | ok | yes | 2875.7 | 34.70% | 45.08% | 35.50% | 70,899,142 | 35,481,269 | 272.92 | 17.8183 | 4 | none |
-| 8GiB | failed, pass 1 prompt 832/1536 | no | n/a | n/a | n/a | n/a | n/a | n/a | n/a | 13.8648 | 17,764 | node-32 `swap_growth` 16,743,204 -> 16,739,736 KiB |
-| 11GiB | failed, pass 1 prompt 32/1536 | no | n/a | n/a | n/a | n/a | n/a | n/a | n/a | 11.0479 | 1,212 | node-32 `swap_growth` 16,739,628 -> 16,738,460 KiB |
+| 8GiB | ok | yes | 2628.0 | 42.59% | 68.45% | 44.59% | 60,892,809 | 23,433,374 | 233.18 | 13.6799 | 4 | none |
+| 11GiB | ok | yes | 2533.7 | 45.89% | 83.88% | 48.83% | 56,241,551 | 12,527,750 | 216.04 | 10.8699 | 2,380 | none |
 | 12GiB | ok | yes | 2506.7 | 46.55% | 87.87% | 49.74% | 55,240,384 | 9,291,443 | 212.37 | 9.9496 | 368 | none |
+| 14GiB | ok (below floor expected) | yes | 2516.1 | 47.19% | 94.34% | 50.83% | 54,049,660 | 4,340,448 | 207.66 | 7.6949 | 4 | none |
+| 16GiB | ok (below floor expected) | yes | 2482.0 | 47.57% | 97.76% | 51.45% | 53,362,662 | 1,641,755 | 205.51 | 7.3291 | 4 | none |
 
 \* At cache size 0 the row cache is disabled, so counters stay zero and hit rate is `n/a`;
-`compare` normalizes that baseline to 0% for `Delta` and gain/GiB. The failed 8 GiB and
-11 GiB legs have no pass rows because the guard stopped the boot during pass 1.
-`Min MemAvailable GiB` is the per-leg receipt minimum from the safety summary (across both
-passes).
+`compare` normalizes that baseline to 0% for `Delta` and gain/GiB. `Min MemAvailable GiB`
+is the per-leg receipt minimum from the safety summary (across both passes). The 14 GiB
+and 16 GiB rows are below-production-floor capability legs run with `TP4_FLOOR_KB=0` and
+`--below-floor-expected` (low-memory trigger disabled, earlyoom/cgroup OOM armed); both
+completed with no guard trigger or OOM. The 16 GiB boot allocated 118,328 KV pages
+(15,145,984 KV tokens) and 3,582 shared snapshot slots with limiting cause `memory`
+instead of 131,072 pages / 3,968 slots / `auto`.
 
 ### Fill pass (pass 1, valid cold curve)
 
@@ -463,7 +473,11 @@ passes).
 | 1GiB | 20.7253 | 22.900% | +22.900 | 22.90 | 23,230,351 | 78,210,648 | 8.059 | 27,487,997 | 3,712,140 / 3,712,140 | 78,620,490 | 301.3380 | 3597.294 | 26,858.0 | 105.41 | 27,630.8 / 31,628.6 | 3,315 | 10.453 | 1.000 | yes |
 | 2GiB | 19.7031 | 27.997% | +27.997 | 14.00 | 28,407,252 | 73,057,819 | 7.528 | 33,101,076 | 7,546,928 / 7,546,928 | 73,577,338 | 281.9399 | 3403.069 | 25,975.9 | 101.93 | 26,308.0 / 30,596.9 | 3,426 | 10.455 | 1.000 | yes |
 | 4GiB | 17.8183 | 34.703% | +34.703 | 8.68 | 35,202,982 | 66,238,598 | 6.826 | 33,256,784 | 15,216,512 / 15,216,512 | 66,601,014 | 255.1327 | 3077.938 | 24,904.6 | 97.69 | 25,126.7 / 29,653.3 | 3,629 | 10.453 | 1.000 | yes |
+| 8GiB | 13.6799 | 42.595% | +42.595 | 5.32 | 43,195,619 | 58,214,939 | 5.999 | 21,859,500 | 30,541,398 / 30,555,688 | 58,210,026 | 222.9082 | 2698.579 | 23,547.7 | 92.34 | 23,310.9 / 28,257.8 | 3,926 | 10.450 | 1.000 | yes |
+| 11GiB | 10.8699 | 45.893% | +45.893 | 4.17 | 46,541,026 | 54,871,961 | 5.654 | 11,674,386 | 41,491,069 / 42,060,060 | 55,035,186 | 210.7191 | 2554.168 | 22,866.3 | 89.65 | 22,553.9 / 28,162.0 | 4,032 | 10.450 | 1.000 | yes |
 | 12GiB | 9.9496 | 46.548% | +46.548 | 3.88 | 47,209,528 | 54,211,066 | 5.586 | 8,676,819 | 44,632,214 / 45,894,856 | 54,442,275 | 208.4438 | 2527.960 | 22,785.0 | 89.33 | 22,469.4 / 28,104.7 | 4,062 | 10.451 | 1.000 | yes |
+| 14GiB | 7.6949 | 47.188% | +47.188 | 3.37 | 47,865,339 | 53,569,076 | 5.520 | 4,083,253 | 49,414,202 / 53,564,440 | 53,757,718 | 205.8170 | 2565.975 | 22,298.6 | 87.42 | 22,703.5 / 31,292.8 | 4,025 | 10.452 | 1.000 | yes |
+| 16GiB | 7.3291 | 47.574% | +47.574 | 2.97 | 48,251,127 | 53,172,569 | 5.479 | 1,562,990 | 52,031,743 / 61,234,024 | 53,488,078 | 204.7826 | 2451.953 | 22,427.7 | 87.93 | 22,417.5 / 30,624.5 | 4,069 | 10.451 | 1.000 | yes |
 
 ### Warm-reuse steady pass (pass 2, valid)
 
@@ -473,42 +487,61 @@ passes).
 | 1GiB | 20.7253 | 240.5 | 25.075% | +25.075 | 25.08 | 2,130,055 | 6,364,678 | 7.847 | 1,624,534 | 3,712,140 / 3,712,140 | 6,396,118 | 24.5125 | 290.688 | 26,591.8 | 104.36 | 27,479.9 / 31,097.1 | 3,372 | 10.473 | 1.002 | yes |
 | 2GiB | 19.7031 | 228.0 | 31.978% | +31.978 | 15.99 | 2,713,955 | 5,773,047 | 7.118 | 2,039,116 | 7,546,928 / 7,546,928 | 5,752,679 | 22.0400 | 267.476 | 25,230.4 | 98.98 | 25,310.8 / 29,533.7 | 3,557 | 10.464 | 1.001 | yes |
 | 4GiB | 17.8183 | 201.5 | 45.082% | +45.082 | 11.27 | 3,825,891 | 4,660,544 | 5.746 | 2,224,485 | 15,216,512 / 15,216,512 | 4,646,017 | 17.7871 | 215.709 | 23,060.5 | 90.41 | 22,562.4 / 26,583.3 | 4,026 | 10.463 | 1.001 | yes |
+| 8GiB | 13.6799 | 156.0 | 68.452% | +68.452 | 8.56 | 5,810,483 | 2,677,870 | 3.302 | 1,573,874 | 30,542,464 / 30,555,688 | 2,686,258 | 10.2691 | 126.439 | 17,219.3 | 67.41 | 17,694.4 / 20,576.7 | 5,199 | 10.465 | 1.002 | yes |
+| 11GiB | 10.8699 | 126.9 | 83.882% | +83.882 | 7.63 | 7,127,832 | 1,369,590 | 1.689 | 853,364 | 41,520,686 / 42,060,060 | 1,392,070 | 5.3159 | 66.928 | 10,972.9 | 42.91 | 14,440.8 / 16,377.6 | 6,393 | 10.477 | 1.003 | yes |
 | 12GiB | 9.9496 | 117.3 | 87.871% | +87.871 | 7.32 | 7,457,375 | 1,029,318 | 1.269 | 614,624 | 44,682,863 / 45,894,856 | 1,029,243 | 3.9293 | 50.060 | 8,774.0 | 34.30 | 13,249.0 / 15,098.7 | 6,914 | 10.463 | 1.001 | yes |
+| 14GiB | 7.6949 | 105.3 | 94.339% | +94.339 | 6.74 | 8,008,093 | 480,584 | 0.593 | 257,195 | 49,494,530 / 53,564,440 | 482,369 | 1.8408 | 27.427 | 4,581.4 | 17.90 | 12,041.4 / 13,624.0 | 7,703 | 10.466 | 1.001 | yes |
+| 16GiB | 7.3291 | 97.1 | 97.760% | +97.760 | 6.11 | 8,297,368 | 190,093 | 0.234 | 78,765 | 52,101,015 / 61,234,024 | 190,601 | 0.7272 | 11.758 | 1,962.8 | 7.67 | 10,983.0 / 12,358.1 | 8,353 | 10.464 | 1.001 | yes |
 
 ### Failures, compare and verdict
 
-- **8 GiB failed** during pass 1 at prompt 832/1536 (01:55:07Z) when the then-armed swap
-  guard (since removed) fired on node-32: `swap_growth base_SwapFree_kB=16743204
-  now_SwapFree_kB=16739736` (3,468 KiB at trigger; max sampled drop 17,764 KiB over the
-  run). Minimum MemAvailable was 13.8648 GiB, well above the 8.1469 GiB floor, and
-  earlyoom did not fire; the guard's `sparkrun stop` ended the boot (`ok=false`,
-  `valid=false`, `guard_triggered=true`).
-- **11 GiB failed** during pass 1 at prompt 32/1536 (01:58:28Z) on the same node-32 swap
-  guard (since removed): `swap_growth base_SwapFree_kB=16739628 now_SwapFree_kB=16738460`
-  (1,212 KiB). Minimum MemAvailable was 11.0479 GiB, above the floor, no earlyoom/OOM;
-  the guard stopped the boot (`ok=false`, `valid=false`, `guard_triggered=true`). The
-  swap-trigger failure recurred; only these two warm legs (8 GiB and 11 GiB) will be re-run
-  now the guard is removed, while the other five arms (0/1/2/4/12 GiB) stay as measured.
-- **12 GiB completed** cleanly after them: minimum MemAvailable 9.9496 GiB (per-rank
-  9.95-10.38 GiB), max swap drop 368 KiB, no guard/OOM, KV auto-capped at 16 contexts /
-  131072 pages, both passes `valid: true`.
-- **compare:** over the five valid legs (`cache0`, `cache1g`, `cache2g`, `cache4g`,
-  `cache12g`) exits 0 with matching schedule checksums, prompt-list checksums and
-  per-pass tokenization hashes; every row is valid and warm `vs_fill` is 1.001-1.002x.
-  Over all seven receipts it exits 1 because `cache8g` and `cache11g` are `ok=false`, as
-  designed.
+- **Earlier failed history:** the first 8 GiB and 11 GiB warm runs failed during pass 1
+  (prompts 832 and 32 of 1536) on the then-armed unauthorized swap-growth guard on
+  node-32 (3,468 KiB and 1,212 KiB drops; MemAvailable 13.8648 GiB and 11.0479 GiB, above
+  the 8.1469 GiB floor, no earlyoom/OOM). Those failed receipts remain in
+  `receipts-warm-20261220/` as history; the swap-growth trigger has since been removed
+  (PR #717), and swap drop is recorded only.
+- **Rerun 8 GiB and 11 GiB (head `1fdb452b`, `receipts-warm-20261221`):** both completed
+  `ok=true`, `valid=true` on both passes. 8 GiB: min MemAvailable 13.6799 GiB (per-rank
+  13.68 / 14.26 / 14.26 / 14.17 GiB on node-31..34), max swap drop 4 KiB, fill 42.595%,
+  warm 68.452%, disk reads 58,210,026 / 2,686,258. 11 GiB: min MemAvailable 10.8699 GiB
+  (per-rank 10.87 / 11.21 / 11.22 / 11.27 GiB), max swap drop 2,380 KiB on node-34
+  (recorded, no trigger), fill 45.893%, warm 83.882%, disk reads 55,035,186 / 1,392,070.
+  Both ran at `max_num_seqs=16`, KV auto-capped at 16 contexts / 131072 pages /
+  `limited by auto`, and the lookup guard confirms full-rate warm access (lookups/tok
+  10.45 fill, 10.47 warm, `vs_fill` 1.002-1.003x).
+- **Below-production-floor capability legs:** 14 GiB and 16 GiB ran under
+  `--below-floor-expected` / `TP4_FLOOR_KB=0` with earlyoom/cgroup OOM armed. Both
+  completed `ok=true`, `valid=true`, no guard trigger, and no earlyoom/cgroup OOM.
+  14 GiB: min MemAvailable 7.6949 GiB (per-rank 7.69 / 8.00 / 8.20 / 8.11 GiB), max swap
+  drop 4 KiB, fill 47.188%, warm 94.339%, disk reads 53,757,718 / 482,369, KV 16 contexts
+  / 131072 pages `limited by auto`. 16 GiB: min MemAvailable 7.3291 GiB (per-rank 7.33 /
+  7.76 / 7.78 / 7.78 GiB), max swap drop 4 KiB, fill 47.574%, warm 97.760%, disk reads
+  53,488,078 / 190,601; the engine still auto-capped 16 contexts but reduced KV capacity
+  to 118,328 pages (15,145,984 KV tokens) and 3,582 shared snapshot slots `limited by
+  memory`. Both are below the 8.1469 GiB production floor and remain capability points,
+  not ship candidates.
+- **12 GiB remains clean:** min MemAvailable 9.9496 GiB (per-rank 9.95-10.38 GiB), max
+  swap drop 368 KiB, guard none, KV auto-capped at 16 contexts / 131072 pages, both
+  passes `valid: true`.
+- **compare:** over the seven ship-grid valid legs (`cache0`, `cache1g`, `cache2g`,
+  `cache4g`, `cache8g`, `cache11g`, `cache12g`) exits 0; over all nine valid receipts
+  including `cache14g` and `cache16g` it also exits 0, with matching schedule checksums,
+  prompt-list checksums and per-pass tokenization hashes. Every row is valid and warm
+  `vs_fill` is 1.000-1.003x.
 - **Ship decision unchanged:** 12 GiB remains supported and shipped; no recipe change.
-  The warm steady pass reaches 87.87% hit rate at 12 GiB (25.08% at 1 GiB, 31.98% at
-  2 GiB, 45.08% at 4 GiB), with 3.93 GiB of disk reads versus 32.30 GiB at 0 cache
-  (-87.8%) and 1,029,243 disk reads versus 8,421,267 at 0 cache. The 8 GiB and 11 GiB
-  failures are swap-trigger guard hits (that guard has since been removed) with
-  MemAvailable above the production floor, not low-memory or OOM events, and do not
-  overturn 12 GiB.
+  Warm steady hit rate is 25.08% at 1 GiB, 31.98% at 2 GiB, 45.08% at 4 GiB, 68.45% at
+  8 GiB, 83.88% at 11 GiB, 87.87% at 12 GiB, 94.34% at 14 GiB and 97.76% at 16 GiB;
+  at 12 GiB the warm pass issues 1,029,243 disk reads (3.93 GiB) versus 8,421,267 /
+  32.30 GiB at 0 cache (-87.8%). 14 GiB and 16 GiB are below the production floor (and
+  16 GiB also gives up KV page capacity), so the shipped 12 GiB value stays.
 
-Receipts: `head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache{0,1,2,4,8,11,12}g/`
-(`engram-cache-profile.json`, `engram-cache-profile.pass{1,2}-{before,after}.prom`,
-`launch.log`, `docker-*.log`, `run.log`). Sweep log:
-`head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/sweep.log`; per-leg logs:
-`head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/logs/`. The scheduler stayed
-paused with zero active leases/fences, and all four hosts ended with no containers or
-leftover guard/sampler processes.
+Receipts: initial five legs (`cache{0,1,2,4,12}g`) are in
+`head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/`; the rerun and capability
+legs (`cache{8,11,14,16}g`) are in
+`head:~/benchmarks/flare-engram-cache/receipts-warm-20261221/`; the earlier failed 8 GiB
+and 11 GiB receipts remain in `receipts-warm-20261220/` as history. Each receipt holds
+`engram-cache-profile.json`, `engram-cache-profile.pass{1,2}-{before,after}.prom`,
+`launch.log`, `docker-*.log`, `run.log`; sweep logs and per-leg logs are under each root
+(`sweep.log`, `logs/`). The scheduler stayed paused with zero active leases/fences, and
+all four hosts ended with no containers or leftover guard/sampler processes.
