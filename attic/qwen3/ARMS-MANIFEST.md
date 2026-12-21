@@ -87,3 +87,10 @@ Frozen ranked list `retire-949b4908.json` (`tools/retire-select.py --json --now 
 - `recipes/qwen3/qwen3.8-27b-nvfp4-dflash2-sglang.yaml` — #8 · 50.2 · 2026-12-02 · verdict unknown · 21.9 GB · Qwen3.8-27B. The 27B NVFP4 DFlash2 arm; its ladder, suite and knob rationale left `recipes/qwen3/README.md` with it. Model `RadixArk/Qwen3.8-27B-NVFP4` **retained**: cited in `benchmarking/README.md` and `benchmarking/bs-sweep-high.yaml` (arm of record for the archived depth-cost profiles).
 - `recipes/qwen3/qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml` — #3 · 59.5 · 2026-10-19 · verdict none · 16.1 GB · Qwen3.8-27B. The TensorFold MLX-4bit arm; `tests/test_qwen3_recipes.py` now guards this attic copy. Model `TensorFold/Qwen3.8-27B-MLX-4bit` **retained**: cited in `tests/test_qwen3_recipes.py` and `tests/test_retire_select.py`.
 - `recipes/qwen3/zz-qwen3.8-27b-pi-adapted-lora-sglang.yaml` — #2 · 62.2 · 2026-12-02 · verdict unknown · 55.6 GB · Qwen3.8-27B. The BF16 base + pi-adapted LoRA probe. Model `Qwen/Qwen3.8-27B` **retained**: cited in `recipes/qwen3/zz-daisyrose-27b-bf16-thinking-sglang.yaml` (lineage prose), `tests/test_retire_select.py` and `tools/retire-select.py`.
+
+## Retirement batch `retire-abac56e6a401` (2026-12-21)
+
+Operator-selected retirement batch `retire-abac56e6a401` (lane selection `qwen3`, operator note `Retiring qwen3 lane`); this emptied the shipped qwen3 lane. Each line is the authoritative ranked row (score · evidence · verdict · model GB · family) and the batch provenance.
+
+- `recipes/qwen3/qwen3-coder-next-int4-autoround-vllm.yaml` → `attic/qwen3/qwen3-coder-next-int4-autoround-vllm.yaml` — 31.2 · 2026-12-02T07:39:59Z · verdict unknown · 0.0 GB · Qwen3-Coder-Next. Retired 2026-12-21 in batch `retire-abac56e6a401`; operator note: `Retiring qwen3 lane`.
+- `recipes/qwen3/zz-daisyrose-27b-bf16-thinking-sglang.yaml` → `attic/qwen3/zz-daisyrose-27b-bf16-thinking-sglang.yaml` — 39.0 · 2026-12-15T20:50:31Z · verdict unknown · 0.0 GB · DaisyRose-27B. Retired 2026-12-21 in batch `retire-abac56e6a401`; operator note: `Retiring qwen3 lane`.

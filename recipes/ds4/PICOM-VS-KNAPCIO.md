@@ -202,7 +202,7 @@ Read the table as three separate one-boot measurements, never as a row of a lead
 
 The two shipped artifacts, booted back to back on the same image:
 `deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` (exact, task `…053127e6543a`) and
-`deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` (lossy, task `…2f2f42a6d68f`), both on
+`attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` (lossy, task `…2f2f42a6d68f`), both on
 `ghcr.io/littlecedar/littlecedar-picom@sha256:1e529c67…` with the 262,144-token reply ceiling and
 `--prefill-rows 16384`. Instrument: `benchmarking/concurrency-ladder.yaml`, depth 0, 2048-token
 prompts, 128-token replies, 5 runs/cell, `--skip-run --fresh`.

@@ -1,7 +1,7 @@
 # tensorfold-glm53-3bpw-launcher
 
 Compatibility gate + launcher shim for the **GLM-5.3 EXL3 3.0bpw (full 753B) TP=4 lane**,
-used by [`glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml`](../../glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml)
+used by [`glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml`](../../../../attic/glm/glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml)
 (`recipes/glm/`). The name carries no `flash`: this is the full 753B checkpoint, not the Flash
 line the lane's other recipe serves.
 

@@ -143,7 +143,7 @@ all four `paired-20261118` boots, SGLang in 687.8–721.9 s. Budget **about an h
 
 Out of the grid, and why:
 
-- **No `PICOM_OEA` arm.** `deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` is a different
+- **No `PICOM_OEA` arm.** `attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` is a different
   model construction (lossy MoE re-route, OEA `4,12,9`); it cannot appear in an
   apples-to-apples window.
 - **No `-o` overrides.** The four boots run the recipes as shipped, so nothing depends on

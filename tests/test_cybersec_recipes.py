@@ -38,6 +38,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LANE = REPO_ROOT / "recipes" / "cybersec"
 ATTIC = REPO_ROOT / "attic" / "cybersec"
+RETIRED_ARMS = {
+    "qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml",
+    "qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml",
+    "qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml",
+    "deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml",
+}
 MODS = LANE / "mods"
 
 # arm -> (the repo the recipe serves weights from, the repo id clients must see)
@@ -115,6 +121,11 @@ def defaults_keys(text: str) -> dict[str, str]:
 def command_block(text: str) -> str:
     match = re.search(r"^command: *>(?:\n(.*?))?(?=^[a-z0-9_]+:|\Z)", text, re.M | re.S)
     return (match.group(1) or "") if match else ""
+
+
+def arm_path(name: str) -> Path:
+    """Retired arms are read from the attic copy; shipped arms from the lane."""
+    return (ATTIC if name in RETIRED_ARMS else LANE) / name
 
 
 def read(path: Path) -> str:
@@ -196,7 +207,7 @@ def plain_decode_violations(text: str) -> list[str]:
 class LaneShape(unittest.TestCase):
     def test_every_recipe_file_exists(self) -> None:
         for name in ARMS:
-            self.assertTrue((LANE / name).is_file(), f"missing arm {name}")
+            self.assertTrue(arm_path(name).is_file(), f"missing arm {name}")
 
     def test_lane_docs_exist(self) -> None:
         self.assertTrue((LANE / "README.md").is_file(), "missing lane doc README.md")
@@ -204,7 +215,7 @@ class LaneShape(unittest.TestCase):
 
     def test_every_arm_parses_to_a_command(self) -> None:
         for name in ARMS:
-            text = read(LANE / name)
+            text = read(arm_path(name))
             self.assertTrue(command_block(text).strip(), f"{name}: empty command block")
 # arm5 serves a mod-built graft tree, not the HF snapshot: its launcher takes `--model <dir>`,
 # so a `--revision` flag would have no receiver. Its pin still selects which stock revision the
@@ -220,13 +231,13 @@ class PinnedRevision(unittest.TestCase):
 
     def test_pin_is_a_full_sha(self) -> None:
         for name in ARMS:
-            pin = top_level(read(LANE / name), "model_revision")
+            pin = top_level(read(arm_path(name)), "model_revision")
             self.assertIsNotNone(pin, f"{name}: model_revision not pinned at top level")
             self.assertRegex(pin or "", r"^[0-9a-f]{40}$", f"{name}: revision is not a 40-hex SHA")
 
     def test_pin_and_flag_agree(self) -> None:
         for name in ARMS:
-            command = command_block(read(LANE / name))
+            command = command_block(read(arm_path(name)))
             if name == GRAFT_ARM:
                 # Serves the graft tree; `{model}` appears only as the identity token sparkrun's
                 # validator looks for, and never as the served id.
@@ -246,22 +257,22 @@ class ServedIdentity(unittest.TestCase):
 
     def test_served_name_is_the_repo_id(self) -> None:
         for name, (_model, served) in ARMS.items():
-            keys = defaults_keys(read(LANE / name))
+            keys = defaults_keys(read(arm_path(name)))
             self.assertEqual(keys.get("served_model_name"), served, f"{name}: served id drift")
 
     def test_served_name_flag_uses_the_default(self) -> None:
         for name in ARMS:
-            command = command_block(read(LANE / name))
+            command = command_block(read(arm_path(name)))
             self.assertIn("--served-model-name {served_model_name}", command, name)
 
     def test_no_path_shaped_served_name(self) -> None:
         for name in ARMS:
-            command = command_block(read(LANE / name))
+            command = command_block(read(arm_path(name)))
             self.assertNotIn("--served-model-name {model}", command, f"{name}: path-shaped served id")
 
     def test_command_never_spells_a_repo_id(self) -> None:
         for name in ARMS:
-            command = command_block(read(LANE / name))
+            command = command_block(read(arm_path(name)))
             for repo in ("orcarouter/", "sakamakismile/", "Mia-AiLab/", "drowzeys/", "incoai/"):
                 self.assertNotIn(repo, command, f"{name}: literal {repo} in command")
 
@@ -271,16 +282,16 @@ class OverlayWiring(unittest.TestCase):
 
     def test_overlay_arms_list_their_mod(self) -> None:
         for name, mod in REQUIRED_MODS.items():
-            text = read(LANE / name)
+            text = read(arm_path(name))
             mods = re.search(r"^mods:\n((?:  - .*\n)+)", text, re.M)
             self.assertIsNotNone(mods, f"{name}: no mods block")
             self.assertIn(mod, (mods.group(1) if mods else ""), f"{name}: {mod} not listed")
 
     def test_graft_output_dir_is_consumed(self) -> None:
         name = "deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml"
-        keys = defaults_keys(read(LANE / name))
+        keys = defaults_keys(read(arm_path(name)))
         self.assertEqual(keys.get("served_model_dir"), "/cache/runtime/dsv41-ablit")
-        self.assertIn("--model {served_model_dir}", command_block(read(LANE / name)))
+        self.assertIn("--model {served_model_dir}", command_block(read(arm_path(name))))
 
     def test_graft_arm_adds_no_second_engram_copy(self) -> None:
         """The dedup contract: one pack per node serves both TP=2 arms.
@@ -289,7 +300,7 @@ class OverlayWiring(unittest.TestCase):
         reintroduce the second ~189 GiB Engram build on every node; the arm must list the
         combined repo and must not mount `dsv41-engram-fetch`.
         """
-        text = read(LANE / GRAFT_ARM)
+        text = read(arm_path(GRAFT_ARM))
         mods = re.search(r"^mods:\n((?:  - .*\n)+)", text, re.M)
         self.assertIsNotNone(mods)
         block = mods.group(1) if mods else ""

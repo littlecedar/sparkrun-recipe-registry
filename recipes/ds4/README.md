@@ -2597,25 +2597,6 @@ these arms; a manual launch must pass it.
   ~7 % inter-boot floor — and the socket task now runs 11.4 / 11.1 / 8.7 s; house **37/37**,
   needle **3/3** at 131,072 in 12.1 s and the
   983,040-token prefill **PASS** in 97.1 s (980,868 prompt tokens).
-- `deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` — identical plus
-  `PICOM_OEA=4,12,9`, the lossy batch-aware MoE re-route. Same ladder on its own
-  boot: **C1 87.1, C2 90.9, C5 117.6, C10 134.4** tok/s (`phase6/ladder.csv`), i.e.
-  **+5.4 % at C5 and +4.0 % at C10** and C1 +4.5 % against the exact boot — one boot
-  per side, not a repeated measurement. What it buys that with is a batch-dependent
-  approximation, not a second engine: the same prompt answered alone is exact, the
-  same prompt inside a ≥9-row step is not (mechanism in
-  [The lossy arm's bar](#the-lossy-arms-bar) below). Accuracy on that same single battery, three
-  unpolluted runs: agentic **13/13, 12/13, 12/13** at **108.1 / 136.7 / 131.8 s** total,
-  runs 2–3 missing `shell-repro-rounding` (`final-20261118/bootB-oea/`), which sits
-  inside the exact arm's own **110.2–133.4 s** range (medians 131.8 against 125.1,
-  inside either arm's 21–24 % run-to-run spread), so the shortcut's only measured
-  advantage is the concurrency ladder. Both arms lead the SGLang line's
-  **147.1–152.9 s** on that battery, this one by **13.8 %** at the median with ranges
-  disjoint in the sample — LIKELY, one boot per arm against the ~7 % inter-boot floor —
-  and the socket task now runs 11.4 / 11.0 / 10.8 s — house **37/37**, needles 3/3 at
-  131,072 and PASS at 983,040. No accuracy loss was found on the house or needle
-  cells; that is not a guarantee beyond them. Roll back by serving the exact arm:
-  same image digest, `PICOM_OEA: ""`, no rebuild.
 
 **Both arms launch from `-H` alone, and neither may set `tensor_parallel`.** Two
 declarations carry that and are guarded by `tests/test_ds4_recipes.py`
@@ -3006,8 +2987,8 @@ the stock requests in the same batch, through the same prefix cache, keep their 
 (upstream forum posts [#122](https://forums.developer.nvidia.com/t/384438/122) and
 [#124](https://forums.developer.nvidia.com/t/384438/124), 2026-10-30). The weights are never
 modified or re-quantized: this is activation steering, not an abliterated checkpoint, which
-is what separates it from the [`deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang`](../cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml)
-arm in `recipes/cybersec/` (that one grafts replaced `attn.wo_b` weights). The words in the
+is what separates it from the [`deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang`](../../attic/cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml)
+arm in `attic/cybersec/` (that one grafts replaced `attn.wo_b` weights). The words in the
 served name are the technique's, not a capability claim: upstream measured AdvBench's 520
 prompts at 13 answered stock against 266 steered, and calls it a cyber-refusal ablation, not
 a general uncensored model. Beam search is refused on the steered name (HTTP 400) because
@@ -3806,6 +3787,7 @@ regression guards in `tests/` (via `ATTIC_DIR`), which is deliberate. Restore a 
 | `zz-ds4-1017-picom-out256k.yaml` | Retired 2026-11-18 — 262,144-token reply ceiling: booted phases 1–2 (`…/picom-prod-20261118/phase{1,2}/`); adopted into the production pair. |
 | `zz-ds4-1017-picom-prefill16k.yaml` | Retired 2026-11-18 — 16384-row prefill chunks: booted phase 3 (`…/phase3/`); PASS, adopted into the production pair. |
 | `zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang.yaml` | Retired 2026-12-15 under the 20 TB pool cap (frozen ranked list `retire-949b4908.json`, ranked #7: score 53.7, verdict failed) — the FP4-KV TP=4 1M probe with the symbol-retarget and overlay launcher mods. |
+| `deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` | Retired 2026-12-21 in batch `retire-abac56e6a401` (score 32.3, verdict none) — the picom TP=4 OEA lossy MoE re-route arm; its ladder and production comparison stay in the receipt cited in its manifest row. |
 | `zz-ds4-1017-sm121-arm3-control-marlin-dummy.yaml` | Retired 2026-11-18 — `load_format: dummy` loader probe: booted 2026-11-10, `head:~/benchmarks/tp4-20261110b/marlin-dummy-{078,085}/`. |
 | `zz-ds4-1017-sm121-arm3-control-marlin-serial.yaml` | Retired 2026-11-18 — single-thread loader variant: **attempted and refused** 2026-11-09/10, both boots died 4–6 s after `Load weight begin` (`head:~/benchmarks/tp4-20261110b/marlin-streamer-085{,b}/`). |
 | `zz-ds4-1017-sm121-arm3-control-marlin.yaml` | Retired 2026-11-18 — marlin MoE backend variant: boot attempt 7 (task `1c0dffa45afa6e47_ea9d4f8276e4`), and the canonical `/tmp/sparkrun_serve.log` capture limitation was measured on it. |

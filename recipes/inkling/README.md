@@ -1,9 +1,10 @@
 # Inkling lane — `recipes/inkling/`
 
 Serving recipes for **Inkling** from Thinking Machines Lab on NVIDIA DGX Spark (GB10, SM121,
-128 GB unified LPDDR5X per node). Three arms ship: two **Inkling 2 Mini** (26.4B total / 3.4B
+128 GB unified LPDDR5X per node). Two arms ship: two **Inkling 2 Mini** (26.4B total / 3.4B
 active) routes — SGLang with IncoAI's DFlash2 drafter and llama.cpp over the **pi RL adapter's**
-merged Q8_0 GGUF — plus the authored **Inkling 2 Small** TP4 probe (594B). The checkpoint survey
+merged Q8_0 GGUF. The authored **Inkling 2 Small** TP4 probe (594B) retired to the attic on
+2026-12-21 in batch `retire-abac56e6a401`. The checkpoint survey
 behind the lane — shape, bytes, license, engine support and node fit — is
 [`mad-science/MODEL-CENSUS-20261201.md`](../../mad-science/MODEL-CENSUS-20261201.md).
 
@@ -18,7 +19,6 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [Revision pins](#revision-pins)
 - [SGLang — `inkling-2-mini-nvfp4-dflash2-sglang.yaml`](#sglang--inkling-2-mini-nvfp4-dflash2-sglangyaml)
 - [llama.cpp — `inkling-2-mini-pi-adapted-lora.yaml`](#llamacpp--inkling-2-mini-pi-adapted-lorayaml)
-- [Inkling 2 Small — `zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml`](#inkling-2-small--zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllmyaml)
 - [Declined updates](#declined-updates)
 - [Caveats](#caveats)
 - [Not yet measured](#not-yet-measured)
@@ -30,7 +30,6 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 |:--------------------------------------------------------|:---------|:-----------|:-----------------------------------------|-------------------------:|:------|:---------------------------------------------------------|
 | `inkling-2-mini-nvfp4-dflash2-sglang.yaml`              | SGLang   | 1 (TP=1)   | boot-verified + measured 2026-12-13      | 19.5GB + 0.99GB draft    | 🚀🧠  | [Model][thinkingmachines/Inkling-2-Mini]                 |
 | `inkling-2-mini-pi-adapted-lora.yaml`                   | llama.cpp| 1          | booted 2026-12-01, measured 2026-12-02   | 27.82GB (merged Q8_0)    | 🧠🔧🦾 | [Adapter][harness-hub/Inkling-2-Mini-pi-adapted]         |
-| `zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml` | vLLM     | 4 (TP=4)   | authored 2026-11-20, not booted          | 366.47GB (363.30 served) | 🧠    | [Model][thinkingmachines/Inkling-2-Small]                |
 
 `zz-` keeps its explore-lane meaning here: a trial probe whose route is authored from source and
 card evidence but has no boot receipt. Flags are defined in [Recipe Flags](../../README.md#recipe-flags);
@@ -123,40 +122,6 @@ logs `get_repo_commit: HTTPS is not supported` on `-hf` and still resolves from 
 category A–E clean, median turn 3.87 s. Ten slots are served, not just admitted: tg peaks at c5 and
 the c10 cell still holds 34.4. The adapter-vs-base delta is still open and the card's Terminal-Bench
 claim is untested.
-
-### Inkling 2 Small — `zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml`
-
-**Authored 2026-11-20, never booted.** 594.05B text+vision body plus a 1.71B MTP head (595.76B
-logical), 48 layers at hidden 4608, 48 Q / 8 KV heads, 40 sliding-window-1024 layers with 8 global,
-MoE 384 routed / 8 active at intermediate 2304, 201,024 vocab, 1,048,576 positions, a 0.33B vision
-tower. The vendor's own ModelOpt mix is read from `hf_quant_config.json`, not a card: routed experts
-only, 40 of 48 layers NVFP4 (uint8-packed, FP8 scales per 16) and layers 40–47 MXFP8, everything else
-BF16 — 83 % of the expert body is 4-bit-class, and **366.47 GiB of files** carry a 594B model.
-
-**Fit — four nodes with 18.70 GiB headroom.** 390.09 GB = **363.30 GiB** excluding the MTP shard, so
-**90.82 GiB of weights per rank** against a 109.52 GiB budget (0.90 × 121.69 GiB). After a 4 GiB
-activation/graph reserve, **~14.7 GiB is KV**: 8 KiB/token per rank over the 8 global layers plus
-40 MiB per sequence of sliding-window cache, so 65,536 × 4 is 2.16 GiB window-aware and 12.0 GiB if
-every layer takes the full context — both inside. 131,072 is the next rung; the card's 1M is not
-reachable. TP=2 is 181.65 GiB/rank and TP=1 is 363.30 GiB, so 4 is the only shape.
-
-**Engine — vLLM main only, and the nightly is not in the fleet.** No release tag carries
-`Inkling2ForConditionalGeneration` (v0.32.0/v0.33.0/v0.34.0 have zero registry entries; it landed in
-main 2026-11-18), so the arm pins `vllm/vllm-openai:nightly@sha256:c17e9d88…` (arm64 child
-`sha256:2d900bd3…`) and **no node holds that digest** — the first boot includes the pull. GB10 is
-`sm_121` and the Blackwell path gates on capability family 100, so a Spark runs the Hopper/Triton half
-(`attention_sm90.py` plus the Humming expert GEMMs), not `tml_fa4`/tcgen05; that path is unproven on
-`sm_121` and is the single largest boot risk. The MTP shard is staged but not loaded.
-
-**State.** A TP4 window was declared 2026-11-23 and the boot was **skipped**: the 24-shard body was
-absent from the shared pool (`/mnt/beegfs/huggingface/hub` has no
-`models--thinkingmachines--Inkling-2-Small`), and the cluster profile skips fetching 363 GiB. The
-arm needs the body staged before it can be attempted; a quartet means `.31`–`.34`, which carry the
-production ds4 serve, so it also waits for a window with the ring free. License is Apache-2.0 with no
-usage-policy file. The only two-node route is a third-party EXL3 pack,
-`kortexa-ai/Inkling-2-Small-EXL3-2.59bpw` (208.47 GB / 194.2 GiB, two-rank split; the author's 2-Spark
-trial peaks 92.2/98.2 GiB at 8k), and it needs an unproven custom runtime — not vLLM or SGLang,
-text-only, 8k validated — so it is not a fallback today.
 
 ## Declined updates
 
@@ -450,6 +415,7 @@ harnesses, prompts and sampling.
 ## Attic index
 
 - [`attic/inkling/ARMS-MANIFEST.md`](../../attic/inkling/ARMS-MANIFEST.md) — retirement record: operator directive, measured comparison and receipts, archived mod.
+- [`zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml`](../../attic/inkling/zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml) — retired 2026-12-21 in batch `retire-abac56e6a401` (score 51.4, verdict failed): the authored Inkling 2 Small 594B TP4 probe, never booted.
 - [`inkling-2-mini-nvfp4-dflash2-vllm.yaml`](../../attic/inkling/inkling-2-mini-nvfp4-dflash2-vllm.yaml) — retired 2026-12-16: authored stock-vLLM DFlash2 sibling, dominated on the 2026-12-13 harness.
 - [`inkling-2-mini-nvfp4-dspark-sglang.yaml`](../../attic/inkling/inkling-2-mini-nvfp4-dspark-sglang.yaml) — retired 2026-12-16: vendor day-0 DSPARK SGLang route, superseded by the kept DFlash2 SGLang arm.
 - [`inkling-2-mini-q4km-llamacpp.yaml`](../../attic/inkling/inkling-2-mini-q4km-llamacpp.yaml) — retired 2026-12-16: Q4_K_M llama.cpp route, superseded by the kept arms.

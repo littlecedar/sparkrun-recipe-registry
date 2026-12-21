@@ -623,7 +623,7 @@ inter-boot band, not a speed claim.
 
 `ANEDA_OEA=4,12,9` is upstream's batch-aware, lossy MoE re-route. The shipped pair's own
 2026-11-18 boots read +5.4 percent at C5 and +4.0 percent at C10, C1 +4.5 percent inside the
-spreads, one boot per side (`recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml:99-105`).
+spreads, one boot per side (`attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml:99-105`).
 No measured accuracy loss on this lane's cells: house 37/37, needles 3/3 at 131k and PASS at
 983,040, and 13/13 on all three rerun runs against the exact arm's 13/13, 13/13, 12/13. The
 exact arm's one miss is `shell-repro-rounding`, which OEA never lost, so pass counts separate

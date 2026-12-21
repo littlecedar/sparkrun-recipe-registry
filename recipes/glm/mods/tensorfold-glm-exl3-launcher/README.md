@@ -3,7 +3,7 @@
 Compatibility gate + launcher shim for the **GLM-5.3-Flash EXL3 TP=4 lane**'s
 engine image (MiaAI-Lab's `tp4`-branch build of TensorFold v0.6.0 with 106
 patches), used by
-`recipes/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml`.
+`attic/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml`.
 
 | | |
 |:--|:--|
