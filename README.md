@@ -88,6 +88,7 @@ The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [in
 | deepseek-v4.1-flash-1017-aneda-tp4-1m | 🌲🚀🚚👀🔧 | 85.1 | 98.1 | 113.5 | 122.8 | 72.4GiB + 50.7GB Engram\* | —\* | 4 | [Model][deepseek-ai/DeepSeek-V4.1-Flash-1017] |
 | deepseek-v4.1-flash-1017-aneda-tp4-1m-oea | 🌲🚀🚚👀🔧 | 84.6 | 98.2 | 119.3 | 136.3 | 72.4GiB + 50.7GB Engram\* | —\* | 4 | [Model][deepseek-ai/DeepSeek-V4.1-Flash-1017] |
 | deepseek-v4.1-flash-1214-flare-tp4-1m-weightless | 🌲🚀🚚👀🧠🦾🔧🏴 | 68.26 | 103.18 | 164.96 | 206.82 | 78.7GiB + 20GiB cache\* | —\* | 4 | [Model][deepseek-ai/DeepSeek-V4.1-Flash-1214] |
+| deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe | 🌲🚀🚚👀🧠🦾🔧🏴 | 68.26 | 103.18 | 164.96 | 206.82 | 78.7GiB + 20GiB cache\* | —\* | 4 | [Model][deepseek-ai/DeepSeek-V4.1-Flash-1214] |
 
 * _Ladder cells are d0 / pp 2048 / tg 128, n=5. `*`: the picom, aneda and Flare Size is the served footprint per rank (weights + Engram cache), not the checkpoint; their `Mem%` is `—` because the engine reports no budget, and the tensorfold `84%*` is the engine's allocator ceiling, not a util._
 * _Aneda and OEA cells are the 2026-11-23/24 5-run ladders; the measured builds and runs are in [`recipes/ds4/README.md`](recipes/ds4/README.md). The picom endpoint is keyless by default (`PICOM_AUTH=0`), and `PICOM_MAX_TOKENS=262144` is a reply's default and hard ceiling._

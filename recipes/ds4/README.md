@@ -835,6 +835,29 @@ cache isolation by `core_parameters`.
 sparkrun run recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml
 ```
 
+## deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe (debloated production arm)
+
+| | |
+|:--|:--|
+| Recipe | `recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe.yaml` |
+| Runtime | `flare-glp` — same stack, pins, mods, and defaults as the `-weightless` arm |
+| Names | `deepseek-ai/DeepSeek-V4.1-Flash-1214` (unsteered) and `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` (GLP-steered) |
+| Topology | TP=4, four GB10 nodes, one rank per node |
+| Memory | `embedding_table_cache_size: 20GiB`, `memory_limit: "-7.9GiB"`, `kv_cache_limit: 10485760` (81,920 KV pages), `max_num_seqs: 16` |
+| Status | **Production serve recipe** for hosts without the stock DGX desktop and non-serving bloat. |
+
+The `-debloat-safe` recipe is a faithful clone of the default `-weightless`
+arm except for its description and this documentation. It is the production
+serve for the debloated `.31`–`.34` nodes, whose measured min MemAvailable is
+7.468–7.861 GiB with all 81,920 KV pages admitted and `memory_limit: "-7.9GiB"`.
+The default `-weightless` recipe remains the reference for hosts running the
+full stock desktop until its memory defaults are retuned; see
+[`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md#shipped-production-boot-2026-12-21).
+
+```bash
+sparkrun run recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe.yaml
+```
+
 ## The vendored adapter set
 
 **What it is.** The ds4/knapcio production arm serves DeepSeek-V4.1-Flash-1017 through a third-party
@@ -2961,11 +2984,11 @@ writing the short name into the recipe, which the launcher cannot resolve to a c
 Register the closed-loop cell as the item's pre-registered measurement before requesting a boot;
 otherwise verifying leases the four nodes and records nothing.
 
-## zz-deepseek-v4.1-flash-1017-weightless-tp4-1m (authored 2026-11-20, never booted)
+## zz-deepseek-v4.1-flash-1017-weightless-tp4-1m (retired to attic 2026-12-21; never booted)
 
 | | |
 |:--|:--|
-| Recipe | `recipes/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml` |
+| Recipe | `attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml` — retired by ranked conservation retirement (2026-12-21) |
 | Engine | spark-ds41f's patched vLLM (641 active patches at `1107`, TileLang kernels, rebuilt NCCL 2.30.7, sparknet one-shot RoCE collectives), `runtime: vllm` → `vllm-distributed` |
 | Model | [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) at `1bae0e10` — the revision the steering vector was derived against |
 | Second name | `deepseek-v4.1-flash-weightless`, the same weights with the GLP vector projected out of the residual stream **per request** |

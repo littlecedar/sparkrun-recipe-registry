@@ -421,7 +421,8 @@ availability gate for the pinned vector.
 ### Recipe configuration
 
 Key settings in
-[`deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml):
+[`deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml)
+(and the identical `-debloat-safe` sibling):
 
 | Setting | Value | Why |
 |:--|:--|:--|
