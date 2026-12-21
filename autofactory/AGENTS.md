@@ -551,8 +551,10 @@ dispatches them in the mechanical prefix ahead of ordinary production/agent work
 per-PR merge jobs instead of filling the queue itself. `[scheduler.merge_batch] enabled` defaults
 true: merge jobs batch in `pipeline/merge_batch.py` (select eligible queued jobs including operator
 Merge-button PRs, same origin only, sequentially rebase onto the predicted main in a throwaway
-clone, gate the combined tree with bounded bisect, push with `--force-with-lease`, wait for
-checks, then enqueue in order with `--auto --match-head-commit`); `batch_size=0` derives the cap
+clone, gate the combined tree with bounded bisect, retain the original heads locally, push with
+`--force-with-lease`, wait for checks, then enqueue in order with `--auto --match-head-commit`;
+abort/ejection/expiry restores affected non-merged branches to their original heads with
+`--force-with-lease` so peer commits do not leak); `batch_size=0` derives the cap
 from GitHub's `maximumEntriesToMerge` and free slots (`scheduler.merge_queue_depth`, default 20).
 `enabled=false` restores the legacy fill (`scheduler.merge_queue_fill`, default on), which enqueues
 green, mergeable, owner-done factory PRs in one pass at most at depth minus visible entries and

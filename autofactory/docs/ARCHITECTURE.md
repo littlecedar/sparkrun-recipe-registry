@@ -328,10 +328,14 @@ prepare/enqueue and lock-free for CI: it selects eligible queued merge jobs (ope
 and owner-eligible auto jobs, same origin only, forks refused), sequentially rebases each onto the
 predicted predecessor tip in one throwaway clone, gates the combined tree (bisecting red prefixes
 up to `max_gate_runs`, blocking a single culprit with a repair card or opening a resolver case for
-an interaction), pushes the chain with `--force-with-lease`, waits for combined checks, enqueues
-members in order with `--match-head-commit`, and persists batch membership in each member's merge
-spec with append-only `merge_batch.*` events. Ejection of one member cancels and dequeues later
-suffix members so they re-plan; when every member merges the batch records `completed`. A small
+an interaction), retains every original head under `refs/autofactory/merge-batch/`, pushes the chain
+with `--force-with-lease`, waits for combined checks, enqueues members in order with
+`--match-head-commit`, and persists batch membership in each member's merge spec with append-only
+`merge_batch.*` events. Aborting after push, ejection of one member (including the ejected PR), a
+mid-enqueue refusal or an expired lease restores affected non-merged branches to their original
+heads with `--force-with-lease` and drops the retained refs, so stacked peer commits cannot leak
+into a later single-PR merge; ejection also cancels and dequeues later suffix members so they
+re-plan. When every member merges the batch records `completed`. A small
 ready batch enqueues immediately rather than waiting for `minimumEntriesToMerge`.
 The job holds the DB-backed `merge_lock` row in two separate scopes
 (`FactoryDB.acquire_merge_lock`): PREPARE (resolve, fast path, clone, rebase, gate, push) and ADMIT
