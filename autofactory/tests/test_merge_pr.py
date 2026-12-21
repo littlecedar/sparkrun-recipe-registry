@@ -31,6 +31,7 @@ from autofactory.pipeline.merge import (
     _run_local_gate,
     GATE_VERSION,
     MERGE_ROUND_BACKOFF_S,
+    repair_effectiveness,
     retire_armed_item,
     run_merge_stage,
 )
@@ -669,6 +670,46 @@ class MergePrTests(unittest.TestCase):
         self.assertIn(("rebase", "skipped"), statuses)
         self.assertIn(("push", "skipped"), statuses)
         self.assertFalse(any("rebased" in detail for _, _, detail in self._steps()))
+
+    def test_fast_path_red_local_gate_records_repair_head(self) -> None:
+        self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
+        self._advance_main(path="recipes/other/main-only.yaml", content="other: 1\n")
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._fast_payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate",
+            return_value=(False, "push-gate failed (rc=1): boom"),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn("local gate is red", item.spec["merge"]["blocked_reason"])
+        self.assertFalse(self.marker.exists(), "a red gate never merges")
+        fixes = self._maintenance()
+        self.assertEqual(len(fixes), 1)
+        fix = fixes[0]
+        self.assertEqual(fix.spec["merge_fix"]["head_sha"], self.head_sha)
+        new_head = "b" * 40
+        effective, reason, evidence = repair_effectiveness(
+            fix,
+            None,
+            prober=lambda number: {
+                "state": "OPEN",
+                "headRefOid": new_head,
+                "statusCheckRollup": [
+                    {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+                ],
+            },
+        )
+        self.assertNotEqual(reason, "repair_head_unknown")
+        self.assertTrue(effective)
+        self.assertEqual(reason, "repair_effective")
+        self.assertEqual(evidence["old_head"], self.head_sha)
+        self.assertEqual(evidence["new_head"], new_head)
 
     def test_fast_path_refuses_a_coupled_path_on_the_pr(self) -> None:
         self._rebranch_with("autofactory/notes.md", "notes\n")
