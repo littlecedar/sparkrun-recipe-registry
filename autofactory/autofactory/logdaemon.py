@@ -32,7 +32,7 @@ from . import logwire
 from .config import FactoryConfig, LogsConfig
 from .fleet import pinned_sparkrun_env_prefix
 from .ssh import SSHStream, SSHStreamError, SSHTransport, validate_remote_stage_path
-from .watchdog import SERVE_FATAL_RE, parse_io
+from .watchdog import SERVE_FATAL_RE, is_config_echo, parse_io
 
 logger = logging.getLogger(__name__)
 
@@ -336,7 +336,12 @@ class LogChannel:
             self._job_tail.append((src, text))
             if len(self._job_tail) > 500:
                 self._job_tail = self._job_tail[-500:]
-        if not self._fatal_sent and src != "launch" and SERVE_FATAL_RE.search(text):
+        if (
+            not self._fatal_sent
+            and src != "launch"
+            and not is_config_echo(text)
+            and SERVE_FATAL_RE.search(text)
+        ):
             self._fatal_sent = True
             with self.lock:
                 self.fatal_line = text[:1000]

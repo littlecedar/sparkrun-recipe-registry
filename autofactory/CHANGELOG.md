@@ -18,6 +18,11 @@ named in `AGENTS.md`; PATCH releases do not.
 - Self-repair on a production card whose technical gate already waits on its
   support child is a no-op: a repeating watch finding no longer rewrites the
   item spec and bumps its version on every five-minute pass.
+- Fatal-line matching no longer treats SGLang's one-line `server_args=ServerArgs(...)`
+  config echo as an `EngineStart` failure: the NCCL/CUDA pattern stays within
+  200 characters of the fatal word, and config echoes are explicitly skipped.
+  This false positive killed a healthy 4-boot perf run mid-sequence on
+  2026-12-21.
 - Check D resolves a flare-glp arm's served weight repo (`flare_glp.source.repository`)
   instead of its top-level runtime-cache leaf `model:`, so community quantisations of the
   base model no longer flood the support backlog, and the D finding reason names the
