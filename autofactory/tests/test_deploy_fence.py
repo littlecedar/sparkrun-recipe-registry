@@ -78,13 +78,36 @@ class DeployCheckTests(unittest.TestCase):
         )
 
     @staticmethod
-    def _runner(head: str = MAIN, *, returncode: int = 0):
-        def runner(*_args, **_kwargs):
-            return SimpleNamespace(
-                returncode=returncode,
-                stdout=f"{head}\trefs/heads/main\n" if returncode == 0 else "",
-                stderr="ls-remote boom" if returncode else "",
-            )
+    def _runner(
+        head: str = MAIN,
+        *,
+        returncode: int = 0,
+        changed: tuple[str, ...] = ("autofactory/autofactory/deploy.py",),
+        ahead: bool = True,
+    ):
+        def runner(argv, **_kwargs):
+            args = list(argv)
+            if returncode != 0:
+                return SimpleNamespace(
+                    returncode=returncode, stdout="", stderr="ls-remote boom"
+                )
+            if "ls-remote" in args:
+                return SimpleNamespace(
+                    returncode=0, stdout=f"{head}\trefs/heads/main\n", stderr=""
+                )
+            if "merge-base" in args:
+                return SimpleNamespace(
+                    returncode=0 if ahead else 1, stdout="", stderr=""
+                )
+            if "diff" in args:
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout="".join(f"{path}\n" for path in changed),
+                    stderr="",
+                )
+            if "fetch" in args:
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            raise AssertionError(f"unexpected git call: {args}")
 
         return runner
 
@@ -512,6 +535,154 @@ class UpdatePendingTests(unittest.TestCase):
         self.assertFalse(result.pending)
         self.assertEqual(result.source, "none")
         self.assertIn("read against deployed", result.reason)
+
+    def test_docs_only_advance_clears_pending_and_keeps_code_identity(self) -> None:
+        self._state(DEPLOYED)
+        _write_pending(self.state / DEPLOY_PENDING_FILE_NAME)
+        runner = DeployCheckTests._runner(
+            MAIN,
+            changed=(
+                "README.md",
+                "recipes/explore/example.yaml",
+                "mad-science/NOTES.md",
+            ),
+        )
+        result = update_pending(self.state, self.root / "repo", runner=runner)
+        self.assertFalse(result.pending)
+        self.assertEqual((result.deployed, result.target), (DEPLOYED, MAIN))
+        self.assertEqual(result.source, "revision")
+        self.assertIn("no deploy-relevant changes", result.reason)
+        cache = json.loads(
+            (self.state / DEPLOY_REMOTE_FILE_NAME).read_text(encoding="utf-8")
+        )
+        self.assertEqual(cache["deployed_head"], DEPLOYED)
+        self.assertEqual(cache["main_head"], MAIN)
+        self.assertIs(cache["pending"], False)
+        self.assertIn("no deploy-relevant changes", cache["reason"])
+        self.assertEqual(
+            read_deploy_state(self.state / DEPLOY_STATE_FILE_NAME),
+            DEPLOYED,
+            "the true deployed code identity must remain recorded",
+        )
+        fence = check_deploy_pending(self.state, self.root / "repo", runner=runner)
+        self.assertFalse(fence.pending)
+        self.assertFalse((self.state / DEPLOY_PENDING_FILE_NAME).exists())
+        self.assertEqual(
+            read_deploy_state(self.state / DEPLOY_STATE_FILE_NAME), DEPLOYED
+        )
+        cached = update_pending(self.state, self.root / "repo", refresh=False)
+        self.assertFalse(cached.pending)
+        self.assertEqual((cached.deployed, cached.target), (DEPLOYED, MAIN))
+
+    def test_deploy_paths_trigger_pending(self) -> None:
+        self._state(DEPLOYED)
+        for path in (
+            "autofactory/autofactory/selfdeploy.py",
+            "autofactory/bin/autofactory-deploy",
+            "autofactory/systemd/autofactory.service",
+            "autofactory/pyproject.toml",
+            "autofactory/uv.lock",
+        ):
+            with self.subTest(path=path):
+                result = update_pending(
+                    self.state,
+                    self.root / "repo",
+                    runner=DeployCheckTests._runner(MAIN, changed=(path,)),
+                )
+                self.assertTrue(result.pending)
+                self.assertEqual((result.deployed, result.target), (DEPLOYED, MAIN))
+                self.assertEqual(result.source, "revision")
+
+    def test_unprovable_change_scope_fails_closed(self) -> None:
+        self._state(DEPLOYED)
+
+        def runner(argv, **_kwargs):
+            args = list(argv)
+            if "ls-remote" in args:
+                return SimpleNamespace(
+                    returncode=0, stdout=f"{MAIN}\trefs/heads/main\n", stderr=""
+                )
+            if "merge-base" in args:
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if "diff" in args:
+                return SimpleNamespace(returncode=128, stdout="", stderr="bad object")
+            if "fetch" in args:
+                return SimpleNamespace(returncode=128, stdout="", stderr="fetch failed")
+            raise AssertionError(f"unexpected git call: {args}")
+
+        result = update_pending(self.state, self.root / "repo", runner=runner)
+        self.assertTrue(result.pending)
+        self.assertEqual(result.source, "revision")
+        self.assertIn("could not prove deploy-relevant changes", result.reason)
+
+    def test_real_git_changed_paths_cover_fetch_and_docs_only_skip(self) -> None:
+        origin = self.root / "origin.git"
+        work = self.root / "work"
+        fresh = self.root / "fresh"
+        subprocess.run(
+            ["git", "init", "--quiet", "--bare", "--initial-branch=main", str(origin)],
+            check=True,
+        )
+        subprocess.run(["git", "clone", "--quiet", str(origin), str(work)], check=True)
+        for key, value in (("user.name", "t"), ("user.email", "t@local")):
+            subprocess.run(["git", "-C", str(work), "config", key, value], check=True)
+        (work / "autofactory" / "autofactory").mkdir(parents=True)
+        (work / "autofactory" / "autofactory" / "code.py").write_text(
+            "x = 1\n", encoding="utf-8"
+        )
+        (work / "README.md").write_text("readme\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(work), "add", "."], check=True)
+        subprocess.run(
+            ["git", "-C", str(work), "commit", "--quiet", "-m", "initial"], check=True
+        )
+        subprocess.run(
+            ["git", "-C", str(work), "push", "--quiet", "-u", "origin", "main"],
+            check=True,
+        )
+        deployed = subprocess.run(
+            ["git", "-C", str(work), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        subprocess.run(["git", "clone", "--quiet", str(origin), str(fresh)], check=True)
+        self._state(deployed)
+        (work / "README.md").write_text("updated docs\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(work), "add", "README.md"], check=True)
+        subprocess.run(
+            ["git", "-C", str(work), "commit", "--quiet", "-m", "docs"], check=True
+        )
+        subprocess.run(["git", "-C", str(work), "push", "--quiet", "origin", "main"], check=True)
+        docs = subprocess.run(
+            ["git", "-C", str(work), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        docs_result = update_pending(self.state, fresh, refresh=True)
+        self.assertFalse(docs_result.pending)
+        self.assertEqual((docs_result.deployed, docs_result.target), (deployed, docs))
+        self.assertIn("no deploy-relevant changes", docs_result.reason)
+        (work / "autofactory" / "autofactory" / "code.py").write_text(
+            "x = 2\n", encoding="utf-8"
+        )
+        subprocess.run(
+            ["git", "-C", str(work), "add", "autofactory/autofactory/code.py"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(work), "commit", "--quiet", "-m", "code"], check=True
+        )
+        subprocess.run(["git", "-C", str(work), "push", "--quiet", "origin", "main"], check=True)
+        code = subprocess.run(
+            ["git", "-C", str(work), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        code_result = update_pending(self.state, fresh, refresh=True)
+        self.assertTrue(code_result.pending)
+        self.assertEqual((code_result.deployed, code_result.target), (deployed, code))
 
     def test_deploy_clears_the_pending_pair(self) -> None:
         self._state(DEPLOYED)

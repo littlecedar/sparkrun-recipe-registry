@@ -3866,6 +3866,11 @@ class FactoryRuntime:
                 # A Discovery review runs while its card stays queued: the item's
                 # status is not evidence the run died. Its claim TTL frees it.
                 continue
+            if run.stage is Stage.WATCH:
+                # A watch decision turn runs against a card that stays queued (or
+                # running): its own decision bound closes it, never the item
+                # status. The startup sweep still closes one left by a restart.
+                continue
             detail = (
                 f"item left {current.status.value if current else 'missing'} while "
                 "this run was open"

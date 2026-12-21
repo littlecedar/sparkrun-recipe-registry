@@ -520,12 +520,28 @@ class FatalVocabularyTests(unittest.TestCase):
                 self.assertIsNone(logs.classify(line, runtime="vllm"))
                 self.assertIsNone(logs.classify(line, runtime="aneda"))
 
-    def test_a_real_nccl_error_still_matches(self):
+    def test_a_real_nccl_error_still_matches(self) -> None:
         line = '2026-12-13 12:31:10,000 ERROR [engine.py] NCCL error: unhandled system error'
         hit = logs.classify(line, runtime="vllm")
         self.assertIsNotNone(hit)
         assert hit is not None
         self.assertEqual(hit[0], "EngineStart")
+
+    def test_sglang_server_args_echo_is_not_fatal(self) -> None:
+        line = (
+            "[2026-12-21 10:10:47] server_args=ServerArgs(model_path='/cache/runtime/labq-patched', "
+            "device='cuda', " + "x=1, " * 80
+            + "hicache_storage_prefetch_policy='timeout')"
+        )
+        self.assertIsNone(fatal_re.search(line), "composite probe pattern matched config echo")
+        self.assertIsNone(logs.fatal_line_match(line))
+        self.assertIsNone(logs.fatal_line_match(line.split("] ", 1)[1]))
+        self.assertIsNone(logs.classify(line, runtime="sglang"))
+
+    def test_config_echo_is_not_fatal_even_with_close_keywords(self) -> None:
+        line = "server_args=ServerArgs(device='cuda', watchdog_timeout=300)"
+        self.assertIsNone(logs.fatal_line_match(line))
+        self.assertIsNone(logs.classify(line, runtime="sglang"))
 
     def test_the_vocabulary_names_its_classes(self):
         expected = {

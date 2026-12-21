@@ -12,7 +12,7 @@
     <li><strong>select</strong> (lane) — adds every arm this lane would retire to the current retirement batch; the browser asks for a note, which a lane move requires. The button then reads <strong>deselect</strong> and removes the lane from the batch. Disabled while the lane is held or has nothing eligible to retire.</li>
     <li><strong>select</strong> (arm) — adds the arm to the current retirement batch, starting one when none is open; <strong>deselect</strong> removes it. Disabled while the arm is held.</li>
     <li><strong>hold</strong> — vetoes the lane or arm: a held arm is skipped by every retirement move and a held lane is skipped whole. The button then reads <strong>release</strong>, which lifts the veto. A selection survives a hold.</li>
-    <li>Every button posts to the board API and reloads this page. Repeated selections accumulate in one batch, and a batch becomes one retirement pull request; no button here moves or deletes a file.</li>
+    <li>Every button posts to the board API and reloads this page. Repeated selections accumulate in one batch; the selected batch is queued as one board card that moves its arms to <code>attic/</code> in one retirement pull request, and selecting again after it lands starts a new batch; no button here moves or deletes a file.</li>
   </ul>
 </section>
 

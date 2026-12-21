@@ -9,6 +9,36 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Selecting arms or a lane on the Lanes and Arms page now queues one durable
+  support card per retirement batch (`retirement-sweep`, plus the select/hold
+  APIs): the card authors the attic move, manifest, lane docs, tests and census,
+  and the batch's selected rows clear only after the target recipes leave
+  `recipes/`. Stale hold rows are recorded as no-ops, and support authoring
+  accepts declared deletions of tracked files so a move can commit; a lane
+  selection expands through `tools/retire-select.py`.
+- The supervisor's periodic orphan-run sweep no longer interrupts a watch
+  decision turn while its card stays queued; the turn's own decision bound
+  closes it, and the startup sweep still closes one left by a daemon restart.
+- `fence-keepalive` and `gap-sweep` run on their own scheduled guard worker, so
+  a 900 s watch decision turn can no longer hold the shared worker, blind the
+  60 s fence health probe, or delay a booked gap window.
+- Self-repair on a production card whose technical gate already waits on its
+  support child is a no-op: a repeating watch finding no longer rewrites the
+  item spec and bumps its version on every five-minute pass.
+- Fatal-line matching no longer treats SGLang's one-line `server_args=ServerArgs(...)`
+  config echo as an `EngineStart` failure: the NCCL/CUDA pattern stays within
+  200 characters of the fatal word, and config echoes are explicitly skipped.
+  This false positive killed a healthy 4-boot perf run mid-sequence on
+  2026-12-21.
+- Check D resolves a flare-glp arm's served weight repo (`flare_glp.source.repository`)
+  instead of its top-level runtime-cache leaf `model:`, so community quantisations of the
+  base model no longer flood the support backlog, and the D finding reason names the
+  observed child repo so sibling-quant cards stay distinguishable.
+- The resolver sweep skips a retired `not_fixable` case instead of re-recording
+  `resolver.no_fix` and bumping the case row on every supervisor tick; only the first
+  sweep retires affected work and records the verdict. An `applied` case saves only
+  when its merge job turns `merged` or `blocked`, not on every tick while the job
+  waits in the queue.
 - Resolver and reviewer turns get a staged read-only database tool at
   `.resolver/bin/resolver-db` instead of hand-rolling `sqlite3`: `tables`,
   `describe`, `item`, `gate`, `events`, `runs`, `case` and a bounded
@@ -593,7 +623,10 @@ named in `AGENTS.md`; PATCH releases do not.
   default), a positive integer still caps merge jobs with skip reason `at_merge_lane_limit`, and
   `0` stays refused because it has no stop meaning for merges. Negative values are refused naming
   the key. `GET /api/scheduler/limits` reports `merge_lane_cap` plus an explicit `merge_lane:
-  "unlimited"`, and the caps screen says "unlimited" in words.
+  "unlimited"`, and the caps screen says "unlimited" in words. Merge dispatch is single-flight:
+  only one `merge_pr` job runs at a time, while other queued merge jobs stay queued with skip
+  reason `merge_in_flight` and no version transition, so they no longer bounce through
+  running/deferred or contend with a prepared batch for the merge lock.
 - The board receipts page hides receipts whose item is drained (dismissed or
   retired) by default and states the count with an include link
   (`?include_drained=1`). `GET /api/receipts` gained an optional
@@ -612,6 +645,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A self-deploy pause request timeout no longer aborts the deploy and strands the scheduler
+  paused. `autofactory-deploy` treats the pause call as idempotent: after an HTTP timeout it
+  re-reads `/api/status` (falling back to `scheduler-state.json` and recent `scheduler.paused`
+  events) and continues the drain only when the pause is attributed to `autofactory-deploy` with
+  the requested drain reason; a timeout without that pause, another actor's pause, or a real HTTP
+  error still refuses the restart.
 - Every stage child inherited the operator's omp `advisor` runtime, whose second
   model ran full tool loops against the same `--max-cost` as the stage turn. The
   stage-local `--config` overlay now disables `advisor.enabled` beside
@@ -627,6 +666,9 @@ named in `AGENTS.md`; PATCH releases do not.
   which case the deploy moves them to `<state_dir>/deploy-untracked/` before the fast-forward. The
   operator's pause actor and reason survive the restart untouched, and no work dispatches while
   paused.
+- The `watch` scheduled task runs on its own worker, so a long watch decision turn no longer holds
+  the shared scheduled worker for up to its 900 s bound and delays `self-deploy`, `spend-rollups`,
+  and other periodic work.
 - The web badge and the TUI queue header now show one truthful update-pending state. The TUI
   header is one clipped row and appended the indicator after the health banner, where a long
   banner pushed it off screen; it now leads with the indicator and strips a stale copy from the
@@ -648,6 +690,10 @@ named in `AGENTS.md`; PATCH releases do not.
 - A `self-deploy` refusal for a live stage run is recorded in `self-deploy.json`. The gate returned
   before the state write, so the file stayed at the previous attempt's `attempting` and never named
   the refusal; it now records `refused` with the live run ids it named.
+- A parked item is no longer reported as a stuck resolver anomaly. `PARKED` is an explicit hold
+  (operator pause, resolver eviction or the support attempt bound) already surfaced by
+  `health.parked_items`; only a `BLOCKED` working-stage card with no pending gate or live run opens
+  a `stuck` case, so a deliberately parked card cannot keep spawning resolver work.
 - A re-pin card whose measurement group carries a pin but no `owner` — the shape promotion
   writes — measures its own pin again instead of failing `link_pin_mismatch`. Performance
   assessment and the ship gate's evidence block now treat a group as linked only when it names a
@@ -772,6 +818,10 @@ named in `AGENTS.md`; PATCH releases do not.
   turn could run and while the card that proposes the pin kept its own verdict. A card without a
   delegation block still retires on `no_trigger`, and a delegated card that overruns its declared
   budget still retires on `budget_exceeded`.
+- A no-op watch self-repair no longer records `watch.repair_applied` on every pass.
+  `gates.self_repair_item` now returns whether it changed the item, and `self_repair_failure`
+  refuses without recording when every affected technical gate already waits on a live delegated
+  support child.
 
 ### Added
 

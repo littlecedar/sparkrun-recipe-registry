@@ -15,12 +15,14 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from autofactory.api import FactoryAPI
 from autofactory.db import FactoryDB, process_signature
 from autofactory.deploy import (
     DEPLOY_IN_PROGRESS_FILE_NAME,
     DEPLOY_PENDING_FILE_NAME,
+    DEPLOY_REMOTE_FILE_NAME,
     write_deploy_pending,
 )
 from autofactory.deploycheck import run_deploy_check
@@ -355,6 +357,82 @@ class RunnerTests(unittest.TestCase):
                 timeout=4.0,
             ),
             "the timed-out run must free the single worker",
+        )
+
+    def test_a_long_watch_pass_does_not_block_shared_scheduled_tasks(self) -> None:
+        release = threading.Event()
+        entered = threading.Event()
+        self.addCleanup(release.set)
+
+        def _watch(_ctx):
+            entered.set()
+            release.wait(5.0)
+            return HandlerResult("ok", "watch")
+
+        self.db.ensure_scheduled_task("watch", "watch", interval_s=300, timeout_s=60)
+        registry = {
+            "watch": _watch,
+            "self-deploy": lambda _ctx: HandlerResult("ok", "deployed"),
+            "spend-rollups": lambda _ctx: HandlerResult("ok", "rolled"),
+        }
+        runner = self._runner(lambda: registry)
+        self.assertEqual(runner.pass_due(), ["watch"])
+        self.assertTrue(entered.wait(2.0), "the watch pass never started")
+        self.db.ensure_scheduled_task(
+            "self-deploy", "self-deploy", interval_s=300, timeout_s=60
+        )
+        self.db.ensure_scheduled_task(
+            "spend-rollups", "spend-rollups", interval_s=300, timeout_s=60
+        )
+        self.assertEqual(
+            sorted(runner.pass_due()), ["self-deploy", "spend-rollups"]
+        )
+        for name in ("self-deploy", "spend-rollups"):
+            self.assertTrue(
+                wait_for(
+                    lambda: self.db.get_scheduled_task(name).last_outcome == "ok",
+                    timeout=2.0,
+                ),
+                f"a watch pass must not delay {name}",
+            )
+
+    def test_a_long_watch_pass_does_not_block_the_fence_guard_tasks(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def _watch(_ctx):
+            release.wait(5.0)
+            return HandlerResult("ok", "watch")
+
+        self.db.ensure_scheduled_task("watch", "watch", interval_s=300, timeout_s=60)
+        self.db.ensure_scheduled_task(
+            "fence-keepalive", "fence-keepalive", interval_s=60, timeout_s=60
+        )
+        self.db.ensure_scheduled_task(
+            "gap-sweep", "gap-sweep", interval_s=60, timeout_s=60
+        )
+        registry = {
+            "watch": _watch,
+            "fence-keepalive": lambda _ctx: HandlerResult("ok", "healthy"),
+            "gap-sweep": lambda _ctx: HandlerResult("ok", "swept"),
+        }
+        runner = self._runner(lambda: registry)
+        started = runner.pass_due()
+        self.assertIn("watch", started)
+        self.assertTrue(
+            wait_for(
+                lambda: self.db.get_scheduled_task("fence-keepalive").last_outcome
+                == "ok",
+                timeout=2.0,
+            ),
+            "a watch pass must not blind the fence keepalive",
+        )
+        self.assertTrue(
+            wait_for(
+                lambda: self.db.get_scheduled_task("gap-sweep").last_outcome == "ok",
+                timeout=2.0,
+            ),
+            "a watch pass must not delay the gap sweep",
         )
 
     def test_backoff_is_60_120_240_capped_at_the_interval(self) -> None:
@@ -703,6 +781,30 @@ class DeployCheckTests(unittest.TestCase):
 
     def _events(self, event_type: str) -> list:
         return self.db.list_recent_events(entity_type="deploy", event_type=event_type)
+
+    def test_docs_only_origin_advance_is_in_sync_and_clears_the_marker(self) -> None:
+        write_deploy_pending(self.marker, DEPLOYED, ORIGIN, "2026-12-08T00:00:00Z")
+        detail = "no deploy-relevant changes (1 non-deploy path(s); docs/recipes only)"
+        with mock.patch(
+            "autofactory.deploycheck.deploy_relevant_changes",
+            return_value=(False, detail),
+        ) as scope:
+            result = run_deploy_check(replace(self._ctx(), repo_dir=self.state_dir))
+        self.assertEqual(result.outcome, "in_sync")
+        self.assertIn("no deploy-relevant changes", result.detail)
+        self.assertIn(DEPLOYED[:12], result.detail)
+        self.assertIn(ORIGIN[:12], result.detail)
+        self.assertFalse(self.marker.exists())
+        cache = json.loads(
+            (self.state_dir / DEPLOY_REMOTE_FILE_NAME).read_text(encoding="utf-8")
+        )
+        self.assertEqual(cache["deployed_head"], DEPLOYED)
+        self.assertEqual(cache["main_head"], ORIGIN)
+        self.assertIs(cache["pending"], False)
+        self.assertIn("no deploy-relevant changes", cache["reason"])
+        cleared = self._events("deploy.fence_cleared")
+        self.assertEqual(cleared[-1].payload["verdict"], "no_deploy_change")
+        scope.assert_called_once()
 
     def test_behind_raises_the_marker_once(self) -> None:
         result = run_deploy_check(self._ctx())

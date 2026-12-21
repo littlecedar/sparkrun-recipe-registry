@@ -8878,6 +8878,95 @@ class RetirementLanesTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(buf.getvalue()), self._rows())
 
+    def test_select_queues_one_durable_card_and_syncs_then_cancels(self) -> None:
+        from autofactory.retirement import batch_items
+
+        arm_a = "recipes/qwen3/a.yaml"
+        arm_b = "recipes/qwen3/b.yaml"
+        first = self._post(
+            "/api/retirement/select",
+            {"target_kind": "arm", "target": arm_a, "selected": True},
+        )
+        self.assertEqual(first.status_code, 200)
+        body = first.json()
+        batch_id = body["choice"]["batch_id"]
+        self.assertTrue(batch_id)
+        self.assertEqual(body["retirement"]["status"], "created")
+        card_id = body["retirement"]["card_id"]
+        cards = batch_items(self.db, batch_id)
+        self.assertEqual([card.id for card in cards], [card_id])
+        card = cards[0]
+        self.assertEqual(card.stage.value, "backlog")
+        self.assertEqual(card.status.value, "queued")
+        self.assertEqual(
+            [t["path"] for t in card.spec["retirement_batch"]["targets"]], [arm_a]
+        )
+        self.assertIn(arm_a, card.spec["support"]["operator_instruction"])
+        self.assertIn("one board card", self._page())
+
+        second = self._post(
+            "/api/retirement/select",
+            {"target_kind": "arm", "target": arm_b, "selected": True},
+        )
+        self.assertEqual(second.json()["retirement"]["status"], "pending")
+        self.assertEqual(second.json()["retirement"]["card_id"], card_id)
+        self.assertTrue(second.json()["retirement"]["synced"])
+        cards = batch_items(self.db, batch_id)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(
+            [t["path"] for t in cards[0].spec["retirement_batch"]["targets"]],
+            [arm_a, arm_b],
+        )
+
+        held = self._post(
+            "/api/retirement/hold",
+            {"target_kind": "arm", "target": arm_a, "hold": True},
+        )
+        self.assertEqual(held.json()["retirement"]["status"], "pending")
+        card = self.db.get_item(card_id)
+        self.assertEqual(
+            [t["path"] for t in card.spec["retirement_batch"]["targets"]], [arm_b]
+        )
+        self._post(
+            "/api/retirement/hold",
+            {"target_kind": "arm", "target": arm_a, "hold": False},
+        )
+
+        self._post(
+            "/api/retirement/select",
+            {"target_kind": "arm", "target": arm_a, "selected": False},
+        )
+        last = self._post(
+            "/api/retirement/select",
+            {"target_kind": "arm", "target": arm_b, "selected": False},
+        )
+        self.assertEqual(last.json()["retirement"]["status"], "cancelled")
+        card = self.db.get_item(card_id)
+        self.assertEqual(card.status.value, "retired")
+
+    def test_hold_on_the_only_selected_arm_cancels_the_card_and_keeps_selection(self) -> None:
+        from autofactory.retirement import batch_items
+
+        arm = "recipes/qwen3/a.yaml"
+        created = self._post(
+            "/api/retirement/select",
+            {"target_kind": "arm", "target": arm, "selected": True},
+        ).json()
+        batch_id = created["choice"]["batch_id"]
+        card_id = created["retirement"]["card_id"]
+        held = self._post(
+            "/api/retirement/hold",
+            {"target_kind": "arm", "target": arm, "hold": True},
+        )
+        self.assertEqual(held.status_code, 200)
+        self.assertEqual(held.json()["retirement"]["status"], "cancelled")
+        self.assertEqual(self.db.get_item(card_id).status.value, "retired")
+        self.assertEqual(len(batch_items(self.db, batch_id)), 1)
+        # The selection survives the hold.
+        row = next(r for r in self._rows()["arms"] if r["path"] == arm)
+        self.assertTrue(row["selected"])
+        self.assertTrue(row["hold"])
+
 
 if __name__ == "__main__":
     unittest.main()

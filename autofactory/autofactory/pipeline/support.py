@@ -2257,15 +2257,26 @@ def _apply_authoring(
             target.relative_to(root)
         except ValueError as exc:
             raise SupportStageError(f"path escapes workspace: {rel!r}") from exc
-        if not target.is_file():
+        if not target.is_file() and not ws.tracked_at_base(rel):
             raise SupportStageError(f"declared path does not exist: {rel!r}")
 
     declared_paths = list(payload["paths"])
-    recipe_path = (
-        str(payload.get("verification_recipe") or "").strip()
-        or str(item.recipe_path or "").strip()
-        or next((p for p in declared_paths if p.endswith(".yaml")), "")
-    )
+
+    def _live_declared_recipe() -> str:
+        # A retirement moves recipes into attic/ and deletes the shipped copy;
+        # an attic file or a declared deletion is not a live recipe to validate.
+        for candidate in declared_paths:
+            if (
+                candidate.endswith((".yaml", ".yml"))
+                and not candidate.startswith("attic/")
+                and (root / candidate).is_file()
+            ):
+                return candidate
+        return ""
+
+    explicit_recipe = str(payload.get("verification_recipe") or "").strip()
+    recorded_recipe = str(item.recipe_path or "").strip()
+    recipe_path = explicit_recipe or recorded_recipe or _live_declared_recipe()
     if (
         recipe_path
         and recipe_path not in declared_paths
@@ -2273,7 +2284,13 @@ def _apply_authoring(
     ):
         # The item's recorded recipe_path may have moved or been retired since the
         # card was created; an unrelated support edit must not fail on it.
-        recipe_path = next((p for p in declared_paths if p.endswith(".yaml")), "")
+        recipe_path = _live_declared_recipe()
+    elif (
+        recipe_path != explicit_recipe
+        and recipe_path in declared_paths
+        and not (root / recipe_path).is_file()
+    ):
+        recipe_path = _live_declared_recipe()
     validation_autofix: list[dict[str, Any]] = []
     validation_note = (
         "Only the declared paths were checked to exist inside the clone; the payload names "
@@ -2283,7 +2300,9 @@ def _apply_authoring(
         mod_paths = tuple(p for p in declared_paths if p.endswith((".sh", ".py")))
         # A runtime item has no checkpoint identity: its model_repo is the engine
         # code repo, and its node_cost is the runtime floor, not the arm's shape.
-        # Validate and render the authored arm on its own recipe shape instead.
+        # A support maintenance card likewise keeps its intake default 1 even
+        # when the live recipe it maintains declares a larger min_nodes.
+        # Validate and render the recipe on its own shape instead.
         runtime_item = item.kind is ItemKind.RUNTIME
         recipe_authored = recipe_path in declared_paths
         expected_model_repo = (
@@ -2310,11 +2329,7 @@ def _apply_authoring(
                 ):
                     expected_model_repo = ""
                     expected_model_revision = ""
-        render_nodes = (
-            max(item.node_cost, _recipe_min_nodes(root, recipe_path))
-            if runtime_item
-            else item.node_cost
-        )
+        render_nodes = max(item.node_cost, _recipe_min_nodes(root, recipe_path))
 
         def _validate() -> Any:
             return ws.validate_artifacts(
@@ -2483,11 +2498,10 @@ def _apply_authoring(
         published["pr_url"] = pr.pr_url
     boot_removals: tuple[str, ...] = ()
     if payload["request_boot"]:
-        boot_nodes = item.node_cost
-        if item.kind is ItemKind.RUNTIME:
-            boot_nodes = max(
-                boot_nodes, _recipe_min_nodes(root, payload["verification_recipe"])
-            )
+        boot_nodes = max(
+            item.node_cost,
+            _recipe_min_nodes(root, payload["verification_recipe"]),
+        )
         support_updates["verification_boot"] = {
             "recipe_path": payload["verification_recipe"],
             "node_cost": boot_nodes,
@@ -2525,6 +2539,11 @@ def _apply_authoring(
                 asset_reqs.append(req)
             elif req_decision.boundary in gates.OWNER_DECISION_KINDS:
                 boundary_reqs.append(req)
+            elif req_kind == "verify":
+                # Authoring already hands off to the verifying stage below;
+                # treating verify as a retry requirement would requeue
+                # authoring instead of checking the pushed change.
+                continue
             else:
                 failure_reqs.append(req)
         if deploy:
@@ -3072,6 +3091,7 @@ def _boot_legs(boot: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "label": "",
                 "recipe_path": str(boot.get("recipe_path") or "").strip(),
+                "node_cost": boot.get("node_cost"),
                 "overrides": overrides,
                 "opts": _opts_from(overrides),
             }
@@ -3098,6 +3118,7 @@ def _boot_legs(boot: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "label": label,
                 "recipe_path": str(leg.get("recipe_path") or "").strip(),
+                "node_cost": boot.get("node_cost"),
                 "overrides": overrides,
                 "opts": _opts_from(overrides),
             }
@@ -3532,6 +3553,12 @@ def _run_support_boot_leg(
         return _BootOutcome(status="failed", error_class="boot_refused", error="boot request has no recipe_path")
     boot_nodes = boot.get("node_cost")
     effective_nodes = item.node_cost if boot_nodes is None else int(boot_nodes)
+    if recipe_path.startswith("/") or "\\" in recipe_path or any(
+        part in {"", ".", ".."} for part in recipe_path.split("/")
+    ):
+        return _BootOutcome(status="failed", error_class="boot_refused", error="boot recipe_path is not workspace-relative")
+
+    effective_repo = Path(str(support.get("workspace_path") or repo_dir))
     if item.kind is ItemKind.RUNTIME:
         # A runtime pin verifies the authored arm, whose min_nodes can exceed the
         # runtime's own floor; the recorded boot shape is that arm's node count.
@@ -3544,21 +3571,22 @@ def _run_support_boot_leg(
                     f"needs at least {item.node_cost}"
                 ),
             )
-    elif effective_nodes != item.node_cost:
-        return _BootOutcome(
-            status="failed",
-            error_class="boot_refused",
-            error=(
-                f"boot request asks for {boot_nodes} nodes but the item shape is "
-                f"{item.node_cost}"
-            ),
+    else:
+        # A support maintenance card keeps its intake node_cost floor while the
+        # live recipe it maintains can declare a larger min_nodes.
+        shape_nodes = max(
+            item.node_cost,
+            _recipe_min_nodes(effective_repo.resolve(), recipe_path),
         )
-    if recipe_path.startswith("/") or "\\" in recipe_path or any(
-        part in {"", ".", ".."} for part in recipe_path.split("/")
-    ):
-        return _BootOutcome(status="failed", error_class="boot_refused", error="boot recipe_path is not workspace-relative")
-
-    effective_repo = Path(str(support.get("workspace_path") or repo_dir))
+        if effective_nodes != shape_nodes:
+            return _BootOutcome(
+                status="failed",
+                error_class="boot_refused",
+                error=(
+                    f"boot request asks for {effective_nodes} nodes but the item shape is "
+                    f"{shape_nodes}"
+                ),
+            )
     recipe_file = effective_repo / recipe_path
     transport = getattr(executor, "_transport", None)
 

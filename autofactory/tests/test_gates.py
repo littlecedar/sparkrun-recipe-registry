@@ -1559,14 +1559,18 @@ class TechnicalSelfRepairTests(unittest.TestCase):
             pause_item=False,
             initial_status=GateStatus.DEFERRED,
         )
-        gates.self_repair_item(
+        _refreshed, changed = gates.self_repair_item(
             self.db, item, "triage_turn_timeout", actor="watch"
         )
+        self.assertFalse(changed)
         refreshed = self.db.get_item(child.id)
         self.assertIs(refreshed.status, ItemStatus.RUNNING)
         self.assertEqual(refreshed.version, child.version)
         self.assertEqual(self.db.get_stage_run(run.id).finished_at, "")
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.DEFERRED)
+        parent = self.db.get_item(item.id)
+        self.assertEqual(parent.version, item.version)
+        self.assertNotIn("self_repairs", (parent.spec or {}).get("support", {}))
 
     def test_declared_budget_exhaustion_retires_with_verdict_not_owner_card(self) -> None:
         item = self._item(track=Track.SUPPORT, stage=Stage.VERIFYING)

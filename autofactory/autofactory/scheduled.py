@@ -1,8 +1,9 @@
-"""Named in-daemon periodic work: interval cadence, one worker, timeout, backoff.
+"""Named in-daemon periodic work: interval cadence, isolated workers, timeout, backoff.
 
 A scheduled task is a row in ``scheduled_tasks`` plus an in-code handler. The
-runner claims due rows in one transaction, submits them to a single worker, and
-records the outcome on the row. There is no cron parser, no shell command, and
+runner claims due rows in one transaction, submits them to a shared worker or
+their dedicated worker (deploy check, fence/gap guard, watch), and records the
+outcome on the row. There is no cron parser, no shell command, and
 no runs table: the row carries the last outcome and ``events`` carries history.
 
 Cadence is a plain interval in seconds. ``next_run_at`` is set from the finish
@@ -120,6 +121,14 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "interval_s": 60,
         "timeout_s": 900,
     },
+    # Five minutes: a selected retirement batch must become durable work without
+    # waiting for an operator to revisit the page; the tick is a DB read when no
+    # batch is selected and retries a pending card/PR until it lands.
+    "retirement-sweep": {
+        "title": "Turn selected retirement batches into cards",
+        "interval_s": 300,
+        "timeout_s": 300,
+    },
 }
 
 # Outcomes that mean the handler finished its job; everything else is a failure
@@ -180,6 +189,8 @@ class ScheduledContext:
     transport: Any | None = None
     # The gc sweep's reclaim leg; None leaves the leg skipped.
     reclaim_runner: Callable[[bool], dict[str, Any]] | None = None
+    # Test seam: replace the live retire-select ranking document.
+    retirement_provider: Callable[[], dict[str, Any]] | None = None
 
 
 Handler = Callable[[ScheduledContext], HandlerResult]
@@ -304,10 +315,12 @@ def handler_registry() -> dict[str, Handler]:
     from autofactory.gc import HANDLERS as GC_HANDLERS
     from autofactory.registrysync import HANDLERS as REGISTRY_SYNC_HANDLERS
     from autofactory.reposync import HANDLERS as REPO_SYNC_HANDLERS
+    from autofactory.retirement import HANDLERS as RETIREMENT_HANDLERS
     from autofactory.selfdeploy import HANDLERS as SELF_DEPLOY_HANDLERS
 
     return {**HANDLERS, **GC_HANDLERS, **REPO_SYNC_HANDLERS,
-            **REGISTRY_SYNC_HANDLERS, **SELF_DEPLOY_HANDLERS,
+            **REGISTRY_SYNC_HANDLERS, **RETIREMENT_HANDLERS,
+            **SELF_DEPLOY_HANDLERS,
             "discovery": run_discovery,
             "recipe-updates": run_recipe_updates, "watch": run_watch,
             "gap-sweep": run_gap_sweep, "spend-rollups": run_spend_rollups,
@@ -375,6 +388,18 @@ class ScheduledTaskRunner:
         # to 05:26 on 2026-12-14.
         self._deploy_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="autofactory-deploy-check"
+        )
+        # Production-safety timers get their own worker too: a watch decision
+        # turn can hold the shared worker for its 900 s bound (measured
+        # 2026-12-21 10:01-10:15Z), blinding the 60 s fence keepalive and
+        # delaying a booked gap window.
+        self._guard_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="autofactory-scheduled-guard"
+        )
+        # The watch pass has its own worker so a long decision turn cannot delay
+        # self-deploy, spend rollups, or any other shared scheduled task.
+        self._watch_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="autofactory-scheduled-watch"
         )
 
     def ensure_seeded(self) -> list[str]:
@@ -525,11 +550,14 @@ class ScheduledTaskRunner:
             if not self._db.claim_scheduled_task(task.name, "scheduled", now=now):
                 continue
             started.append(task.name)
-            executor = (
-                self._deploy_executor
-                if task.name == "deploy-check"
-                else self._executor
-            )
+            if task.name == "deploy-check":
+                executor = self._deploy_executor
+            elif task.name in {"fence-keepalive", "gap-sweep"}:
+                executor = self._guard_executor
+            elif task.name == "watch":
+                executor = self._watch_executor
+            else:
+                executor = self._executor
             executor.submit(self._run, task.name)
         return started
 
@@ -542,6 +570,8 @@ class ScheduledTaskRunner:
         # TemporaryDirectory.cleanup()).
         self._executor.shutdown(wait=True, cancel_futures=True)
         self._deploy_executor.shutdown(wait=True, cancel_futures=True)
+        self._guard_executor.shutdown(wait=True, cancel_futures=True)
+        self._watch_executor.shutdown(wait=True, cancel_futures=True)
 
     def _run(self, name: str) -> None:
         task = self._db.get_scheduled_task(name)

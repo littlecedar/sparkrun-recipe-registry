@@ -28,6 +28,7 @@ defaults:
   host: 0.0.0.0
   tensor_parallel: 1
   max_model_len: 32768
+  max_num_seqs: 16
   # Colocation with the shipped embed + rerank pair on one GB10.
   gpu_memory_utilization: 0.30
 
@@ -49,7 +50,10 @@ command: >
   --port {port}
   --tensor-parallel-size {tensor_parallel}
   --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
   --gpu-memory-utilization {gpu_memory_utilization}
+  --enable-auto-tool-choice
+  --tool-call-parser qwen3_xml
   --enable-force-include-usage
   --enable-prompt-tokens-details
   --enable-per-request-metrics

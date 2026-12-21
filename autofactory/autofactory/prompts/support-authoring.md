@@ -134,6 +134,10 @@ not a fresh one.
   `merge_fix.head_sha` and its checks are green (`merge.py:repair_effectiveness`).
 - If the PR is already merged or closed, write no files: return `paths: []` and
   name the observed state in `reason`.
+- If the branch already carries the repair (its head differs from
+  `merge_fix.head_sha`) and no further edit is needed, write no files: return
+  `paths: []`, name the state in `reason`, and omit `requires` (a `verify`
+  requirement is also accepted) so the verifying stage re-checks the PR.
 
 ## Output
 
@@ -158,16 +162,19 @@ not a fresh one.
 }
 ```
 
-`request_boot` is a required boolean on every authoring payload, including
-`false` when no boot is requested; it records an explicit later verification
-boot, and only the verifying stage leases nodes. `verification_recipe` is
-required when `request_boot` is true. `members` is only for merge-repair
-batches: omit it (or send `[]`) on every other card, and a batch must name
-every member exactly once. `requires` is empty when no download, build, retry
-or deploy is needed; a `deploy` entry records a wait for the next daemon start
-and never opens an owner card. The decision is derived from each requirement's `kind`: download or
-build is asset acquisition, verify/retry is failure triage, and only a genuine
-unpriced money commitment is a spend boundary. `cost_usd` and `duration_h` are
-optional estimates for the card, which names each concrete step plus cost,
-duration and the outcome of approval or decline.
+`paths` may be empty on a no-edit turn (a merged or closed repair, or a branch
+already repaired and pushed); the daemon records a no-change receipt and
+advances to verifying. `request_boot` is a required boolean on every authoring
+payload, including `false` when no boot is requested; it records an explicit
+later verification boot, and only the verifying stage leases nodes.
+`verification_recipe` is required when `request_boot` is true. `members` is
+only for merge-repair batches: omit it (or send `[]`) on every other card, and
+a batch must name every member exactly once. `requires` is empty when no
+download, build, retry or deploy is needed; a `deploy` entry records a wait for
+the next daemon start and never opens an owner card. The decision is derived
+from each requirement's `kind`: download or build is asset acquisition,
+verify/retry is failure triage, and only a genuine unpriced money commitment is
+a spend boundary. `cost_usd` and `duration_h` are optional estimates for the
+card, which names each concrete step plus cost, duration and the outcome of
+approval or decline.
 

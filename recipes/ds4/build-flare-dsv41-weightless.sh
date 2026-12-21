@@ -293,7 +293,7 @@ cat >&2 <<EOF
 [flare-build] Pipeline complete.
 [flare-build] Next steps on the DGX Spark cluster:
   1. Launch serving via sparkrun:
-       sparkrun run recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml
+       sparkrun run recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml
   2. Verify unsteered + steered HTTP, SSE, /tokenize, and WebSocket /v1/responses:
        ${SCRIPT_DIR}/verify-flare-dsv41-weightless.sh --base-url http://${HEAD_HINT}:8000
 EOF

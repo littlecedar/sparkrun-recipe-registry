@@ -503,6 +503,18 @@ class IsolatedWorkspace:
     def _base_ref(self) -> str:
         return f"refs/remotes/{self.push_remote}/{self.base_branch}"
 
+    def tracked_at_base(self, rel_path: str) -> bool:
+        """True when *rel_path* is a tracked file at the base ref (a deletion)."""
+        clean = str(rel_path or "").strip()
+        if not clean:
+            return False
+        return (
+            self._run_git(
+                ["cat-file", "-e", f"{self._base_ref()}:{clean}"], check=False
+            ).returncode
+            == 0
+        )
+
     def _fetch_base(self) -> bool:
         """Fetch the base branch to its remote-tracking ref; False when it cannot."""
         try:
@@ -861,15 +873,34 @@ class IsolatedWorkspace:
             rendered_command=rendered_cmd,
         )
 
+    def _stage_paths(self, paths: list[str] | tuple[str, ...]) -> None:
+        """Stage explicit pathspecs, including deletions of tracked files.
+
+        A declared deletion has no worktree path left for ``git add`` to match,
+        so it is staged with ``git rm --cached --ignore-unmatch`` instead.
+        """
+        existing = [
+            path
+            for path in paths
+            if (self.path / path).exists() or (self.path / path).is_symlink()
+        ]
+        missing = [path for path in paths if path not in existing]
+        if existing:
+            self._run_git(["add", "-A", "--", *existing])
+        if missing:
+            self._run_git(
+                ["rm", "-r", "--cached", "--ignore-unmatch", "--", *missing]
+            )
+
     def changed_paths(self, paths: list[str] | tuple[str, ...]) -> list[str]:
         """Stage the pathspecs and return the files that differ from the branch base."""
         if not paths:
             return []
-        self._run_git(["add", "--", *paths])
+        self._stage_paths(paths)
         base = f"origin/{self.base_branch}"
-        diff = self._run_git(["diff", "--name-only", base], check=False)
+        diff = self._run_git(["diff", "--name-only", "--no-renames", base], check=False)
         if diff.returncode != 0:
-            diff = self._run_git(["diff", "--cached", "--name-only"])
+            diff = self._run_git(["diff", "--cached", "--name-only", "--no-renames"])
         return [line.strip() for line in diff.stdout.splitlines() if line.strip()]
 
     def commit_and_push(
@@ -882,7 +913,7 @@ class IsolatedWorkspace:
         """Stage explicit pathspecs, commit inside isolated clone, and optionally push branch."""
         if not paths:
             raise WorkspaceError("paths must be non-empty for commit_and_push")
-        self._run_git(["add", "--", *paths])
+        self._stage_paths(paths)
         diff = self._run_git(["diff", "--cached", "--name-only"])
         if not diff.stdout.strip():
             dirty = self._run_git(

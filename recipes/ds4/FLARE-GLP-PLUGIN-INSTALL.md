@@ -9,7 +9,7 @@ the default-managed `flare` runtime and does not replace or collide with it.
 Install it on the host that runs `sparkrun`, not inside the serving containers.
 The plugin distribution requires sparkrun `>=0.4.2a0,<0.5` and Python `>=3.12`.
 The recipe and its GLP core/staging artifacts are described in
-[the Flare weightless runbook](README.flare-dsv41-weightless.md).
+[the Flare weightless runbook](https://github.com/littlecedar/hyperflare-inference/blob/main/docs/flare-dsv41-weightless.md).
 
 ## Managed install (recommended)
 
@@ -69,7 +69,7 @@ The editable route shows `flare_glp_runtime` with `SOURCE=installed` and
 `SOURCE=external`/`enabled`. Then validate the recipe from a clone:
 
 ```sh
-sparkrun recipe validate recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml
+sparkrun recipe validate recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml
 ```
 
 Validation must not report `unknown-runtime` for `flare-glp`. A dry run should

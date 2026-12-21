@@ -404,10 +404,11 @@ class SchedulerConfig:
     # The worker pool is created at this size; live caps may rise to it without
     # a restart. Raising it is a config edit plus daemon restart.
     pool_capacity: int = 64
-    # Merge jobs in flight at once: ``None`` is unlimited (the shipped default;
-    # the lane is a slot, not a worker, and the DB merge lock serializes
-    # prepare/admit), a positive integer caps it. Raising it is a config edit
-    # plus restart, or a live ``merge_lane_cap`` key in scheduler-limits.json.
+    # Optional upper bound on merge jobs in flight: ``None`` (the shipped
+    # default) means no cap beyond the scheduler's single-flight merge dispatch,
+    # which runs at most one merge job at a time; a positive integer caps it.
+    # Raising it is a config edit plus restart, or a live ``merge_lane_cap``
+    # key in scheduler-limits.json.
     merge_lane_cap: int | None = None
     # Fill GitHub's merge queue from every ready PR instead of landing one PR
     # per merge-lane slot. The depth tracks the queue's configured depth on

@@ -162,6 +162,11 @@ TASK_INFO = {
         "yes",
     ),
     "self-deploy": ("selfdeploy.run_self_deploy: deploy while the queue is paused", "no", "no"),
+    "retirement-sweep": (
+        "retirement.ensure_batch_card: queue one support card per selected batch",
+        "no",
+        "no",
+    ),
 }
 
 # table -> (purpose, owning module)
@@ -188,7 +193,7 @@ TABLE_INFO = {
     ),
     "retirement_choices": (
         "Operator holds and selections for the next retirement batch",
-        "db.py, tools/retire-select.py",
+        "db.py, retirement.py, tools/retire-select.py",
     ),
     "scheduled_tasks": ("In-daemon periodic work rows", "scheduled.py"),
     "watch_findings": ("Persisted watch findings", "watch/"),

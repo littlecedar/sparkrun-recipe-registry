@@ -77,7 +77,7 @@ Flags live in `metadata.tags:`.
 Lane doc: [`recipes/ds4/README.md`](recipes/ds4/README.md).
 
 Aneda recipes need the registry's runtime plugin: [install and enable it](recipes/ds4/ANEDA-PLUGIN-INSTALL.md).
-The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [install and enable it](recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md).
+The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [install and enable it](recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md). Architecture, compatibility patches, and provenance: [LITTLECEDAR-HYPERFLARE-GLP.md](recipes/ds4/LITTLECEDAR-HYPERFLARE-GLP.md).
 
 | Recipe                                       | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |  Size |  Mem% | TP | Model Cards                                                      |
 |:---------------------------------------------|:------|-------:|-------:|-------:|--------:|------:|------:|---:|:-----------------------------------------------------------------|
@@ -87,9 +87,12 @@ The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [in
 | deepseek-v4.1-flash-1017-picom-tp4-1m-oea | 🚀🚚👀🔧 | 87.1 | 90.9 | 117.6 | 134.4 | 72.4GiB + 50.7GB Engram\* | —\* | 4 | [Model][deepseek-ai/DeepSeek-V4.1-Flash-1017] |
 | deepseek-v4.1-flash-1017-aneda-tp4-1m | 🌲🚀🚚👀🔧 | 85.1 | 98.1 | 113.5 | 122.8 | 72.4GiB + 50.7GB Engram\* | —\* | 4 | [Model][deepseek-ai/DeepSeek-V4.1-Flash-1017] |
 | deepseek-v4.1-flash-1017-aneda-tp4-1m-oea | 🌲🚀🚚👀🔧 | 84.6 | 98.2 | 119.3 | 136.3 | 72.4GiB + 50.7GB Engram\* | —\* | 4 | [Model][deepseek-ai/DeepSeek-V4.1-Flash-1017] |
+| deepseek-v4.1-flash-1214-flare-tp4-1m-weightless | 🌲🚀🚚👀🧠🦾🔧🏴 | 68.26 | 103.18 | 164.96 | 206.82 | 78.7GiB + 20GiB cache\* | —\* | 4 | [Model][deepseek-ai/DeepSeek-V4.1-Flash-1214] |
+| deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe | 🌲🚀🚚👀🧠🦾🔧🏴 | 68.26 | 103.18 | 164.96 | 206.82 | 78.7GiB + 20GiB cache\* | —\* | 4 | [Model][deepseek-ai/DeepSeek-V4.1-Flash-1214] |
 
-* _Ladder cells are d0 / pp 2048 / tg 128, n=5. `*`: the picom and aneda Size is the served footprint per rank (weights + Engram), not the checkpoint; their `Mem%` is `—` because the engine reports no budget, and the tensorfold `84%*` is the engine's allocator ceiling, not a util._
+* _Ladder cells are d0 / pp 2048 / tg 128, n=5. `*`: the picom, aneda and Flare Size is the served footprint per rank (weights + Engram cache), not the checkpoint; their `Mem%` is `—` because the engine reports no budget, and the tensorfold `84%*` is the engine's allocator ceiling, not a util._
 * _Aneda and OEA cells are the 2026-11-23/24 5-run ladders; the measured builds and runs are in [`recipes/ds4/README.md`](recipes/ds4/README.md). The picom endpoint is keyless by default (`PICOM_AUTH=0`), and `PICOM_MAX_TOKENS=262144` is a reply's default and hard ceiling._
+* _The Flare weightless row's ladder is the 2026-12-19 t28 warm/preheated 1 GiB-cache c10 screen on the unsteered name; the shipped recipe sets 20 GiB row cache, `kv_cache_limit: 10485760` and `max_num_seqs: 16` with no decode ladder yet. Its Size is the ~78.7 GiB loaded weights plus the 20 GiB Engram row cache; the deterministic profiling evidence is in [`recipes/ds4/FLARE-ENGRAM-CACHE-PROFILE.md`](recipes/ds4/FLARE-ENGRAM-CACHE-PROFILE.md)._
 
 ## Ornith 1.5
 
@@ -185,6 +188,8 @@ Prefill-only scorers, not chat models: the ladder columns are **req/s**, and a `
 | clef-flash-decision-sglang  | 🤏🚮    |    70.3% |      4.9 |        — |        — |         — | 19.1GB |  82% |   /v1/systemone |  1 | [Model][Cloudflare/clef-flash]         |
 | sol-2b-decision2-gguf-llamacpp | 🤏🚮  |    55.0% |     5.2 |      5.4 |      5.4 |       5.4 |  2.0GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/Decision-2.0-Sol-2B-GGUF] |
 | timestral-209m-forecast-cpu | 🤏🖥    |        — |        — |        — |        — |         — | 0.84GB |    — |   POST /forecast |  1 | [Model][mistralai/Timestral-209M]      |
+| kreflux-reward-9b-decision-vllm | 🚮 | — | — | — | — | — | 9B bf16 | — | score | 1 | [Model](https://huggingface.co/Kreflux-AI/Kreflux-Reward-9B) |
+| nemotron-3.5-decision-8b-nvfp4-vllm | 🚮 | — | — | — | — | — | 6.6GB | — | /v1/systemone | 1 | [Model][nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4] |
 
 * _Mem% is what the launch served at: SGLang `mem_fraction_static=0.82`._
 * _jev-27b has no measured cells: the 27B has no receipt yet._
@@ -383,12 +388,14 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [Intel/Qwen3-Coder-Next-int4-AutoRound]: https://huggingface.co/Intel/Qwen3-Coder-Next-int4-AutoRound
 [LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw]: https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw
 [Cloudflare/clef-flash]: https://huggingface.co/Cloudflare/clef-flash
+[nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4]: https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4
 [inclusionAI/Ling-3.0-flash-int4]: https://huggingface.co/inclusionAI/Ling-3.0-flash-int4
 [inclusionAI/Ling-3.0-flash-dspark]: https://huggingface.co/inclusionAI/Ling-3.0-flash-dspark
 [inclusionAI/LingSante-3.1-flash-MXFP4]: https://huggingface.co/inclusionAI/LingSante-3.1-flash-MXFP4
 [vllm-sr/Decision-2.0-Sol-2B-GGUF]: https://huggingface.co/vllm-sr/Decision-2.0-Sol-2B-GGUF
 [Myric/Kolibri-1-APEX-GGUF]: https://huggingface.co/Myric/Kolibri-1-APEX-GGUF
 [deepseek-ai/DeepSeek-V4.1-Flash-1017]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017
+[deepseek-ai/DeepSeek-V4.1-Flash-1214]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214
 [orcarouter/Qwen3.8-27B-Uncensored-NVFP4]: https://huggingface.co/orcarouter/Qwen3.8-27B-Uncensored-NVFP4
 [orcarouter/OrcaCyber-Nano-1.0]: https://huggingface.co/orcarouter/OrcaCyber-Nano-1.0
 [sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4]: https://huggingface.co/sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4

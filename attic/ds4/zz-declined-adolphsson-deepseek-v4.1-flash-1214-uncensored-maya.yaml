@@ -12,8 +12,8 @@ recipe_version: "2"
 # abliterated/uncensored/gguf and carries only README.md and .gitattributes
 # (no model weights or files); it is an abliterated GGUF derivative targeting
 # llama.cpp, not a newer quantisation of the pinned weights and not servable by
-# this arm's flare-glp runtime. See recipes/ds4/README.flare-dsv41-weightless.md
-# (Declined updates) and decline_reason below.
+# this arm's flare-glp runtime. See littlecedar/hyperflare-inference
+# docs/flare-dsv41-weightless.md (Declined updates) and decline_reason below.
 #
 # The file exists only so the update census treats this repo as already triaged
 # (attic models are skipped) and to keep the finding's identity on record; do
@@ -42,8 +42,10 @@ decline_reason: >-
   littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless @ 94496e4a… with the
   msuiche GLP vector @ 6f87d6a0…), and changing top-level model/model_revision
   would move the runtime-cache leaf and orphan /cache/runtime trust files and
-  plugin state (recipes/ds4/README.flare-dsv41-weightless.md lines 120-127,
-  567-575). The tombstone exists so the update census treats the repo as
+  plugin state (littlecedar/hyperflare-inference
+  docs/flare-dsv41-weightless.md, sections Architecture and fixed inputs and
+  Promote the recipe and deploy). The tombstone exists so the update census
+  treats the repo as
   known/triaged and must not be booted.
 
 description: >-

@@ -462,10 +462,13 @@ A separate deploy-pending fence covers the gap where `main` moves past the deplo
 `bin/autofactory-deploy --apply` records the activated head in `<state_dir>/deploy-state.json` and
 clears `<state_dir>/deploy-pending.json`. The daemon's own ten-minute `deploy-check` scheduled task
 (`scheduled.py` + `deploycheck.py`, seeded at upgrade) compares its pinned `code_identity()` with
-`git ls-remote origin refs/heads/main` and the worktree state: a dirty worktree or a head that is not
-the branch tip raises the marker (`behind`); an unreachable origin or unknown worktree finishes
-`unknown` and changes nothing; matching heads clear it only on evidence that changed since the raise
-(a new process signature, or different heads). The scheduler reads only the marker each tick — no
+`git ls-remote origin refs/heads/main`, the worktree state and the changed paths: a dirty worktree
+or a deploy-relevant path change (`autofactory/autofactory/**`, `autofactory/bin/**`,
+`autofactory/systemd/**`, `autofactory/pyproject.toml`, `autofactory/uv.lock`) raises the marker
+(`behind`); docs/recipes-only advances clear the comparison without a restart and preserve the
+recorded deployed code identity; an unprovable path scope fails closed as `behind`; an unreachable
+origin or unknown worktree finishes `unknown` and changes nothing; matching heads clear it only on
+evidence that changed since the raise (a new process signature, or different heads). The scheduler reads only the marker each tick — no
 git call on a tick — and refuses stage, support and merge dispatch with the stable reason
 `deploy_pending` while the owner-gate resolver still runs and in-flight runs finish. Queued items
 report `deploy_pending`, never starvation; a malformed marker fails closed and its read error is
@@ -515,8 +518,9 @@ interval task), `timeout_s`, `enabled`, `next_run_at` and the last
 outcome; `events` carries history. `ScheduledTaskRunner.pass_due` claims due rows in one transaction
 (`claim_scheduled_task`: due test, live-signature test and claim write together; a live process
 signature is never displaced, a dead one is recovered at startup with `next_run_at=now`) and submits
-them to a shared worker, except `deploy-check` on a dedicated one, so a tick never waits on a
-handler and a stuck pass cannot delay the deploy check. The handler runs on a watcher-joined
+them to a shared worker, except `deploy-check`, `fence-keepalive`/`gap-sweep`, and `watch` on their
+own dedicated workers, so a tick never waits on a handler and a long watch decision pass cannot
+delay the deploy check, fence/gap guard tasks, self-deploy, or spend rollups. The handler runs on a watcher-joined
 thread: on timeout the row finishes `timed_out` and the worker is freed (the abandoned thread is a
 documented limit; `ctx.deadline_at` carries the row's own deadline so a handler loop can stop).
 Success sets `next_run_at` through `scheduled.py::next_due`: an interval task is
@@ -550,8 +554,10 @@ dispatches them in the mechanical prefix ahead of ordinary production/agent work
 per-PR merge jobs instead of filling the queue itself. `[scheduler.merge_batch] enabled` defaults
 true: merge jobs batch in `pipeline/merge_batch.py` (select eligible queued jobs including operator
 Merge-button PRs, same origin only, sequentially rebase onto the predicted main in a throwaway
-clone, gate the combined tree with bounded bisect, push with `--force-with-lease`, wait for
-checks, then enqueue in order with `--auto --match-head-commit`); `batch_size=0` derives the cap
+clone, gate the combined tree with bounded bisect, retain the original heads locally, push with
+`--force-with-lease`, wait for checks, then enqueue in order with `--auto --match-head-commit`;
+abort/ejection/expiry restores affected non-merged branches to their original heads with
+`--force-with-lease` so peer commits do not leak); `batch_size=0` derives the cap
 from GitHub's `maximumEntriesToMerge` and free slots (`scheduler.merge_queue_depth`, default 20).
 `enabled=false` restores the legacy fill (`scheduler.merge_queue_fill`, default on), which enqueues
 green, mergeable, owner-done factory PRs in one pass at most at depth minus visible entries and
@@ -565,13 +571,14 @@ under bounded retries, and exhaustion opens a resolver case while leaving the PR
 cards described above; `POST /api/items` defaults them to `asset_acquisition` and validates
 `spec.asset` (download key/repo/revision, build requirements), defaulting `no_pr_reason`.
 `merge_pr` items are the exception: the board's Merge button queues one and it runs in a lane of
-its own that never consumes the support track or a stage cap (`merge_lane_cap`, absent or null =
-unlimited, the shipped default; a positive integer caps with reason `at_merge_lane_limit`, and 0 is
-refused), ranked ahead of agent work. Each
-merge takes the DB-backed `merge_lock` row twice — for PREPARE (resolve, clone, rebase, gate,
-push) and for ADMIT (re-view, base check, `gh pr merge --match-head-commit`) — and the CI wait in
-between holds no lock, so at a cap above one a waiting merge overlaps the next job's prepare while
-one prepare and one merge call stay in flight at a time. A merge lands only on the exact base the
+its own that never consumes the support track or a stage cap (`merge_lane_cap` is an optional upper
+bound; absent or null means unlimited, a positive integer caps with reason `at_merge_lane_limit`,
+and 0 is refused), ranked ahead of agent work. Merge dispatch is single-flight: one `merge_pr` job
+runs at a time, and other queued jobs wait without transitioning, with skip reason
+`merge_in_flight`. Each merge takes the DB-backed `merge_lock` row twice — for PREPARE (resolve,
+clone, rebase, gate, push) and for ADMIT (re-view, base check, `gh pr merge --match-head-commit`) —
+and the CI wait in between holds no lock, but no competing merge job is dispatched to contend for
+it. A merge lands only on the exact base the
 local gate tested: the record carries `gated_base` (the base sha the tree was rebased onto), a base
 that moves after the gate re-prepares (two attempts per round, three rounds, then a 60 s
 deferral), a busy prepare defers with a 10 s backoff, a busy admit polls the lock for up to 120 s,
@@ -779,7 +786,7 @@ Module map:
 | `gaps.py` | Pure gap logic: one-time and weekday recurrence (cross-midnight, documented `fold=0` DST policy), the lift rule, missed-window detection, and fail-closed validation of a gap and of the fence workload record with named refusal reasons |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all; the two pre-fence discovery intake passes, each reading its live policy from the store and stamping `stage_state` |
 | `stagepolicy.py`, `trackpolicy.py`, `intake.py`, `repin_ingest.py` | The live stage-policy store (`<state_dir>/stage-policies.json`), its strict document parser and the code defaults; `intake_new` promotion with screening refusals; `intake_repin` promotion with the recorded-evidence gates |
-| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, a shared worker plus a dedicated one for the deploy check, with timeout and interval backoff; the seeded ten-minute `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the Discovery track's scout stage — the sole sweep driver; its two intake stages are tick-driven and have no rows) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
+| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, a shared worker plus dedicated workers for the deploy check, fence/gap guard, and watch, with timeout and interval backoff; the seeded ten-minute `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the Discovery track's scout stage — the sole sweep driver; its two intake stages are tick-driven and have no rows) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |

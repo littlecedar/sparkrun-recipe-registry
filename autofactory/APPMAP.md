@@ -339,6 +339,7 @@ into one run, and failures back off 60 s doubling up to the interval.
 | `recipe-updates` | 86400s | `run_recipe_updates` autofactory/scheduled.py::run_recipe_updates | pipeline.updates census: recipe lint + omp updates turn | yes | no |
 | `registry_sync` | 600s | `run_registry_sync` autofactory/registrysync.py::run_registry_sync | registrysync.run_registry_sync: fast-forward the registry clones | no | yes |
 | `repo_sync` | 600s | `run_repo_sync` autofactory/reposync.py::run_repo_sync | reposync.run_repo_sync: fast-forward the shared clone | no | no |
+| `retirement-sweep` | 300s | `run_retirement_sweep` autofactory/retirement.py::run_retirement_sweep | retirement.ensure_batch_card: queue one support card per selected batch | no | no |
 | `self-deploy` | 300s | `run_self_deploy` autofactory/selfdeploy.py::run_self_deploy | selfdeploy.run_self_deploy: deploy while the queue is paused | no | no |
 | `spend-rollups` | 300s | `run_spend_rollups` autofactory/scheduled.py::run_spend_rollups | spend.rollup_tick: refresh open and missing closed spend buckets | no | no |
 | `storage-warden` | 3600s | `run_storage_warden` autofactory/scheduled.py::run_storage_warden | storage.warden: df usage, head sentinel, per-node floors, README drift | no | yes |
@@ -375,7 +376,7 @@ and the fence audit logs are append-only by trigger.
 | `reclaims` | Pins a shipped re-pin superseded | reclaim.py |
 | `reservations` | Queued whole-node holds above dispatch | leases.py |
 | `resume_intents` | One-time human resume tokens | db.py, scheduler.py |
-| `retirement_choices` | Operator holds and selections for the next retirement batch | db.py, tools/retire-select.py |
+| `retirement_choices` | Operator holds and selections for the next retirement batch | db.py, retirement.py, tools/retire-select.py |
 | `scheduled_tasks` | In-daemon periodic work rows | scheduled.py |
 | `schema_migrations` | Applied schema versions | db.py |
 | `spend_rollups` | Derived daily/weekly/monthly spend aggregates | spend.py, db.py |
@@ -469,6 +470,8 @@ repository root unless the docstring says otherwise.
 | `tools/enable-io-uring.py` | Enable the three io_uring syscalls for every container on one Docker node. |
 | `tools/enable-io-uring.sh` | Enable the three io_uring syscalls for containers on the whole fleet, node by node. |
 | `tools/engine-exit-capture.sh` | engine-exit-capture.sh <capture-dir> <max-seconds> [label-filter] |
+| `tools/engram-cache-leg.sh` | engram-cache-leg.sh -- one fresh-boot c16 leg of the deterministic Engram row-cache profile. |
+| `tools/engram-cache-profile.py` | engram-cache-profile.py -- deterministic Engram row-cache profile. |
 | `tools/ensure-sparkrun-plugins.py` | Keep the registry's plugin distribution in the sparkrun tool venv. |
 | `tools/eval-suite.py` | The standard evaluation suite for a live sparkrun serve (SOP). |
 | `tools/fleet-fence.py` | Declare which fleet nodes may be used and which are reserved for a shipped serve. |

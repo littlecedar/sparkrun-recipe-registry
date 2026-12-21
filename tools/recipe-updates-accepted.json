@@ -93,6 +93,12 @@
       "ref": "^matoaka/PaddleOCR-VL-1\\.8-int8-ov$",
       "reason": "matoaka/PaddleOCR-VL-1.8-int8-ov is an OpenVINO IR pack (library_name openvino; llm_embd/llm_stateful/vision .xml/.bin weights, no safetensors/PyTorch checkpoint) and cannot be loaded by this recipe's vLLM lane, which serves PaddlePaddle/PaddleOCR-VL-1.8 BF16 at ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
       "since": "2026-12-18"
+    },
+    {
+      "class": "quant",
+      "ref": "^Plus-Ten/DeepSeek-V4\\.1-Flash-1214-EXL3-2\\.8bpw$",
+      "reason": "Declined: recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml is a flare-glp arm whose served weights are the signed littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless TP=4 core exported from deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522 (mxfp4). littlecedar/hyperflare-inference docs/flare-dsv41-weightless.md documents the top-level model/model_revision as intentionally fixed to that base checkpoint so sparkrun's runtime-cache leaf and /cache/runtime trust/plugin state stay stable; flare-glp serves the prepared core's model.safetensors and cannot load an EXL3 checkpoint. The served aliases are deepseek-ai/DeepSeek-V4.1-Flash-1214 and deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless (dual-name evidence rcpt-383d7f021a7c); changing the top-level model would mislabel the arm and move the cache. No recipe edit; keep the pin.",
+      "since": "2026-12-20"
     }
   ],
   "lint_baseline": {

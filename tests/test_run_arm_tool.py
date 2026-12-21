@@ -335,6 +335,28 @@ class RunArmContract(unittest.TestCase):
         self.assertRegex(text, r"rc=[1-9]", "no failure status is recorded")
         self.assertRegex(text, r"exit \"\$rc\"", "the recorded status is not returned")
 
+    def test_builtin_bench_is_opt_in_skippable_but_extra_client_and_teardown_still_run(self):
+        """A profile whose extra client owns the boot's traffic can skip the built-in cells.
+
+        The Engram row-cache profile must see only its fixed prompt list; the built-in
+        ladder/suite would warm the row cache first. The skip is opt-in, so the default
+        sequence every other arm relies on is unchanged, and the extra client + teardown
+        stay outside the guarded region.
+        """
+        text = read_tool()
+        self.assertIn("# builtin-bench: start", text, "no skip-region marker")
+        start = text.index("# builtin-bench: start")
+        end = text.index("# builtin-bench: end", start)
+        block = text[start:end]
+        self.assertIn('if [ "${ARM_SKIP_BUILTIN_BENCH:-0}" = 1 ]; then', block,
+                      "the skip is not opt-in/env-gated")
+        self.assertIn('case "$RECIPE" in', block, "the built-in bench branch escaped the guard")
+        self.assertIn("concurrency-ladder.yaml", block, "the guarded block is not the built-in bench")
+        self.assertGreater(text.index('if [ -n "${ARM_EXTRA_CLIENT:-}" ]; then'), end,
+                           "the extra client was swept into the skip guard")
+        self.assertGreater(text.index('sparkrun stop "$TID" 2>&1 | tail -1'), end,
+                           "teardown was swept into the skip guard")
+
     def test_benchmarks_do_not_relaunch_the_serve(self):
         """`--skip-run` is what makes this measure the boot instead of a new one."""
         text = read_tool()
@@ -1893,8 +1915,9 @@ class ExtraClientHook(BashArmHarness):
         start = text.index(EXTRA_START)
         cells = text.index('artifacts "$L/ladder.yaml" "$L/house.yaml"')
         self.assertLess(cells, start, "the client runs before the arm's cells finish")
-        self.assertIn("  esac\n\n  # Arm-scoped extra client", text,
-                      "the hook moved inside the recipe case")
+        self.assertIn("  esac\n", text)
+        self.assertLess(text.index("# builtin-bench: end"), start,
+                        "the hook moved inside the built-in bench case")
         self.assertLess(start, text.index(TEARDOWN_START),
                         "the client runs after the serve is stopped")
 

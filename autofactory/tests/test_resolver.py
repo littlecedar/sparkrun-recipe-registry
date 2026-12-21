@@ -995,6 +995,12 @@ class ResolverTests(unittest.TestCase):
             if event.event_type == "resolver.changeset_applied"
         ]
         self.assertEqual(len(applied_events), 1)
+        # A queued merge job is a wait, not a state change: later sweeps must not
+        # re-save the retired case row or bump its version.
+        version = self.db.get_item(case_item.id).version
+        again = resolver.sweep(self.db, self.cfg, {}, actor="resolver", autonomy=store)
+        self.assertNotIn(case_item.id, again["merged"])
+        self.assertEqual(self.db.get_item(case_item.id).version, version)
 
     def test_a_review_in_the_resolvers_session_is_refused(self) -> None:
         _affected, case_item, patch = self._prepared_case(diff=DIFF)
@@ -1169,6 +1175,18 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(events[0].payload["reason"], verdict)
         self.assertEqual(events[0].payload["affected"], [affected.id])
         self.assertEqual(events[0].payload["by"], "reviewer")
+        # A retired no-fix case is terminal: later sweeps must not re-record the
+        # verdict or bump the retired case row again.
+        version = self.db.get_item(case_item.id).version
+        second = resolver.sweep(self.db, self.cfg, {})
+        self.assertNotIn(case_item.id, second["no_fix"])
+        self.assertEqual(self.db.get_item(case_item.id).version, version)
+        events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=case_item.id)
+            if event.event_type == "resolver.no_fix"
+        ]
+        self.assertEqual(len(events), 1)
 
     def test_no_fix_proposal_the_reviewer_rejects_keeps_iterating(self) -> None:
         affected, case_item = self._case()

@@ -199,7 +199,7 @@ def glp_defaults(**extra):
         "embedding_table_storage": "disk",
         "embedding_table_cache_size": "1GiB",
         "embedding_table_resident_scales": True,
-        "embedding_table_workers": 4,
+        "embedding_table_workers": 1,
         "max_num_seqs": 10,
         "served_model_name": PRIMARY,
         "steered_model_name": STEERED,
@@ -350,7 +350,7 @@ class GlpCommandTests(unittest.TestCase):
         self.assertEqual(flag_value(flare, "--embedding-table-storage"), "disk")
         self.assertEqual(flag_value(flare, "--embedding-table-cache-size"), "1GiB")
         self.assertIn("--embedding-table-resident-scales", flare)
-        self.assertEqual(flag_value(flare, "--embedding-table-workers"), "4")
+        self.assertEqual(flag_value(flare, "--embedding-table-workers"), "1")
         self.assertEqual(flag_value(flare, "--trust-store"), "/cache/runtime/flare/trust/trust.toml")
         self.assertEqual(flag_value(flare, "--publisher-keys"), "/cache/runtime/flare/trust/publisher.json")
         self.assertEqual(flag_value(flare, "--core-cache"), "/cache/runtime/flare/cores")
@@ -432,6 +432,47 @@ class GlpCommandTests(unittest.TestCase):
         )
         self.assertNotIn("--api-key-file", worker_flare)
 
+    def test_hybrid_storage_renders_flag_and_cache_budget(self):
+        recipe = FakeRecipe(
+            defaults=glp_defaults(embedding_table_storage="hybrid", embedding_table_cache_size="8GiB"),
+            mode="cluster",
+        )
+        _, _, flare, _ = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+        )
+        self.assertEqual(flag_value(flare, "--embedding-table-storage"), "hybrid")
+        self.assertEqual(flag_value(flare, "--embedding-table-cache-size"), "8GiB")
+        self.assertIn("--embedding-table-resident-scales", flare)
+        self.assertEqual(flag_value(flare, "--embedding-table-workers"), "1")
+
+    def test_embedding_table_cache_size_accepts_one_gib_steps(self):
+        for value in ("0", "1GiB", "2GiB", "3GiB", "4GiB", "5GiB", "6GiB", "7GiB",
+                      "8GiB", "9GiB", "10GiB", "11GiB", "12GiB", "13GiB", "14GiB",
+                      "15GiB", "16GiB"):
+            recipe = FakeRecipe(
+                defaults=glp_defaults(embedding_table_storage="disk",
+                                      embedding_table_cache_size=value),
+                mode="cluster",
+            )
+            _, _, flare, _ = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertEqual(flag_value(flare, "--embedding-table-cache-size"), value)
+
+    def test_override_precedence_applies_to_storage_argv(self):
+        recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
+        overrides = {"embedding_table_storage": "hybrid", "embedding_table_cache_size": "8GiB"}
+        _, _, flare, _ = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, overrides, "192.0.2.1", 4, 0)
+        )
+        self.assertEqual(flag_value(flare, "--embedding-table-storage"), "hybrid")
+        self.assertEqual(flag_value(flare, "--embedding-table-cache-size"), "8GiB")
+        _, _, default_flare, _ = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+        )
+        self.assertEqual(flag_value(default_flare, "--embedding-table-storage"), "disk")
+        self.assertEqual(flag_value(default_flare, "--embedding-table-cache-size"), "1GiB")
+
     def test_override_alpha_and_custom_proxy_settings(self):
         recipe = FakeRecipe(
             defaults=glp_defaults(
@@ -470,6 +511,75 @@ class ConfigValidationTests(unittest.TestCase):
         self.assertInvalid("boolean", allow_alpha_override="yes")
         self.assertInvalid("served_model_name", served_model_name=None)
 
+    def test_embedding_table_storage_choices(self):
+        for storage in ("disk", "hybrid"):
+            recipe = FakeRecipe(defaults=glp_defaults(embedding_table_storage=storage), mode="cluster")
+            _, values, _ = self.runtime._validated_config(recipe)
+            self.assertEqual(values["embedding_table_storage"], storage)
+        recipe = FakeRecipe(
+            defaults=glp_defaults(
+                embedding_table_storage="ram",
+                embedding_table_cache_size="0",
+                embedding_table_resident_scales=False,
+                embedding_table_workers=None,
+            ),
+            mode="cluster",
+        )
+        _, values, _ = self.runtime._validated_config(recipe)
+        self.assertEqual(values["embedding_table_storage"], "ram")
+        self.assertInvalid("must be one of disk, hybrid, ram", embedding_table_storage="auto")
+        self.assertInvalid("must be one of disk, hybrid, ram", embedding_table_storage="nvme")
+
+    def test_kv_cache_limit_accepts_modes_and_token_count(self):
+        for mode in ("memory", "context", "concurrency"):
+            recipe = FakeRecipe(defaults=glp_defaults(kv_cache_limit=mode), mode="cluster")
+            _, values, _ = self.runtime._validated_config(recipe)
+            self.assertEqual(values["kv_cache_limit"], mode)
+        for supplied, expected in ((8388608, "8388608"), ("8388608", "8388608"), ("262144", "262144")):
+            recipe = FakeRecipe(defaults=glp_defaults(kv_cache_limit=supplied), mode="cluster")
+            _, values, _ = self.runtime._validated_config(recipe)
+            self.assertEqual(values["kv_cache_limit"], expected)
+            _, _, flare, _ = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertEqual(flag_value(flare, "--kv-cache-limit"), expected)
+        for bad in (0, "0", -1, "8M", "8m", "8388608.0", True, " 8388608"):
+            self.assertInvalid("kv_cache_limit", kv_cache_limit=bad)
+
+    def test_memory_limit_negative_reserve_renders_on_all_ranks(self):
+        recipe = FakeRecipe(defaults=glp_defaults(memory_limit="-7.9GiB"), mode="cluster")
+        for rank in (0, 1):
+            _, _, flare, _ = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, rank)
+            )
+            self.assertIn("--memory-limit=-7.9GiB", flare)
+
+    def test_embedding_table_storage_ram_conflicts(self):
+        self.assertInvalid(
+            "embedding row cache requires disk table storage",
+            embedding_table_storage="ram",
+            embedding_table_cache_size="1GiB",
+            embedding_table_resident_scales=False,
+            embedding_table_workers=None,
+        )
+        self.assertInvalid(
+            "resident embedding scales require disk table storage",
+            embedding_table_storage="ram",
+            embedding_table_cache_size="0",
+            embedding_table_workers=None,
+        )
+        self.assertInvalid(
+            "embedding_table_resident_scales and no_embedding_table_resident_scales conflict",
+            embedding_table_resident_scales=True,
+            no_embedding_table_resident_scales=True,
+        )
+        self.assertInvalid(
+            "embedding table workers require disk storage",
+            embedding_table_storage="ram",
+            embedding_table_cache_size="0",
+            embedding_table_resident_scales=False,
+        )
+
     def test_package_path_and_revision_rules(self):
         recipe = FakeRecipe(defaults=glp_defaults(package_path="relative/core.safetensors"), mode="cluster")
         with self.assertRaisesRegex(ValueError, "package_path must be an absolute"):
@@ -505,7 +615,7 @@ class ConfigValidationTests(unittest.TestCase):
 
 class RecipeMigrationTests(unittest.TestCase):
     def _weightless_recipe_text(self) -> str:
-        recipe = REPO_ROOT / "recipes" / "ds4" / "zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
+        recipe = REPO_ROOT / "recipes" / "ds4" / "deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
         text = recipe.read_text(encoding="utf-8")
         return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
@@ -519,10 +629,12 @@ class RecipeMigrationTests(unittest.TestCase):
         for key in (
             "tensor_parallel: 4",
             "embedding_table_storage: disk",
-            "embedding_table_cache_size: 1GiB",
+            "embedding_table_cache_size: 20GiB",
             "embedding_table_resident_scales: true",
-            "embedding_table_workers: 4",
-            "max_num_seqs: 10",
+            "embedding_table_workers: 1",
+            "max_num_seqs: 16",
+            "memory_limit: \"-7.9GiB\"",
+            "kv_cache_limit: 10485760",
             "offline: true",
             "prestaged: true",
             "roce_switch_only: true",
@@ -587,7 +699,7 @@ class SchedulerFitTests(unittest.TestCase):
         cls.python = first[2:].strip().split()[0] if first.startswith("#!") else sys.executable
 
     def test_recipe_sizes_kv_context_with_model_distribution(self):
-        recipe = REPO_ROOT / "recipes" / "ds4" / "zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
+        recipe = REPO_ROOT / "recipes" / "ds4" / "deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
         script = (
             "import json, sys\n"
             "from sparkrun.core.recipe import Recipe\n"

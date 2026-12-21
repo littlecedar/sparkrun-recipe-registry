@@ -20,3 +20,24 @@ Ranked list `tools/retire-select.py --json --now 2026-12-17T04:33:37Z --base cc4
 retirement for the flare weightless arm added in PR #606.
 
 - `recipes/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml` — #3 overall and #1 in `ds4` · 46.6 · 2026-12-16 · verdict none · 0.0 GB · DeepSeek-V4.1-Flash. The 1214 SGLang weightless arm (GLP-L40 per-request alpha, knapcio-sglang image). Model `deepseek-ai/DeepSeek-V4.1-Flash-1214` **retained**: cited by the flare weightless arm (`recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`) and `recipes/ds4/comparison-1017-1214.md`.
+
+## Ranked retirement (2026-12-21)
+
+Ranked list `tools/retire-select.py --json --now 2026-12-21T11:48:33Z --base 826434d2`
+(base `826434d2135508c811adae3f3dbcf9bc865c366e`), retired as the paired conservation
+retirement for the Nemotron 3.5 Decision arm added in PR #735; the #1 Qwen4 arm is
+already claimed by open PR #704, so the #2 arm is archived here.
+
+- `recipes/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml` — #2 · 57.3 · 2026-12-16 · verdict failed · 0.0 GB · DeepSeek-V4.1-Flash. The 1017 GSQ-RCO Coder llama.cpp arm, archived at `attic/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml`. Model `ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF` **retained** in the archive for provenance.
+
+## Ranked retirement for the debloat-safe Flare arm (2026-12-21)
+
+Ranked list `tools/retire-select.py --json --now 2026-12-21T21:40:00Z --base 14fbe71b`
+(base `14fbe71bcc892e696365b21d65fd2bf751e5130b`), retired as the paired conservation
+retirement for the debloat-safe Flare weightless arm
+(`recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe.yaml`).
+The #1 Qwen4 NVFP4 solo arm is already claimed by open PR #747 (its diff moves that arm
+to attic), so the #2 arm is archived here; the active retirement batch
+`retire-abac56e6a401` does not claim it.
+
+- `recipes/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml` — #2 overall and #1 in `ds4` · 52.9 · 2026-12-13 · verdict failed · 0.0 GB · DeepSeek-V4.1-Flash. The 1017 vLLM weightless TP=4 1M probe (local `spark-ds41f:1107` tag, never booted). Model `deepseek-ai/DeepSeek-V4.1-Flash-1017` **retained**: shared with shipped ds4 arms. Archived to `attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml`.

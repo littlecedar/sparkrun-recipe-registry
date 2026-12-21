@@ -1363,6 +1363,14 @@ SERVED=$(curl -s -m 10 "http://$NODE:$PORT/v1/models" \
 
 if [ "$ready" = yes ]; then
   guard_lost
+  # builtin-bench: start
+  # Opt-in for a profile whose own extra client owns the boot's traffic (the
+  # Engram cache profile): the built-in ladder + standard suite would warm the
+  # row cache before that profile's fixed prompt list starts. Default off keeps
+  # every existing arm's measurement sequence unchanged.
+  if [ "${ARM_SKIP_BUILTIN_BENCH:-0}" = 1 ]; then
+    echo "builtin bench skipped (ARM_SKIP_BUILTIN_BENCH=1): extra client owns this boot's measurement"
+  else
   case "$RECIPE" in
     */decision/*|*/liquidai/*d1*)
       api=${ARM_LADDER_API:-systemone}
@@ -1536,6 +1544,8 @@ done
 artifacts "$L/ladder.yaml" "$L/house.yaml"
       ;;
   esac
+  fi
+  # builtin-bench: end
 
   # Arm-scoped extra client (`ARM_EXTRA_CLIENT`): a quality client that must speak to THIS boot's
   # serve -- house battery, BFCL, 1M/trtllm -- runs after the arm's own cells and before the

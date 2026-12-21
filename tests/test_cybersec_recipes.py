@@ -1,7 +1,8 @@
 """Guards for the `cybersec` lane's abliterated/uncensored arms.
 
-The lane ships five arms over seven recipe files: arms 3 and 4 carry both their SGLang negative and
-the card-documented vLLM route for the same checkpoint at the same pinned revision.
+The lane ships seven guarded arms over seven recipe files: the Qwen3.8-Flash-Next and
+Nex-N2.5-mini checkpoints each carry both their SGLang and card-documented vLLM route for the
+same checkpoint at the same pinned revision.
 
 These are red-team checkpoints: refusal-trained behaviour has been removed on purpose, so
 the properties worth pinning are not quality ones -- they are *identity* ones. Each arm
@@ -18,8 +19,8 @@ lane-level invariants that a copy/paste of a sibling recipe breaks:
   path), and the literal served value is the arm's repo id;
 * no repo id is spelled into `command:` (sparkrun renders `{model}`; a literal would ship a
   path or bypass the pin);
-* the two overlay arms actually consume what their new mods stage (`{chat_template_path}`,
-  `{served_model_dir}`), so a mod cannot be listed and then unused;
+* each overlay arm actually consumes what its new mod stages (`{served_model_dir}`), so a
+  mod cannot be listed and then unused;
 * each new mod is a fail-closed bash script with the repo's mod harness contract.
 
 Recipes are parsed as text (stdlib only, no PyYAML); whole-line comments are stripped
@@ -51,11 +52,6 @@ ARMS: dict[str, tuple[str, str]] = {
         "orcarouter/Qwen3.8-27B-Uncensored-NVFP4",
         "orcarouter/Qwen3.8-27B-Uncensored-NVFP4",
     ),
-    # Overlay: the body is the AEON-7 pack, the arm holds the cyber-unlock chat template.
-    "qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml": (
-        "sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4",
-        "sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4",
-    ),
     "nex-n2.5-mini-uncensored-nvfp4-sglang.yaml": (
         "orcarouter/Nex-N2.5-mini-Uncensored-NVFP4",
         "orcarouter/Nex-N2.5-mini-Uncensored-NVFP4",
@@ -86,9 +82,6 @@ ARMS: dict[str, tuple[str, str]] = {
 # lane-local form: it resolves adjacent to the recipe (`recipes/cybersec/mods/<dir>`),
 # so an in-tree mod works before a push and for a registry consumer alike.
 REQUIRED_MODS = {
-    "qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml": (
-        "mods/provide-uncensored-chat-template"
-    ),
     "deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml": (
         "mods/graft-dsv41-ablit-wo-b"
     ),
@@ -282,12 +275,6 @@ class OverlayWiring(unittest.TestCase):
             mods = re.search(r"^mods:\n((?:  - .*\n)+)", text, re.M)
             self.assertIsNotNone(mods, f"{name}: no mods block")
             self.assertIn(mod, (mods.group(1) if mods else ""), f"{name}: {mod} not listed")
-
-    def test_unsensored_template_path_is_consumed(self) -> None:
-        name = "qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml"
-        keys = defaults_keys(read(LANE / name))
-        self.assertIn("chat_template_path", keys)
-        self.assertIn("--chat-template {chat_template_path}", command_block(read(LANE / name)))
 
     def test_graft_output_dir_is_consumed(self) -> None:
         name = "deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml"

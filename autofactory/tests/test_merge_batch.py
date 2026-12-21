@@ -573,11 +573,59 @@ class MergeBatchTests(unittest.TestCase):
         self.assertEqual(len(cases), 1)
         self.assertEqual(aborted[0].payload.get("resolver_case"), cases[0].id)
 
+    def test_abort_after_push_restores_branches_and_later_merge_has_no_peer_commits(self) -> None:
+        first = self._add_pr(1, "a.txt", "alpha\n")
+        second = self._add_pr(2, "b.txt", "beta\n")
+        outcome, _gate, _checks = self._run(
+            1, checks=mock.Mock(return_value=("red", "checks failed", []))
+        )
+        self.assertTrue(outcome.ok, outcome.error)
+        self.assertTrue(outcome.deferred)
+        self.assertFalse(self._enqueue_lines())
+        self.assertEqual(self._branch_tip("autofactory/item-1"), first)
+        self.assertEqual(self._branch_tip("autofactory/item-2"), second)
+        self.assertEqual(merge_mod._merge_state(self._job(1))["state"], "queued")
+        self.assertEqual(merge_mod._merge_state(self._job(2))["state"], "queued")
+        events = self.db.list_recent_events(entity_type="merge_batch", limit=100)
+        aborted = [e for e in events if e.event_type == "merge_batch.aborted"]
+        self.assertTrue(aborted)
+        self.assertEqual(aborted[-1].payload.get("restored_branches"), [1, 2])
+        self.assertEqual(aborted[-1].payload.get("branch_restore_errors"), [])
+        files = subprocess.run(
+            ["git", "--git-dir", str(self.bare), "ls-tree", "-r", "--name-only",
+             self._branch_tip("autofactory/item-2")],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        self.assertIn("b.txt", files)
+        self.assertNotIn("a.txt", files, "PR #2 still carried the peer's stacked commit")
+        retained = subprocess.run(
+            ["git", "-C", str(self.repo), "for-each-ref", "--format=%(refname)",
+             "refs/autofactory/merge-batch"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(retained, "")
+        later, _later_gate, _later_checks = self._run(2, cfg=self._cfg(enabled=False))
+        self.assertTrue(later.ok, later.error)
+        merged_head = self._branch_tip("autofactory/item-2")
+        merged_files = subprocess.run(
+            ["git", "--git-dir", str(self.bare), "ls-tree", "-r", "--name-only",
+             merged_head],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        self.assertIn("b.txt", merged_files)
+        self.assertNotIn("a.txt", merged_files)
+
     def test_mid_batch_refusal_keeps_valid_prefix_armed(self) -> None:
         self.fixture["refuse_pr"] = [2]
         self._write_fixture()
         self._add_pr(1, "a.txt", "alpha\n")
-        self._add_pr(2, "b.txt", "beta\n")
+        second = self._add_pr(2, "b.txt", "beta\n")
         outcome, _gate, _checks = self._run(1)
         self.assertTrue(outcome.ok, outcome.error)
         self.assertTrue(outcome.deferred)
@@ -587,6 +635,10 @@ class MergeBatchTests(unittest.TestCase):
         merge2 = merge_mod._merge_state(job2)
         self.assertEqual(merge1["state"], "armed")
         self.assertTrue(merge1.get("batch_id"))
+        self.assertEqual(
+            self._branch_tip("autofactory/item-1"), merge1["armed_head"]
+        )
+        self.assertEqual(self._branch_tip("autofactory/item-2"), second)
         self.assertEqual(merge2["state"], "queued")
         self.assertFalse(merge2.get("batch_id"))
         recorded = [
@@ -607,6 +659,7 @@ class MergeBatchTests(unittest.TestCase):
         self.assertTrue(enqueued)
         self.assertEqual(enqueued[-1].payload.get("enqueued"), [1])
         self.assertEqual(enqueued[-1].payload.get("state"), "aborted")
+        self.assertEqual(enqueued[-1].payload.get("restored_branches"), [2])
 
     def test_batched_member_waits_and_lease_expiry_replans(self) -> None:
         self._add_pr(1, "a.txt", "alpha\n")
@@ -669,8 +722,8 @@ class MergeBatchTests(unittest.TestCase):
         self.assertFalse(cleared.get("batch_id"))
 
     def test_ejection_suffix_cancel_dequeues_later_members(self) -> None:
-        self._add_pr(1, "a.txt", "alpha\n")
-        self._add_pr(2, "b.txt", "beta\n")
+        first = self._add_pr(1, "a.txt", "alpha\n")
+        second = self._add_pr(2, "b.txt", "beta\n")
         outcome, _gate, _checks = self._run(1)
         self.assertTrue(outcome.ok, outcome.error)
         job1 = self._job(1)
@@ -678,6 +731,7 @@ class MergeBatchTests(unittest.TestCase):
         merge1 = merge_mod._merge_state(job1)
         merge2 = merge_mod._merge_state(job2)
         self.assertEqual(merge2["state"], "armed")
+        self.assertNotEqual(self._branch_tip("autofactory/item-2"), second)
         self.fixture["prs"]["2"]["in_queue"] = True
         self.fixture["prs"]["2"]["auto"] = True
         self._write_fixture()
@@ -696,11 +750,50 @@ class MergeBatchTests(unittest.TestCase):
         later = merge_mod._merge_state(self._job(2))
         self.assertEqual(later["state"], "queued")
         self.assertFalse(later.get("batch_id"))
+        self.assertEqual(self._branch_tip("autofactory/item-1"), first)
+        self.assertEqual(self._branch_tip("autofactory/item-2"), second)
+        files = subprocess.run(
+            ["git", "--git-dir", str(self.bare), "ls-tree", "-r", "--name-only",
+             self._branch_tip("autofactory/item-2")],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        self.assertIn("b.txt", files)
+        self.assertNotIn("a.txt", files)
         trace = "\n".join(self._trace_lines())
         self.assertIn("pr merge 2 --disable-auto", trace)
         self.assertIn("dequeuePullRequest", trace)
         states = merge_batch.merge_batch_states(self.db, merge1["batch_id"])
         self.assertEqual(states[merge1["batch_id"]]["state"], "ejected")
+        ejected = [
+            e for e in self.db.list_recent_events(entity_type="merge_batch", limit=100)
+            if e.event_type == "merge_batch.ejected"
+        ]
+        self.assertTrue(ejected)
+        self.assertEqual(ejected[-1].payload.get("restored_branches"), [1, 2])
+        self.assertEqual(ejected[-1].payload.get("branch_restore_errors"), [])
+        retained = subprocess.run(
+            ["git", "-C", str(self.repo), "for-each-ref", "--format=%(refname)",
+             "refs/autofactory/merge-batch"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(retained, "")
+        later_outcome, _later_gate, _later_checks = self._run(
+            2, cfg=self._cfg(enabled=False)
+        )
+        self.assertTrue(later_outcome.ok, later_outcome.error)
+        merged_files = subprocess.run(
+            ["git", "--git-dir", str(self.bare), "ls-tree", "-r", "--name-only",
+             self._branch_tip("autofactory/item-2")],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        self.assertIn("b.txt", merged_files)
+        self.assertNotIn("a.txt", merged_files)
 
     def test_completion_event_after_all_members_merge(self) -> None:
         self._add_pr(1, "a.txt", "alpha\n")

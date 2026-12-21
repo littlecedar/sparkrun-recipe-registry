@@ -27,6 +27,11 @@ from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.gaps import fence_removal_needs_confirmation, recipe_ref
 from autofactory.leases import LeaseManager, LeasePolicyError, reservation_priority
 from autofactory.omp_runner import TRUNCATION_MARKER, format_omp_progress
+from autofactory.retirement import (
+    RetirementRankError,
+    ensure_batch_card,
+    load_retirement_document,
+)
 from autofactory.logs import MAX_LINES, read_tail, read_tail_bytes
 from autofactory import health
 from autofactory.config import SchedulerConfig
@@ -399,10 +404,6 @@ def _flag(raw: Any) -> bool:
     return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-class RetirementRankError(RuntimeError):
-    """``tools/retire-select.py`` could not rank the tree."""
-
-
 @dataclass(frozen=True)
 class APIResponse:
     status: int
@@ -655,35 +656,40 @@ class FactoryAPI:
             if self.repo_dir is not None
             else Path(__file__).resolve().parents[2]
         )
-        tool = root / "tools" / "retire-select.py"
-        if not tool.is_file():
-            raise RetirementRankError(f"tools/retire-select.py is missing under {root}")
-        # A caller's GIT_DIR would answer for another repository.
-        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        return load_retirement_document(root)
+
+    def _retirement_card_sync(self, *, batch_id: str = "") -> dict[str, Any] | None:
+        """Keep the selected batch's durable retirement card in step.
+
+        The selection is already committed; a ranking or card failure is recorded
+        and left for the ``retirement-sweep`` scheduled task instead of failing
+        the operator's click.
+        """
         try:
-            proc = subprocess.run(
-                [sys.executable, "-B", str(tool), "--json"],
-                cwd=str(root),
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=120,
+            return ensure_batch_card(
+                self.db,
+                repo_dir=Path(self.repo_dir) if self.repo_dir is not None else None,
+                document_provider=self.retirement_document,
+                batch_id=batch_id or None,
+                actor="retirement-select",
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise RetirementRankError(f"retire-select did not run: {exc}") from exc
-        if proc.returncode != 0:
-            lines = (proc.stderr or proc.stdout).strip().splitlines()
-            raise RetirementRankError(
-                f"retire-select exited {proc.returncode}: "
-                f"{lines[-1] if lines else 'no output'}"
+        except Exception as exc:  # noqa: BLE001 - the recorded choice stands; sweep retries
+            logging.getLogger(__name__).warning("retirement card sync failed: %s", exc)
+            current = self.db.retirement_batch()
+            entity = batch_id or (
+                str(current[0]["batch_id"]) if current else "selection"
             )
-        try:
-            document = json.loads(proc.stdout)
-        except json.JSONDecodeError as exc:
-            raise RetirementRankError(f"retire-select printed no JSON: {exc}") from exc
-        if not isinstance(document, dict) or not isinstance(document.get("arms"), list):
-            raise RetirementRankError("retire-select printed no arms array")
-        return document
+            try:
+                self.db.append_event(
+                    "retirement_batch",
+                    entity,
+                    "retirement.card_deferred",
+                    actor="retirement-select",
+                    payload={"error": f"{type(exc).__name__}: {exc}"[:300]},
+                )
+            except Exception:  # noqa: BLE001 - audit best effort
+                pass
+            return None
 
     def _retirement_rows(self, document: dict[str, Any]) -> dict[str, Any]:
         """The ranked document merged with the operator's holds and selections."""
@@ -1761,20 +1767,40 @@ class FactoryAPI:
                 hold,
                 actor=str(data.get("actor") or "operator"),
             )
-            return APIResponse(200, {"choice": row})
+            current = self.db.retirement_batch()
+            sync = self._retirement_card_sync(
+                batch_id=str(current[0]["batch_id"]) if current else ""
+            )
+            body: dict[str, Any] = {"choice": row}
+            if sync is not None:
+                body["retirement"] = sync
+            return APIResponse(200, body)
 
         if method == "POST" and path == "/api/retirement/select":
             selected = data.get("selected")
             if not isinstance(selected, bool):
                 raise ValueError("selected must be true or false")
+            kind = str(data.get("target_kind") or "")
+            target = str(data.get("target") or "")
+            previous = self.db.retirement_choice(kind, target) or {}
             row = self.db.select_retirement(
-                str(data.get("target_kind") or ""),
-                str(data.get("target") or ""),
+                kind,
+                target,
                 selected,
                 note=str(data.get("note") or ""),
                 actor=str(data.get("actor") or "operator"),
             )
-            return APIResponse(200, {"choice": row})
+            current = self.db.retirement_batch()
+            batch_id = (
+                str(current[0]["batch_id"])
+                if current
+                else str(previous.get("batch_id") or "")
+            )
+            sync = self._retirement_card_sync(batch_id=batch_id)
+            body: dict[str, Any] = {"choice": row}
+            if sync is not None:
+                body["retirement"] = sync
+            return APIResponse(200, body)
 
         parts = [unquote(p) for p in path.strip("/").split("/")]
         if len(parts) >= 3 and parts[0] == "api" and parts[1] == "items":

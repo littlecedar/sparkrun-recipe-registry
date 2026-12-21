@@ -2697,6 +2697,10 @@ def _advance_case(
 ) -> tuple[Item, dict[str, Any]]:
     state = str(case.get("state") or "new")
     if state == "not_fixable":
+        if item.stage is Stage.RETIRED or item.status in {
+            ItemStatus.RETIRED, ItemStatus.DONE
+        }:
+            return item, case
         reason = str(case.get("no_fix_reason") or "").strip() or "the resolver reported no fix"
         case["outcome"] = "not_fixable"
         case["no_fix_reason"] = reason
@@ -2781,7 +2785,8 @@ def _advance_case(
             case["outcome"] = "merged"
             _record(db, item.id, "resolver.merged", {"merge_commit": case["merge_commit"]}, actor=actor)
             report["merged"].append(item.id)
-        elif merge_state == "blocked":
+            return _save(db, item, case, actor=actor), case
+        if merge_state == "blocked":
             case["state"] = "merge_blocked"
             case["outcome"] = "merge_blocked"
             _record(
@@ -2792,7 +2797,10 @@ def _advance_case(
                 actor=actor,
             )
             report["blocked"].append(item.id)
-        return _save(db, item, case, actor=actor), case
+            return _save(db, item, case, actor=actor), case
+        # The merge job is still queued: nothing changed, so do not re-save the
+        # retired case row and bump its version on every supervisor tick.
+        return item, case
     if state == "merged_pending_deploy":
         commit = str(case.get("merge_commit") or "")
         if not _contains(cfg, commit):

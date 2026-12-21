@@ -59,7 +59,12 @@ from autofactory.pipeline.support import (
 )
 from autofactory.scheduler import FactoryScheduler
 from tests.support import make_test_fleet_config
-from tests.test_workspace import _git, _init_bare_and_source, _write_fake_sparkrun
+from tests.test_workspace import (
+    _git,
+    _init_bare_and_source,
+    _write_fake_sparkrun,
+    _write_host_check_sparkrun,
+)
 from autofactory.workspace import IsolatedWorkspace, PublishedPR, WorkspaceError
 
 
@@ -667,6 +672,82 @@ class SupportPipelineTests(unittest.TestCase):
         )
         self.assertEqual(autofixes[-1].payload["files"][0]["token"], brit)
 
+    def test_authoring_accepts_a_declared_deletion_of_a_tracked_recipe(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "qwen4" / "old.yaml"
+        recipe.write_text("model: org/example\n", encoding="utf-8")
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add old arm")
+        _git(src, "push", "origin", "main")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING)
+        payload = {
+            "paths": ["recipes/qwen4/old.yaml", "attic/qwen4/old.yaml"],
+            "summary": "Retire the qwen4 old arm to the attic",
+            "request_boot": False,
+            "reason": "operator retirement batch",
+            "requires": [],
+        }
+
+        def run_stage(stage: str, **kwargs: object) -> OmpRunResult:
+            workspace = Path(str(kwargs["cwd"]))
+            target = workspace / "attic" / "qwen4"
+            target.mkdir(parents=True, exist_ok=True)
+            source = workspace / "recipes" / "qwen4" / "old.yaml"
+            if source.exists():
+                source.rename(target / "old.yaml")
+            return OmpRunResult(ok=True, stage=stage, returncode=0, payload=payload)
+
+        omp = mock.Mock()
+        omp.run_stage.side_effect = run_stage
+        res = run_support_stage(
+            self.db,
+            cfg,
+            omp,
+            item,
+            repo_dir=Path(cfg.app.paths.repo_dir),
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        changed = set(updated.spec["support"]["artifacts"]["changed_files"])
+        self.assertEqual(changed, {"recipes/qwen4/old.yaml", "attic/qwen4/old.yaml"})
+        branch = f"autofactory/{item.id}"
+        listing = _git(bare, "ls-tree", "-r", "--name-only", branch).splitlines()
+        self.assertIn("attic/qwen4/old.yaml", listing)
+        self.assertNotIn("recipes/qwen4/old.yaml", listing)
+        self.assertEqual(
+            _git(bare, "show", f"{branch}:attic/qwen4/old.yaml"),
+            "model: org/example",
+        )
+
+    def test_authoring_refuses_a_declared_deletion_that_is_not_tracked(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["recipes/qwen4/ghost.yaml"],
+                "summary": "Remove a file that is not tracked",
+                "request_boot": False,
+                "reason": "negative control",
+                "requires": [],
+            },
+        )
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.AUTHORING)
+        run = self.db.list_stage_runs(item_id=item.id)[-1]
+        self.assertEqual(run.status, "failed")
+        self.assertIn(
+            "declared path does not exist", str(run.output["attempts"])
+        )
+        self.assertTrue(self.db.list_gates(item_id=item.id))
+
     def test_authoring_commits_and_records_boot_request(self) -> None:
         bare, src, cfg, item, res = self._authoring_run()
         self.assertTrue(res.ok, res.error)
@@ -881,6 +962,66 @@ class SupportPipelineTests(unittest.TestCase):
         assert receipt is not None
         self.assertEqual(receipt.boot_verdict, "no_repository_change")
 
+    def test_authoring_noop_merge_repair_with_verify_advances_to_verifying(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.AUTHORING,
+            spec={
+                "merge_fix": {
+                    "pr_number": 645,
+                    "head_branch": "autofactory/item-8c6fb8693a56",
+                    "head_sha": "a" * 40,
+                }
+            },
+        )
+        prior = IsolatedWorkspace(
+            source_repo=src,
+            workspaces_root=cfg.app.paths.workspaces_dir,
+            item_id=item.id,
+            run_id="prior",
+            sparkrun_bin=cfg.app.sparkrun.binary,
+            gh_bin=cfg.app.github.gh_binary,
+        )
+        prior.clone()
+        spec = dict(item.spec)
+        spec["support"] = {"workspace_path": str(prior.path)}
+        item = self.db.update_item(
+            item.id, expected_version=item.version, spec=spec, actor="test"
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": [],
+                "summary": "the PR branch already carries the pushed repair",
+                "request_boot": False,
+                "reason": "the live head is repaired; no further edit was needed",
+                "requires": [
+                    {"kind": "verify", "summary": "re-check PR #645 checks and mergeability"}
+                ],
+                "members": [],
+                "cost_usd": 0.0,
+                "duration_h": 0.0,
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        support = updated.spec["support"]
+        self.assertEqual(support["artifacts"]["paths"], [])
+        self.assertEqual(support["artifacts"]["changed_files"], [])
+        self.assertEqual(support["artifacts"]["commit_sha"], "")
+        self.assertTrue(support["artifacts"]["receipt_id"])
+        self.assertNotIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
+        events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "support.retry_required"
+        ]
+        self.assertEqual(events, [])
+
     def test_runtime_item_validates_the_arm_on_its_own_shape(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)
         cfg = _cfg(
@@ -922,6 +1063,94 @@ class SupportPipelineTests(unittest.TestCase):
         support = self.db.get_item(item.id).spec["support"]
         self.assertEqual(support["verification_boot"]["node_cost"], 2)
         self.assertTrue(support["last_validation"]["ok"])
+
+    def test_model_support_card_validates_the_live_recipe_on_its_own_shape(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(
+            "model: org/example\n"
+            "min_nodes: 4\n"
+            "defaults:\n"
+            "  tensor_parallel: 4\n",
+            encoding="utf-8",
+        )
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add TP4 recipe")
+        _git(src, "push", "origin", "main")
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_host_check_sparkrun(self.tmp / "sparkrun", min_hosts=4)),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.AUTHORING,
+            recipe_path="recipes/explore/example.yaml",
+            node_cost=1,
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["README.md"],
+                "summary": "decline the update; keep the live TP4 recipe",
+                "request_boot": True,
+                "verification_recipe": "recipes/explore/example.yaml",
+                "reason": "the recipe stays on four nodes",
+            },
+            write_recipe=("README.md", "# Registry\n\nupdated\n"),
+        )
+        self.assertTrue(res.ok, res.error)
+        support = self.db.get_item(item.id).spec["support"]
+        self.assertTrue(support["last_validation"]["ok"], support["last_validation"])
+        self.assertEqual(support["verification_boot"]["node_cost"], 4)
+
+    def test_model_support_card_boots_the_live_recipe_on_its_own_shape(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(
+            "model: org/example\n"
+            "min_nodes: 4\n"
+            "defaults:\n"
+            "  tensor_parallel: 4\n",
+            encoding="utf-8",
+        )
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add TP4 recipe")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path="recipes/explore/example.yaml",
+            node_cost=1,
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/explore/example.yaml",
+                        "node_cost": 4,
+                    }
+                }
+            },
+        )
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        executor = _RecordingBootExecutor()
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "pass",
+                "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                "reason": "the four-node boot is healthy",
+            },
+            lease_manager=LeaseManager(self.db, make_test_fleet_config()),
+            executor=executor,
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(len(executor.seen_nodes), 1)
+        self.assertEqual(len(executor.seen_nodes[0]), 4)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
 
     def test_authoring_one_file_change_creates_exactly_one_branch(self) -> None:
         bare, src, cfg, item, res = self._authoring_run()

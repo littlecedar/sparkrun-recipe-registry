@@ -108,7 +108,7 @@ RENDERED_FLAG = (
 )
 
 # The shipped arm the row was measured on; its command is the positive fixture.
-FIXTURE_RECIPE = "recipes/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml"
+FIXTURE_RECIPE = "attic/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml"
 
 
 def fixture_raw() -> str:

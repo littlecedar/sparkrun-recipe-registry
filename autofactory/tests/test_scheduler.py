@@ -644,6 +644,73 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(report.support_dispatched, ())
         self.assertEqual(handlers[Stage.BACKLOG].call_count, 1)
 
+    def test_merge_lane_dispatches_single_flight_without_queued_version_churn(self) -> None:
+        first = self.db.create_item(
+            kind=ItemKind.MERGE_PR,
+            title="Merge PR #1",
+            item_id="item-merge-pr-1",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            pr_url="https://github.com/example/repo/pull/1",
+            spec={"merge": {"pr_number": 1, "state": "queued"}},
+            actor="test",
+        )
+        second = self.db.create_item(
+            kind=ItemKind.MERGE_PR,
+            title="Merge PR #2",
+            item_id="item-merge-pr-2",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            pr_url="https://github.com/example/repo/pull/2",
+            spec={"merge": {"pr_number": 2, "state": "queued"}},
+            actor="test",
+        )
+        calls: list[str] = []
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers={Stage.BACKLOG: lambda it: calls.append(it.id)},
+            support_dispatch=True,
+            support_max_runs=1,
+            merge_lane_cap=32,
+            dispatch_slots_fn=lambda: 8,
+            clock=lambda: time.time() + 10.0,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, (first.id,))
+        self.assertEqual(calls, [first.id])
+        self.assertEqual(self.db.get_item(first.id).status, ItemStatus.RUNNING)
+        waiting = self.db.get_item(second.id)
+        self.assertEqual(waiting.status, ItemStatus.QUEUED)
+        self.assertEqual(waiting.version, second.version)
+        self.assertEqual(report.skipped_reasons[second.id], "merge_in_flight")
+
+        again = scheduler.tick(max_dispatches=4)
+        self.assertEqual(again.support_dispatched, ())
+        self.assertEqual(calls, [first.id])
+        self.assertEqual(self.db.get_item(second.id).version, second.version)
+        self.assertEqual(again.skipped_reasons[second.id], "merge_in_flight")
+
+        self.db.transition_item(
+            first.id,
+            to_stage=Stage.VERIFYING,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        self.db.transition_item(
+            first.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        next_report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(next_report.support_dispatched, (second.id,))
+        self.assertEqual(calls, [first.id, second.id])
+
     def test_support_cap_is_one_lever_with_production_priority(self) -> None:
         for idx in range(2):
             self.db.create_item(
@@ -740,6 +807,77 @@ class SchedulerTests(unittest.TestCase):
             report.skipped_reasons[boot.id],
             "insufficient_nodes:need=2,free=1",
         )
+
+    def test_support_boot_capacity_gate_uses_the_recorded_boot_shape(self) -> None:
+        boot = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Boot support",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            node_cost=1,
+            tp=1,
+            pp=1,
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/explore/example.yaml",
+                        "node_cost": 4,
+                    }
+                }
+            },
+        )
+        handlers = {Stage.VERIFYING: mock.Mock()}
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers=handlers,
+            support_dispatch=True,
+            available_nodes_fn=lambda: 2,
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, ())
+        self.assertEqual(
+            report.skipped_reasons[boot.id],
+            "insufficient_nodes:need=4,free=2",
+        )
+        handlers[Stage.VERIFYING].assert_not_called()
+
+    def test_pair_boot_legs_require_nodes_without_a_top_level_recipe_path(self) -> None:
+        boot = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Pair boot support",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            node_cost=2,
+            tp=2,
+            pp=1,
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "legs": [
+                            {"label": "control", "recipe_path": "recipes/explore/a.yaml"},
+                            {"label": "treated", "recipe_path": "recipes/explore/b.yaml"},
+                        ]
+                    }
+                }
+            },
+        )
+        handlers = {Stage.VERIFYING: mock.Mock()}
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers=handlers,
+            support_dispatch=True,
+            available_nodes_fn=lambda: 1,
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(
+            report.skipped_reasons[boot.id],
+            "insufficient_nodes:need=2,free=1",
+        )
+        handlers[Stage.VERIFYING].assert_not_called()
 
     def test_production_keeps_priority_while_support_has_a_free_slot(self) -> None:
         for idx in range(2):

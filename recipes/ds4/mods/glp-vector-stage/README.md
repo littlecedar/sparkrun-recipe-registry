@@ -3,10 +3,10 @@
 Pre-exec staging for the GLP-steered ("weightless") arms: the 1017 Aneda pair
 ([`deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml`](../../deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml),
 [`deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml`](../../deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml)),
-the 1017 vLLM weightless recipe
-([`zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml`](../../zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml)),
+the archived 1017 vLLM weightless recipe
+([`attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml`](../../../../attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml)),
 the 1214 Flare weightless recipe
-([`zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](../../zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml)),
+([`deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](../../deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml)),
 and the archived 1214 SGLang weightless arm
 ([`attic/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`](../../../../attic/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml)).
 

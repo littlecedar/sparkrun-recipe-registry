@@ -28,6 +28,10 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
   - [A healthy boot](#a-healthy-boot)
   - [License](#license)
   - [Launch caveats](#launch-caveats)
+- [deepseek-v4.1-flash-1214-flare-tp4-1m-weightless (shipped production arm)](#deepseek-v41-flash-1214-flare-tp4-1m-weightless-shipped-production-arm)
+  - [Install the flare-glp runtime plugin](FLARE-GLP-PLUGIN-INSTALL.md)
+  - [Engram row-cache profile and impact](FLARE-ENGRAM-CACHE-PROFILE.md)
+  - [Hyperflare-GLP stack](LITTLECEDAR-HYPERFLARE-GLP.md)
 - [The vendored adapter set](#the-vendored-adapter-set)
 - [deepseek-v4.1-flash-tensorfold-tp2-1m-sglang](#deepseek-v41-flash-tensorfold-tp2-1m-sglang)
   - [Rebuild](#rebuild)
@@ -57,6 +61,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [picom vs knapcio: one model, two engines on four GB10s](#picom-vs-knapcio-one-model-two-engines-on-four-gb10s)
 - [External stack: spark-ds41f (survey, 2026-11-08)](#external-stack-spark-ds41f-survey-2026-11-08)
 - [Upgrade candidates (measured elsewhere, not queued)](#upgrade-candidates-measured-elsewhere-not-queued)
+- [Declined updates](#declined-updates)
 - [Quality benchmarks](#quality-benchmarks)
 - [Attic index](#attic-index)
 
@@ -770,6 +775,89 @@ repo, itself a downstream of MiaAI-Lab's).
   prompts diverge run to run (non-associative FP reductions across TP); verify
   with semantic/needle batteries, not exact string equality.
 
+## deepseek-v4.1-flash-1214-flare-tp4-1m-weightless (shipped production arm)
+
+| | |
+|:--|:--|
+| Recipe | `recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` |
+| Runtime | `flare-glp` — `plugins/flare_glp_runtime.py`: stock Hyperflare `flare` behind the Rust `flare-glp-proxy` model-alias proxy |
+| Plugin | Out-of-tree; [install and enable it](FLARE-GLP-PLUGIN-INSTALL.md) on the host that runs sparkrun before the first boot |
+| Model | [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) at `1589ebaa…` for runtime-cache identity; serves the published `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` TP=4 GLP core at `94496e4a…` |
+| Second name | `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`, the same loaded core with the GLP-L40 spec-v3 vector (layers 1-30) applied per request at `steering_scale=1.0` |
+| Topology | TP=4, four GB10 nodes, one rank per node, switched ConnectX-7 RoCEv2 |
+| Context / concurrency | 1,048,576-token scheduler ceiling; `max_num_seqs: 16` and `kv_cache_limit: 10485760` (nominally 81,920 KV pages; 2026-12-21 production boot self-limited to 81,009 pages `limited by memory`) |
+| Engram | disk-backed table, `embedding_table_cache_size: 20GiB`, resident scales (`1.4 GiB` host RAM per rank), one worker |
+| Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc` — digest-pinned public arm64 serving image |
+| Tags | `fast`, `large_context`, `lcg_favorite`, `reasoning`, `agent`, `vision`, `tools`, `uncensored` |
+| License | MIT for the DeepSeek-V4.1-Flash-1214 base, the littlecedar core, and the msuiche GLP-L40 vector (vector repo HF-gated `auto`); provenance in LITTLECEDAR-HYPERFLARE-GLP.md |
+| Status | **Shipped production arm** (`🌲 lcg_favorite`). |
+
+The GLP-L40 vector is a cyber-refusal ablation, not a general uncensored model, and its Hugging Face repo is `gated: auto`, so a cache miss requires an accepted Hugging Face token.
+
+**What it serves.** One prepared TP=4 Flare core under two model names: stock
+`deepseek-ai/DeepSeek-V4.1-Flash-1214` (`steering_scale=0.0`) and
+GLP-steered `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`
+(`steering_scale=1.0`, GLP-L40 spec-v3 vector, layers 1-30), with PrefixHistory
+cache isolation by `core_parameters`.
+
+**Defaults.** `embedding_table_storage: disk`,
+`embedding_table_cache_size: 20GiB`, `embedding_table_resident_scales: true`,
+`embedding_table_workers: 1`, `max_num_seqs: 16`, and
+`kv_cache_limit: 10485760` (nominally 10,485,760 tokens = 81,920 KV pages; the
+2026-12-21 production boot self-limited to 81,009 pages). The plugin renders
+`--embedding-table-cache-size 20GiB`, `--max-concurrency 16`, and
+`--kv-cache-limit 10485760`.
+
+**Measured evidence.**
+- Production boot at the shipped configuration (2026-12-21,
+  `head:~/benchmarks/flare-prod-20261221/launch.log`): all four ranks reported
+  KV allocation 81,009 pages / 10,369,152 tokens (`limited by memory`) and
+  minimum MemAvailable 7.213 / 7.720 / 7.700 / 7.682 GiB on .31-.34, below the
+  8.1469 GiB production-floor reference; SwapFree unchanged, no OOM/restart,
+  earlyoom active. This is one boot+smoke, not a steady-state throughput sweep;
+  see [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md#shipped-production-boot-2026-12-21).
+- Deterministic Engram row-cache profile (8,388,608-token KV cap): 20 GiB warm
+  steady hit rate 99.63%, min MemAvailable 9.18 GiB (above the 8.15 GiB
+  production floor); see
+  [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md).
+- Recorded dual-name routes, quality, and refusal evidence (2026-12-19,
+  `rcpt-383d7f021a7c`) and the t28 row-cache sweep are in
+  [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md#quality-routes-and-refusal-evidence);
+  the steered name's refusal anomalies remain recorded.
+- Architecture, image/core provenance, and compatibility patches are in
+  [`LITTLECEDAR-HYPERFLARE-GLP.md`](LITTLECEDAR-HYPERFLARE-GLP.md); the
+  operator runbook is
+  [littlecedar/hyperflare-inference docs/flare-dsv41-weightless.md](https://github.com/littlecedar/hyperflare-inference/blob/main/docs/flare-dsv41-weightless.md).
+
+**Run it.**
+
+```bash
+sparkrun run recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml
+```
+
+## deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe (debloated production arm)
+
+| | |
+|:--|:--|
+| Recipe | `recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe.yaml` |
+| Runtime | `flare-glp` — same stack, pins, mods, and defaults as the `-weightless` arm |
+| Names | `deepseek-ai/DeepSeek-V4.1-Flash-1214` (unsteered) and `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` (GLP-steered) |
+| Topology | TP=4, four GB10 nodes, one rank per node |
+| Memory | `embedding_table_cache_size: 20GiB`, `memory_limit: "-7.9GiB"`, `kv_cache_limit: 10485760` (81,920 KV pages), `max_num_seqs: 16` |
+| Status | **Production serve recipe** for hosts without the stock DGX desktop and non-serving bloat. |
+
+The `-debloat-safe` recipe is a faithful clone of the default `-weightless`
+arm except for its description and this documentation. It is the production
+serve for the debloated `.31`–`.34` nodes, whose measured min MemAvailable is
+7.468–7.861 GiB with all 81,920 KV pages admitted and `memory_limit: "-7.9GiB"`.
+The default `-weightless` recipe remains the reference for hosts running the
+full stock desktop until its memory defaults are retuned; see
+[`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md#shipped-production-boot-2026-12-21).
+
+```bash
+sparkrun run recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe.yaml
+```
+
 ## The vendored adapter set
 
 **What it is.** The ds4/knapcio production arm serves DeepSeek-V4.1-Flash-1017 through a third-party
@@ -1121,7 +1209,7 @@ inference code (see the fork's `tools/dsv41/ATTRIBUTION.md`). Checkpoint: the
 
 | | |
 |:--|:--|
-| Recipe | `recipes/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml` |
+| Recipe | `attic/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml` — retired by ranked conservation retirement (2026-12-21) |
 | Model | [`ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF`](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF) pinned `54229d38` — card MIT (the base model's license) |
 | Engine | llama.cpp `llama-server`; image `ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333…` — the **digest is the pin**, the tag is only a readable label (the `-cu130` form has never existed in GHCR — `manifest unknown`; a first draft of this arm invented that suffix. Use the bare `upstream-b80ec40` tag). The `ghcr.io/` host is load-bearing: the bare `littlecedar/…` ref resolves to Docker Hub, which answers `no such manifest` (re-measured 2026-11-10), so the `container:` line carries it. Re-resolve by digest, and boot receipts must record both the digest and the resolved image id |
 | Weights | 763.2 B params overall, 551.9 B in the transformer. 192 of 384 routed experts per layer removed by RCO; the surviving 192 keep the IQ2_XXS build's per-tensor types — 72.12 GB on disk, **1.05 bpw** against the original transformer (card's arithmetic; retained parameters average 2.06 bpw) |
@@ -2896,11 +2984,11 @@ writing the short name into the recipe, which the launcher cannot resolve to a c
 Register the closed-loop cell as the item's pre-registered measurement before requesting a boot;
 otherwise verifying leases the four nodes and records nothing.
 
-## zz-deepseek-v4.1-flash-1017-weightless-tp4-1m (authored 2026-11-20, never booted)
+## zz-deepseek-v4.1-flash-1017-weightless-tp4-1m (retired to attic 2026-12-21; never booted)
 
 | | |
 |:--|:--|
-| Recipe | `recipes/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml` |
+| Recipe | `attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml` — retired by ranked conservation retirement (2026-12-21) |
 | Engine | spark-ds41f's patched vLLM (641 active patches at `1107`, TileLang kernels, rebuilt NCCL 2.30.7, sparknet one-shot RoCE collectives), `runtime: vllm` → `vllm-distributed` |
 | Model | [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) at `1bae0e10` — the revision the steering vector was derived against |
 | Second name | `deepseek-v4.1-flash-weightless`, the same weights with the GLP vector projected out of the residual stream **per request** |
@@ -3626,6 +3714,39 @@ The shortlist's A/B rules are this lane's own (§12.16): alternate arms A/B/A/B,
 bench call, assert `/v1/models` per boot, pre-register the target cell and falsifier, three boots per
 arm for anything quoted, and hold the shipped pool/pin constant across arms.
 
+## Declined updates
+
+### Update finding `3e3f6fa5e789` — `patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF` (declined 2026-12-20)
+
+The `D:newer-quantisation` finding proposes replacing the top-level `model:` of
+`recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` with
+`patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF` (observed
+HF API sha `aba09e51233d7c586780865728ec265923fe2fd0`, lastModified
+2026-12-19T20:55:29Z, MIT). It is **not adopted** — it is a 7-shard IQ1_M
+llama.cpp pack for a custom tiered-expert fork, not a newer quantization the
+lane can serve:
+
+- **runtime mismatch** — the repo carries `DeepSeek-V4.1-Flash-1214-128GB-384E-A384g-IQ1_M-00001..00007-of-00007.gguf`
+  plus `dspark-...Q8_0.gguf` and `mmproj-...bf16.gguf` for
+  `patrickbdevaney/llama.cpp` branch `v41-384-tiered` @ `40b326ae2c89`, with
+  tiered experts aimed at Jetson Thor. The lane arm is a `flare-glp` TP=4
+  runtime with no image or arm for that fork, so the pack cannot be served here.
+- **not a newer base quant** — the pack is derived from the same base revision
+  already pinned; the recipe's top-level model/revision
+  (`deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaad349c28fa53ee02584ff0b48c1728522`)
+  is only the runtime-cache leaf and served metadata, while the serving weights
+  come from `flare_glp.source`
+  (`littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` @ `94496e4adea3256a4b9f873fb67c5539b202fe20`).
+- **receipt and contract** — swapping the top-level model would break the
+  runtime-cache-leaf/published-source contract and orphan the 2026-12-19
+  measured receipt.
+
+`recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` is
+unchanged. An archival tombstone at
+[`attic/ds4/zz-declined-patrickbdevaney-deepseek-v4.1-flash-1214-128gb-384e-iq1m-gguf.yaml`](../../attic/ds4/zz-declined-patrickbdevaney-deepseek-v4.1-flash-1214-128gb-384e-iq1m-gguf.yaml)
+records the declined repo and finding identity so the update census skips the
+repo; it is not a runnable arm and must not be booted.
+
 ## Quality benchmarks
 
 `recipes/ds4/benchmarks/` holds the quality comparison of the two live cluster
@@ -3634,6 +3755,30 @@ a harness, not a recipe. Headline: **parity within noise** (house 36/37 both,
 hard tier 17/18 both, same single failure). Method and caveats in
 [`benchmarks/README.md`](benchmarks/README.md); published reference scores for the
 unquantized model in [`benchmarks/REFERENCE-SCORES.md`](benchmarks/REFERENCE-SCORES.md).
+
+## Declined updates
+
+### Update finding `acca7b367868` — `cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw` (declined 2026-12-20)
+
+The `D:newer-quantisation` finding proposes repinning
+`recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` from
+`deepseek-ai/DeepSeek-V4.1-Flash-1214` to
+`cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw`. It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| checkpoint identity | the candidate is an experimental, under-evaluation REAP K=192 derivative (384 → 192 routed experts per layer, vision dropped, 7-domain calibrated) in EXL3 3.28 bpw format, and it additionally requires source FP8 Engram shards. It is not a drop-in newer quantisation of the pinned weights. |
+| runtime support | the target recipe is not an EXL3 arm: it serves the pinned `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` TP=4 core from `flare_glp.source` plus the `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` steering vector through `flare-glp`, and its top-level `model`/`model_revision` are runtime-cache and served-metadata selectors rather than the served weights. There is no live in-tree ds4 EXL3 loader lane (the retired EXL3/vLLM material is under `attic/ds4/`). |
+| `flare-glp` compatibility | swapping in the candidate would break the published FLARE core, the GLP vector pairing, the trust files, the dual-name served aliases (`deepseek-ai/DeepSeek-V4.1-Flash-1214` and `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`), and existing receipts. The candidate has no `flare-glp` loader or compatible steering pairing. |
+| revision pin | the finding carries no resolved 40-character `model_revision`, so none is pinned. |
+
+`recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` is unchanged:
+`model: deepseek-ai/DeepSeek-V4.1-Flash-1214`,
+`model_revision: 1589ebaad349c28fa53ee02584ff0b48c1728522`, `flare_glp.source`, the GLP pin,
+and the container digest stay exactly as they are. An archival tombstone at
+[`attic/ds4/zz-declined-cglab-org-deepseek-v4.1-flash-1214-reap192-7dom-exl3-3.28bpw.yaml`](../../attic/ds4/zz-declined-cglab-org-deepseek-v4.1-flash-1214-reap192-7dom-exl3-3.28bpw.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not
+be booted.
 
 ## Attic index
 
@@ -3651,6 +3796,7 @@ regression guards in `tests/` (via `ATTIC_DIR`), which is deliberate. Restore a 
 | `DSPARK-TP3-STUDY.md` | Feasibility study for DSpark speculative decoding at TP=3/TP=6, where the drafter's head and expert counts do not divide the TP degree. Verdict: feasible; implemented and booted 2026-09-27. |
 | `MEMORY-RECLAIM-PLAN.md` | Host-memory reclaim analysis for the EXL3 lane: the `instanttensor` load path is closed (incompatible with this checkpoint) and cache drops are not a mitigation. |
 | `PERF-ISSUES.md` | Long-context performance triage of the EXL3 1M arms: the observed collapse is the cost of a cold deep prefill, not decode starvation. |
+| `zz-declined-cglab-org-deepseek-v4.1-flash-1214-reap192-7dom-exl3-3.28bpw.yaml` | Declined-update tombstone (never booted) for finding `acca7b367868`: `cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw` was not adopted against the `flare-glp` arm; keep the live recipe unchanged. |
 | `zz-ds4-1017-main-tree-sglang.yaml` | Retired 2026-11-03 — the S0 control arm: stock main-tree SGLang `6563312`, no adapter overlay, flag-level survey vehicle. Measured NEGATIVE on the two runners tried (cutlass ÷128 geometry, triton OOM; `marlin` untried there): the 1017 did not boot in that image without the vendored padding. Its `container:` is a fleet-local tag, never published — why the file moved instead of gaining a registry pin (the publish command is in `AGENTS.md`). |
 | `zz-deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` | Retired 2026-11-18 — the picom probe arm: booted and smoke-verified 2026-11-17 (`head:~/benchmarks/picom-20261117/`), and its configuration is what the shipped picom pair carries. The contract guards now read the shipped exact arm. |
 | `zz-deepseek-v4.1-flash-exl3-tp4-1m-tensorfold-sglang.yaml` | Retired 2026-11-18 — EXL3 TensorFold TP=4 topology arm: **refused at argument validation** 2026-10-24 (task `0e1ba22adca89044_62e26734c214`, `--tp 4: DeepSeek-V4.1-Flash runs on one or two GPUs on CUDA`), so the TP=2-vs-TP=4 number cannot exist on that stack. A measured negative, not a boot. |

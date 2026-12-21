@@ -328,16 +328,21 @@ prepare/enqueue and lock-free for CI: it selects eligible queued merge jobs (ope
 and owner-eligible auto jobs, same origin only, forks refused), sequentially rebases each onto the
 predicted predecessor tip in one throwaway clone, gates the combined tree (bisecting red prefixes
 up to `max_gate_runs`, blocking a single culprit with a repair card or opening a resolver case for
-an interaction), pushes the chain with `--force-with-lease`, waits for combined checks, enqueues
-members in order with `--match-head-commit`, and persists batch membership in each member's merge
-spec with append-only `merge_batch.*` events. Ejection of one member cancels and dequeues later
-suffix members so they re-plan; when every member merges the batch records `completed`. A small
+an interaction), retains every original head under `refs/autofactory/merge-batch/`, pushes the chain
+with `--force-with-lease`, waits for combined checks, enqueues members in order with
+`--match-head-commit`, and persists batch membership in each member's merge spec with append-only
+`merge_batch.*` events. Aborting after push, ejection of one member (including the ejected PR), a
+mid-enqueue refusal or an expired lease restores affected non-merged branches to their original
+heads with `--force-with-lease` and drops the retained refs, so stacked peer commits cannot leak
+into a later single-PR merge; ejection also cancels and dequeues later suffix members so they
+re-plan. When every member merges the batch records `completed`. A small
 ready batch enqueues immediately rather than waiting for `minimumEntriesToMerge`.
 The job holds the DB-backed `merge_lock` row in two separate scopes
 (`FactoryDB.acquire_merge_lock`): PREPARE (resolve, fast path, clone, rebase, gate, push) and ADMIT
 (re-view the PR, prove the base, `gh pr merge --match-head-commit`). The CI wait runs between them
-with no lock held, so a cap above one lets a waiting merge overlap the next job's prepare while one
-prepare and one merge call stay in flight at a time. A merge that finds the lock held at prepare
+with no lock held, and merge dispatch is single-flight (other queued merge jobs wait with
+`merge_in_flight`), so no competing job overlaps a prepare or batch wait while one prepare and one
+merge call stay in flight at a time. A merge that finds the lock held at prepare
 defers with a 10 s backoff (`MERGE_LOCK_RETRY_S`); admission polls the lock for up to
 `MERGE_ADMIT_LOCK_WAIT_S` (120 s) and then defers, because the competing scope is bounded by the
 gate timeout or the merge call's 300 s. The row records the holder process
@@ -826,7 +831,9 @@ while exit 1 (findings) proceeds, so a partial census is never claimed as clean 
 one is not a failure. Findings are deduped by `sha1(check_class|recipe_path|observed_identity)`
 and landed as `source=maintenance` cards carrying `spec.updates` (key, update kind, severity,
 recommendation/decline reason, evidence, proposed change, expected delta, run id, the
-deterministic finding). A triggered pin with a resolved old -> new diff lands queued at
+deterministic finding). Check D scans the repo a recipe actually serves: for a flare-glp arm
+that is `flare_glp.source.repository`, not the top-level `model:` runtime-cache leaf, and the
+finding reason names the observed child repo. A triggered pin with a resolved old -> new diff lands queued at
 `stage=intake_repin`, where the re-pin pass promotes it when its target is a recipe YAML.
 A maintenance-source finding (quant, lint, route, or a pin whose target is a mod script or
 other non-recipe file the re-pin lane cannot validate) maintains a shipped card's health
@@ -917,7 +924,8 @@ variable is the turn allowance (`20 x 1.5^(n-1)`, cap 200). The prompt and `case
 ceilings and the remaining turns; the runner counts `turn_end` events and fails the turn past the
 allowance (omp exposes no turn cap, so the model-visible countdown is a prompt-level approximation).
 A case whose trigger no longer holds (gate approved, item retired) closes as
-`resolved`/`anomaly_cleared` without a turn. A turn-limit stop gets one tool-free
+`resolved`/`anomaly_cleared` without a turn. A `not_fixable` verdict retires the affected
+work and records `resolver.no_fix` once; a retired case is terminal on later sweeps. A turn-limit stop gets one tool-free
 finish turn, and its transcript usage is recorded as real spend. The only owner
 escalation is a turn that exhausts its own $5.00 or 4 h ceiling: that opens the tier-3
 technical escalation with every iteration's verdicts and the turn ceilings. Approval applies through the normal branch -> PR -> merge-job lane (never a

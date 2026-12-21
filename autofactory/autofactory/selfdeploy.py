@@ -224,7 +224,21 @@ def run_self_deploy(ctx: Any, *, force_reconcile: str = "") -> HandlerResult:
     # can neither hide a real update nor fence a backwards pair.
     repo_dir = Path(ctx.repo_dir) if getattr(ctx, "repo_dir", None) is not None else None
     revision = update_pending(state_dir, repo_dir, refresh=repo_dir is not None)
-    pending = fence.pending or revision.pending
+    # A marker for a stale head can remain after a restart and still drives the
+    # landed/record repair below. A path-aware revision verdict that clears a
+    # *different* target head is the one exception: docs/recipes-only advances
+    # do not launch a restart even if an older check left its marker behind.
+    revision_cleared_other_head = (
+        revision.source == "revision"
+        and not revision.pending
+        and bool(revision.target)
+        and not _same_head(deployed, revision.target)
+    )
+    pending = (
+        False
+        if revision_cleared_other_head
+        else fence.pending or revision.pending
+    )
     target = str(
         fence.main_head
         or revision.target

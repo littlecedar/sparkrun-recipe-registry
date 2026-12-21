@@ -370,7 +370,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         self.assertEqual(scheduler.limits_report()["binding"], "at_merge_lane_limit")
         self.assertEqual(scheduler.limits_report()["merge_lane"], "capped")
 
-    def test_merge_lane_cap_two_dispatches_two_and_skips_a_third(self) -> None:
+    def test_merge_lane_cap_two_still_dispatches_single_flight(self) -> None:
         jobs = [_merge_job(self.db, number) for number in (1, 2, 3)]
         store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"merge_lane_cap": 2})
@@ -382,13 +382,13 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
         report = scheduler.tick(max_dispatches=4)
 
-        self.assertEqual(len(report.support_dispatched), 2)
-        self.assertEqual(report.skipped_reasons[jobs[2].id], "at_merge_lane_limit")
-        for job in jobs[:2]:
-            self.assertIs(self.db.get_item(job.id).status, ItemStatus.RUNNING)
-        self.assertIs(self.db.get_item(jobs[2].id).status, ItemStatus.QUEUED)
+        self.assertEqual(report.support_dispatched, (jobs[0].id,))
+        for job in jobs[1:]:
+            self.assertEqual(report.skipped_reasons[job.id], "merge_in_flight")
+            self.assertIs(self.db.get_item(job.id).status, ItemStatus.QUEUED)
+        self.assertIs(self.db.get_item(jobs[0].id).status, ItemStatus.RUNNING)
 
-    def test_unlimited_merge_lane_never_refuses_ten_running(self) -> None:
+    def test_unlimited_merge_lane_dispatches_single_flight_not_ten(self) -> None:
         jobs = [_merge_job(self.db, number) for number in range(1, 11)]
         store = _view(self.path, default_global_total=16, default_support_cap=2)
         scheduler = self._scheduler(
@@ -397,23 +397,30 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
             support_handlers={Stage.BACKLOG: lambda item: None},
         )
 
-        # Absent key, then an explicit null: both are unlimited.
+        # Absent key, then an explicit null: both are unlimited, but dispatch is
+        # single-flight so the other nine queued jobs do not transition.
         for payload in ({}, {"merge_lane_cap": None}):
             store.write(payload)
             report = scheduler.tick(max_dispatches=20)
-            self.assertEqual(set(report.support_dispatched), {job.id for job in jobs})
+            self.assertEqual(len(report.support_dispatched), 1)
+            winner = report.support_dispatched[0]
             self.assertNotIn("at_merge_lane_limit", report.skipped_reasons.values())
+            for job in jobs:
+                if job.id == winner:
+                    self.assertIs(self.db.get_item(job.id).status, ItemStatus.RUNNING)
+                else:
+                    self.assertEqual(report.skipped_reasons[job.id], "merge_in_flight")
+                    self.assertIs(self.db.get_item(job.id).status, ItemStatus.QUEUED)
             limits = scheduler.limits_report()
-            self.assertEqual(limits["counts"]["merge"], 10)
+            self.assertEqual(limits["counts"]["merge"], 1)
             self.assertIsNone(limits["merge_lane_cap"])
             self.assertEqual(limits["merge_lane"], "unlimited")
-            for job in jobs:
-                self.db.transition_item(
-                    job.id,
-                    to_status=ItemStatus.QUEUED,
-                    expected_status=ItemStatus.RUNNING,
-                    actor="test",
-                )
+            self.db.transition_item(
+                winner,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                actor="test",
+            )
 
     def test_a_full_global_cap_does_not_hold_the_merge_lane(self) -> None:
         for idx in range(2):

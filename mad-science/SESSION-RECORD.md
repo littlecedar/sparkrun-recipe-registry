@@ -18057,3 +18057,125 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   `gate-19fba5568baa`; once this support item resolves that gate, its `asset_acquisition` retry
   can admit and download the checkpoint. No recipe, model source, or storage-budget file was
   edited.
+
+## 2026-12-18 — StorageRefused self-repair for LingSante-3.1-air-VL 64B MXFP4
+
+- **Triage.** Delegated `failure_triage` gate `gate-a125af04cf4d` for the pre-production
+  storage-pool refusal on `inclusionAI/LingSante-3.1-air-VL-MXFP4@be6dd27338cdb9677e11418ec62b349dfb48fb2d`:
+  admission requested 69,563,042,912 bytes against 0 unpaired bytes and 0 unpaired model credits.
+  The pool was healthy and under the 19,000,000,000,000-byte target, so the fix is ledger credit
+  from measured unreferenced-asset removals, not a cap edit; `storage-budget.json` was left
+  unchanged.
+- **Recorded removal.** Removed the retired attic arm's whole cached repo
+  `Aleph-Alpha/Kolibri-1.1` (arm `kolibri-1.1-fp8-vllm`, retired in
+  `71ea01b177641c11ac1076fa516deb627c2eed71`) with `HF_HOME=/mnt/beegfs/huggingface hf cache rm
+  model/Aleph-Alpha/Kolibri-1.1 -y` on the head; the repo was absent from active recipes, README
+  tables, factory items, holds, and boot leases. Measured `df -B1 /mnt/beegfs` used delta
+  77,555,302,400 bytes (before 13,900,744,491,008; after 13,823,189,188,608). Recorded free row
+  `storage-2e7c2d8e5868` with `--models 1` and receipt
+  `retire:kolibri-1.1-fp8-vllm@71ea01b177641c11ac1076fa516deb627c2eed71`.
+- **Headroom.** `unpaired.bytes: 77,555,302,400` exceeds the 69,563,042,912-byte request by
+  7,992,259,488 bytes, and `unpaired.models: 1` satisfies the one-model requirement.
+- **Current state.** `./autofactory/bin/autofactory storage status --json` reports
+  `pool_status: ok`, `sentinel: null`, `over_cap_finding: null`, `measured_used:
+  13,823,190,237,184` against the 19,000,000,000,000-byte target and 20,000,000,000,000-byte cap.
+  Source item `item-2dc07f70b3f9` is ready for its `pre_production` admission retry, which
+  consumes the credit and closes `storage:admit:inclusionAI/LingSante-3.1-air-VL-MXFP4`.
+
+## 2026-12-21 — StorageRefused self-repair for Mubit-Llama-3.1-8B-SecOps-CTI
+
+- **Triage.** Delegated `failure_triage` gate `gate-b3b6232f2bd7` for source item
+  `item-61f702fd5640`: asset acquisition for
+  `MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI@6cb1ed73c06222c1ba16500f7ff942a0f2f9a12a` requested
+  16,060,522,496 bytes and one model credit against 191,012,864 unpaired bytes (shortfall
+  15,869,509,632 bytes). The pool was healthy and under the 19,000,000,000,000-byte target, so
+  the fix is recorded ledger credit from measured unreferenced-asset removals, not a cap edit;
+  `storage-budget.json` was left unchanged.
+- **Consumed first row.** An earlier whole-repo free row from the same support item,
+  `Mia-AiLab/DeepSeek-V4.1-Flash-EXL3-2.9bpw` (`storage-d40afb4e420f`, 210,667,307,008 bytes and
+  one model, receipt
+  `retire:deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang@64ba41b6c916a587db06eae2e19b7845f7be6e6b`),
+  was paired whole to the admit row `storage-748e73fcd6c2` of item `item-577352fe4a58`
+  (`fdtn-ai/Foundation-Sec-1.1-8B-Instruct-Q4_K_M-GGUF`, 4,920,780,160 bytes and one model),
+  leaving the shortfall uncovered.
+- **Recorded removals.** Four measured removals recorded against this support item, all on
+  unreferenced assets absent from active recipes, pins, tracked files, running containers, holds,
+  and leases:
+  - Head `/mnt/beegfs`: `hf cache rm model/inclusionAI/Ling-3.2-air -y` for the retired attic arm
+    `ling-3.2-air-tp4-sglang@d2c0f18ceafe47b3f7e5a894cc26ddc975f6668b`; `df -B1` used delta
+    165,628,346,368 bytes (before 17,701,554,094,080; after 17,535,925,747,712); free row
+    `storage-d777c42e345f` with `--models 1` and receipt
+    `retire:ling-3.2-air-tp4-sglang@d2c0f18ceafe47b3f7e5a894cc26ddc975f6668b`.
+  - Node-34: `docker image rm` of the uncited, no-digest image
+    `oci-relay/pinned:ebcf3ccf44edc7f3ba88d6bddccf0d475a3493b242d4cd2106b1b5a5fa2d0877`;
+    `df -B1` used delta 31,156,912,128 bytes (before 3,222,933,319,680; after
+    3,191,776,407,552); free row `storage-5bfae88c07dc` with `--models 0` and receipt
+    `retire:oci-relay-pinned-ebcf3ccf@ebcf3ccf44edc7f3ba88d6bddccf0d475a3493b242d4cd2106b1b5a5fa2d0877`.
+  - Head `/mnt/beegfs`: `hf cache rm model/dealignai/Ornith-1.5-122B-UNCENSORED-NVFP4 -y` for
+    the retired attic arm
+    `zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-dflash2-sglang@e6a1c1785949cc6e1ccd8af766f0a6148f575e6b`;
+    `df -B1` used delta 75,676,778,496 bytes (before 17,535,925,747,712; after
+    17,460,248,969,216); free row `storage-fc4a86ee0df8` with `--models 1` and receipt
+    `retire:zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-dflash2-sglang@e6a1c1785949cc6e1ccd8af766f0a6148f575e6b`.
+  - Node-35: `docker image rm` of the uncited, no-digest image
+    `oci-relay/pinned:c805056f4ecc0a17f4f6d6ed483d26c14e150f61d3d14d9cfc96004eebbfb07d`;
+    `df -B1` used delta 5,177,626,624 bytes (before 2,209,116,807,168; after
+    2,203,939,180,544); free row `storage-a2b0ca304b23` with `--models 0` and receipt
+    `retire:oci-relay-pinned-c805056f@c805056f4ecc0a17f4f6d6ed483d26c14e150f61d3d14d9cfc96004eebbfb07d`.
+- **Headroom.** Current `./autofactory/bin/autofactory storage status --json` reports
+  `unpaired.bytes: 277,639,663,616`, `unpaired.models: 2`, `pool_status: ok`, `measured_used:
+  17,460,281,999,360` against the 19,000,000,000,000-byte target and 20,000,000,000,000-byte cap,
+  `sentinel: null`, and `over_cap_finding: null`. The unpaired credit exceeds the
+  16,060,522,496-byte request by 261,579,141,120 bytes and supplies the required model credit;
+  live recipe-pinned repos, the two preauthorized repos, and the 53,687,091,200-byte node floor
+  were untouched.
+- **Current state.** No recipe, model source, or storage-budget file was edited. Source item
+  `item-61f702fd5640` can requeue its `asset_acquisition` from deferred gate
+  `gate-b3b6232f2bd7`; the admit pairs the credit and closes
+  `storage:admit:MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI`.
+
+## 2026-12-21 — StorageRefused self-repair for Muse-Glimmer-1.5-30B-NVFP4
+
+- **Triage.** Delegated `failure_triage` gate `gate-8868cd82ebfa` for source item
+  `item-8e4084b3d3c7`: `asset_acquisition` for
+  `meta-models/Muse-Glimmer-1.5-30B-NVFP4@10be8b0abc62ea899ac715f7d9ad29517b203604` requested
+  17,401,429,896 bytes and one model credit against 191,012,864 unpaired bytes (shortfall
+  17,210,417,032 bytes). The pool was healthy and under the 19,000,000,000,000-byte target, so
+  the fix is ledger credit from measured unreferenced-asset removals, not a cap edit;
+  `storage-budget.json` was left unchanged.
+- **Earlier credit consumed.** The 2026-12-21 10:17 free row `storage-d40afb4e420f`
+  (210,667,307,008 bytes, one model, receipt
+  `retire:deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang@64ba41b6c916a587db06eae2e19b7845f7be6e6b`)
+  was paired to admission row `storage-748e73fcd6c2` at 10:55:50 for a 4,920,780,160-byte item,
+  leaving this source item at 0 unpaired bytes. Fresh measured credit was therefore recorded.
+- **Recorded removals.** Two assets were removed and measured this turn:
+  - `docker image rm oci-relay/pinned:ebcf3ccf44edc7f3ba88d6bddccf0d475a3493b242d4cd2106b1b5a5fa2d0877`
+    on node-32 (idle copy; the running container on node-32 uses `6159bd7f327c`, and copies remain
+    on node-30, node-31, node-33, and node-35). Measured `df -B1 /` used delta 31,156,891,648
+    bytes (before 3,213,993,771,008; after 3,182,836,879,360; available delta matched
+    31,156,891,648; node-32 free 644,193,824,768 bytes stays above the 53,687,091,200-byte
+    floor). Recorded free row `storage-65f0cc2777d1` with `--models 0` and receipt
+    `retire:oci-relay-pinned-ebcf3ccf@ebcf3ccf44edc7f3ba88d6bddccf0d475a3493b242d4cd2106b1b5a5fa2d0877`.
+  - Whole-repo `HF_HOME=/mnt/beegfs/huggingface hf cache rm model/XHToken/Spark-X2.6-4B-FP8 -y`
+    on the head, the retired explore arm `spark-x2.6-4b-fp8-sglang` (retired in
+    `c7b665ac64877f6b2ecc7295e077e9c1c87e7131`) absent from active recipes, README tables,
+    factory items, holds, and boot leases. Measured `df -B1 /mnt/beegfs` used delta ~0 bytes
+    (before 17,460,294,057,984; after 17,460,296,679,424 during concurrent pool activity; `hf`
+    reported 4.5G logical). Recorded free row `storage-dc50a515f247` with `--models 1` and
+    receipt `retire:spark-x2.6-4b-fp8-sglang@c7b665ac64877f6b2ecc7295e077e9c1c87e7131`.
+- **Shared unpaired credit.** Sibling support item `item-ae9c07381e09` also freed and recorded
+  ledger credit at 11:08: `inclusionAI/Ling-3.2-air` (165,628,346,368 bytes, one model, receipt
+  `retire:ling-3.2-air-tp4-sglang@d2c0f18ceafe47b3f7e5a894...`),
+  `dealignai/Ornith-1.5-122B-UNCENSORED-NVFP4` (75,676,778,496 bytes, one model), and idle
+  `oci-relay/pinned` image copies (31,156,912,128 and 5,177,626,624 bytes). Those rows remain
+  unpaired and are part of the pool's unpaired credit.
+- **Headroom.** `./autofactory/bin/autofactory storage status --json` reports
+  `unpaired.bytes: 308,796,555,264` across 7 unpaired rows, far above the 17,401,429,896-byte
+  request, and `unpaired.models: 3` satisfies the one-model requirement.
+- **Current state.** `pool_status: ok`, `sentinel: null`, `over_cap_finding: null`,
+  `measured_used: 17,424,726,360,064` against the 19,000,000,000,000-byte target and
+  20,000,000,000,000-byte cap. The pre-existing closed node-33 floor finding is unchanged; the
+  nodes touched here (node-30 head and node-32) remain above their floors. Source item
+  `item-8e4084b3d3c7` remains blocked only by deferred gate `gate-8868cd82ebfa`; on approval its
+  `asset_acquisition` retry can admit and download the checkpoint. No recipe, model source, or
+  `storage-budget.json` file was edited.
