@@ -133,7 +133,7 @@ second `models.entries` entry is planned and synced head→worker
 To use it, uncomment the `distribution_config` block in the recipe and point the
 entry at a repo that carries the tables (pin a revision you have vetted — an
 unvetted third-party repo is a supply-chain risk for weights read on every token).
-The launcher (`mods/tensorfold-dsv41-launcher`) reads the tables from that repo's
+The launcher (`recipes/ds4/mods/tensorfold-dsv41-launcher`) reads the tables from that repo's
 cache dir when the mod's own directory is empty. Prefer this when nodes share no
 cache and the Internet link is the bottleneck.
 

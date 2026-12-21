@@ -936,7 +936,7 @@ python3 tools/build-dsv41-combined.py --out <dir> --engram-online
 
 **Why a subdir for the tables.** The engine globs `*.safetensors` **non-recursively**
 in its Engram dir; at the repo root that glob would also walk the 39 EXL3 shards. So
-the tables live in `engram/`, and `mods/tensorfold-dsv41-launcher` prefers
+the tables live in `engram/`, and `recipes/ds4/mods/tensorfold-dsv41-launcher` prefers
 `<model_dir>/engram/`, making `model: <this repo>` sufficient (consumed by
 `recipes/ds4/deepseek-v4.1-flash-tensorfold-tp2-1m-sglang.yaml`).
 

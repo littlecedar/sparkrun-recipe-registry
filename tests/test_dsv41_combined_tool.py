@@ -29,7 +29,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOL_PATH = REPO_ROOT / "tools" / "build-dsv41-combined.py"
-LAUNCHER = REPO_ROOT / "mods" / "tensorfold-dsv41-launcher" / "launcher.py"
+LAUNCHER = REPO_ROOT / "recipes" / "ds4" / "mods" / "tensorfold-dsv41-launcher" / "launcher.py"
 COMBINED_RECIPE = (
     REPO_ROOT
     / "attic"

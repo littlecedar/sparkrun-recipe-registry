@@ -46,7 +46,7 @@ else sparkrun does for a real recipe — image and weight distribution to all fo
 nodes, the InfiniBand probe, the per-node runtime cache, readiness — is inherited
 unchanged.
 
-Same pattern, same authors, as `mods/tensorfold-dsv41-launcher` (the DSV41
+Same pattern, same authors, as `recipes/ds4/mods/tensorfold-dsv41-launcher` (the DSV41
 TensorFold lane) and `recipes/ds4/mods/dsv41-sglang-overlay` (the knapcio lane):
 a `runtime: sglang` recipe whose command is a Python shim, no out-of-tree
 sparkrun plugin.
