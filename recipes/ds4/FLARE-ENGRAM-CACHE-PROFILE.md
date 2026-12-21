@@ -18,13 +18,14 @@ earlier split impact and profile-only notes.
 | `embedding_table_resident_scales` | `true` | t40 retained |
 | `embedding_table_workers` | `1` | t40 retained (changed from 4) |
 | `embedding_table_cache_size` | `20GiB` | 2026-12-21 warm-reuse sweep |
-| `kv_cache_limit` | `10485760` tokens (81,920 KV pages nominal) | requested; 2026-12-21 production boot self-limited to 81,009 pages `limited by memory` |
+| `kv_cache_limit` | `10485760` tokens (81,920 KV pages nominal) | requested; 2026-12-21 production boot (before `memory_limit`) self-limited to 81,009 pages `limited by memory` |
+| `memory_limit` | `"-7.9GiB"` | explicit Flare host reserve replaces the implicit 8.1469 GiB reserve + 64 MiB headroom, freeing ~252.8 MiB to cover the 84-92 MiB KV shortfall and admit nominal 81,920 pages; not yet booted at this reserve |
 | `max_num_seqs` | `16` | current recipe default |
 
 The 18 GiB and 20 GiB profile legs were measured with an 8,388,608-token KV cap. The
-shipped 10,485,760-token cap was later booted in production: the engine self-limited
-KV to 81,009 pages (10,369,152 tokens), and per-rank minimum MemAvailable was
-7.213-7.720 GiB, below the 8.1469 GiB production-floor reference; see
+shipped 10,485,760-token cap was later booted in production without `memory_limit`:
+the engine self-limited KV to 81,009 pages (10,369,152 tokens), and per-rank minimum
+MemAvailable was 7.213-7.720 GiB, below the 8.1469 GiB production-floor reference; see
 [Shipped production boot (2026-12-21)](#shipped-production-boot-2026-12-21). Every
 sweep and the production boot below used image digest
 `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc`
@@ -89,16 +90,20 @@ head.
   auto-reduced KV to 118,328 pages and 3,582 snapshot slots because of memory; the
   18/20GiB legs planned 65,536 pages `limited by token limit`.
 - **Shipped recipe and production boot (2026-12-21).** The recipe ships `20GiB` cache,
-  `kv_cache_limit: 10485760`, `max_num_seqs: 16`, and the t40-retained settings
-  (`disk`, resident scales true, one worker). The production boot recorded in
-  `head:~/benchmarks/flare-prod-20261221/launch.log` self-limited KV to 81,009 pages /
-  10,369,152 tokens (`limited by memory`, 911 pages below the nominal 81,920-page cap)
-  and measured per-rank minimum MemAvailable 7.213 / 7.720 / 7.700 / 7.682 GiB on
-  .31-.34, all below the 8.1469 GiB production-floor reference by 0.43-0.93 GiB
-  (node-31 lowest). SwapFree was unchanged, no OOM or restart occurred, and earlyoom
-  stayed active. This is one production boot+smoke, not a steady-state sweep:
-  throughput and latency at the shipped configuration were not measured, and the
-  boot did not run the C4 profile. The earlier 20GiB/8M-KV leg measured 9.1769 GiB
+  `kv_cache_limit: 10485760`, `memory_limit: "-7.9GiB"`, `max_num_seqs: 16`, and the
+  t40-retained settings (`disk`, resident scales true, one worker). The production boot
+  recorded in `head:~/benchmarks/flare-prod-20261221/launch.log` predates `memory_limit`
+  and self-limited KV to 81,009 pages / 10,369,152 tokens (`limited by memory`, 911
+  pages below the nominal 81,920-page cap) because Flare's implicit 8.1469 GiB reserve
+  plus 64 MiB headroom left the KV budget 84-92 MiB short. The explicit 7.9 GiB reserve
+  frees ~252.8 MiB of admission budget (~92 MiB more actual RAM, ~161 MiB slack) to
+  admit the nominal 81,920 pages / 10,485,760 tokens; the new default has not been
+  re-booted. The recorded boot measured per-rank minimum MemAvailable 7.213 / 7.720 /
+  7.700 / 7.682 GiB on .31-.34, all below the 8.1469 GiB production-floor reference by
+  0.43-0.93 GiB (node-31 lowest). SwapFree was unchanged, no OOM or restart occurred,
+  and earlyoom stayed active. This is one production boot+smoke, not a steady-state
+  sweep: throughput and latency at the shipped configuration were not measured, and
+  the boot did not run the C4 profile. The earlier 20GiB/8M-KV leg measured 9.1769 GiB
   minimum; historical shipped-state notes in the t28/t40/t41 sections remain
   provenance.
 - **RAM settings (t40).** Resident scales true cost ~1.43 GiB and roughly halved
@@ -138,6 +143,13 @@ image
 The rendered command carried `--max-concurrency 16 --kv-cache-limit 10485760
 --embedding-table-cache-size 20GiB --embedding-table-resident-scales` and the
 rest of the recipe defaults.
+
+This boot predates `memory_limit: "-7.9GiB"` and used Flare's implicit host reserve
+(8.1469 GiB plus 64 MiB headroom), which left the KV admission budget 84-92 MiB short
+of the nominal 81,920 pages. The shipped explicit 7.9 GiB reserve frees ~252.8 MiB of
+admission budget (~92 MiB more actual RAM, leaving ~161 MiB slack) and is expected to
+admit 81,920 pages / 10,485,760 tokens; no boot at the new reserve was recorded for
+this document.
 
 All four ranks reported
 `Plan cache. per GPU: ... KV target 10485760 tokens · 81009 KV pages · 2453 shared snapshot slots ...`,
@@ -222,7 +234,7 @@ Receipt: `head:~/benchmarks/flare-prod-20261221/launch.log`.
   within-cell spread are retained in raw per-run values; a single noisy screen is
   not treated as a winner. `embedding_table_storage: hybrid` was not booted because
   geometry makes a safe promotion infeasible; full `ram` storage, prefetch changes,
-  and `memory_limit` changes were not tested.
+  and the shipped `memory_limit: "-7.9GiB"` reserve change were not tested.
 
 ## Deterministic C4 row-cache profile
 

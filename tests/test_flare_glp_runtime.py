@@ -546,6 +546,14 @@ class ConfigValidationTests(unittest.TestCase):
         for bad in (0, "0", -1, "8M", "8m", "8388608.0", True, " 8388608"):
             self.assertInvalid("kv_cache_limit", kv_cache_limit=bad)
 
+    def test_memory_limit_negative_reserve_renders_on_all_ranks(self):
+        recipe = FakeRecipe(defaults=glp_defaults(memory_limit="-7.9GiB"), mode="cluster")
+        for rank in (0, 1):
+            _, _, flare, _ = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, rank)
+            )
+            self.assertIn("--memory-limit=-7.9GiB", flare)
+
     def test_embedding_table_storage_ram_conflicts(self):
         self.assertInvalid(
             "embedding row cache requires disk table storage",
@@ -625,6 +633,7 @@ class RecipeMigrationTests(unittest.TestCase):
             "embedding_table_resident_scales: true",
             "embedding_table_workers: 1",
             "max_num_seqs: 16",
+            "memory_limit: \"-7.9GiB\"",
             "kv_cache_limit: 10485760",
             "offline: true",
             "prestaged: true",

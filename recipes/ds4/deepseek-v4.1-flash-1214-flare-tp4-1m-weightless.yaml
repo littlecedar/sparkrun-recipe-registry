@@ -82,6 +82,9 @@ defaults:
   embedding_table_resident_scales: true
   embedding_table_workers: 1
   max_num_seqs: 16
+  # Negative value is Flare's host RAM reserve; the implicit reserve is larger
+  # and leaves KV admission short of the cap.
+  memory_limit: "-7.9GiB"
   # 10,485,760 tokens = 81,920 KV pages, matching the previous c10 KV capacity.
   kv_cache_limit: 10485760
   served_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214
