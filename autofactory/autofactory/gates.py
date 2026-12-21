@@ -1481,16 +1481,25 @@ def self_repair_item(
         )
         return db.get_item(refreshed.id) or refreshed
 
-    refreshed = db.update_item(
-        refreshed.id, expected_version=refreshed.version, spec=spec
-    )
-    for gate in _live_technical_gates(db, refreshed.id):
+    live = _live_technical_gates(db, refreshed.id)
+
+    def _has_live_delegate(gate: Any) -> bool:
         handling = _details(gate).get("agent_handling")
-        if (
+        return (
             isinstance(handling, Mapping)
             and str(handling.get("support_item_id") or "")
             and not _needs_retry(gate)
-        ):
+        )
+
+    if live and all(_has_live_delegate(gate) for gate in live):
+        # Every technical gate already waits on its support child: a repeated
+        # watch pass must not rewrite the item spec or bump its version.
+        return refreshed
+    refreshed = db.update_item(
+        refreshed.id, expected_version=refreshed.version, spec=spec
+    )
+    for gate in live:
+        if _has_live_delegate(gate):
             continue
         _delegate_self_repair(db, refreshed, gate, text=text, actor=actor, now=now)
     return db.get_item(refreshed.id) or refreshed

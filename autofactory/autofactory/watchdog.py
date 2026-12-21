@@ -108,7 +108,7 @@ ANEDA_FATAL_LINES: tuple[FatalLine, ...] = (
     # shape after the name is a terminal (plan section 4).
     FatalLine(
         "EngineStart",
-        r"\b(?:NCCL|CUDA)\b[^\n]*\b(?:error|failure|failed|unhandled|timeout|abort|"
+        r"\b(?:NCCL|CUDA)\b[^\n]{0,200}?\b(?:error|failure|failed|unhandled|timeout|abort|"
         r"not available|invalid)\b",
         "aneda engine start (plan section 4)",
     ),
@@ -132,6 +132,8 @@ def fatal_line_match(text: str, *, runtime: str | None = None) -> FatalLine | No
     see the runtime (the streamed daemon, the in-container probe) matches only
     the ``any`` entries, each of which is a literal terminal on its own.
     """
+    if is_config_echo(text):
+        return None
     aneda = str(runtime or "").strip().lower() == "aneda"
     for entry, compiled in _ANEDA_FATAL_RES:
         if entry.scope == "aneda" and not aneda:
@@ -139,6 +141,17 @@ def fatal_line_match(text: str, *, runtime: str | None = None) -> FatalLine | No
         if compiled.search(text):
             return entry
     return None
+
+
+# SGLang prints its whole ServerArgs dataclass on one line. Fields such as
+# device='cuda' and a *_timeout pair otherwise satisfy a cross-field match on
+# a healthy boot (run-35953d9edc34, 2026-12-21 10:10:47).
+_CONFIG_ECHO_RE = re.compile(r"(?:^|\]\s*)server_args=ServerArgs\(")
+
+
+def is_config_echo(text: str) -> bool:
+    """True for an engine's one-line config dump, which is never fatal."""
+    return bool(_CONFIG_ECHO_RE.search(text))
 
 
 # One shared fatal-evidence pattern: the in-container probe grep, the logging

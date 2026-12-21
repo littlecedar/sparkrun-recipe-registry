@@ -357,6 +357,45 @@ class RunnerTests(unittest.TestCase):
             "the timed-out run must free the single worker",
         )
 
+    def test_a_long_watch_pass_does_not_block_the_fence_guard_tasks(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def _watch(_ctx):
+            release.wait(5.0)
+            return HandlerResult("ok", "watch")
+
+        self.db.ensure_scheduled_task("watch", "watch", interval_s=300, timeout_s=60)
+        self.db.ensure_scheduled_task(
+            "fence-keepalive", "fence-keepalive", interval_s=60, timeout_s=60
+        )
+        self.db.ensure_scheduled_task(
+            "gap-sweep", "gap-sweep", interval_s=60, timeout_s=60
+        )
+        registry = {
+            "watch": _watch,
+            "fence-keepalive": lambda _ctx: HandlerResult("ok", "healthy"),
+            "gap-sweep": lambda _ctx: HandlerResult("ok", "swept"),
+        }
+        runner = self._runner(lambda: registry)
+        started = runner.pass_due()
+        self.assertIn("watch", started)
+        self.assertTrue(
+            wait_for(
+                lambda: self.db.get_scheduled_task("fence-keepalive").last_outcome
+                == "ok",
+                timeout=2.0,
+            ),
+            "a watch pass must not blind the fence keepalive",
+        )
+        self.assertTrue(
+            wait_for(
+                lambda: self.db.get_scheduled_task("gap-sweep").last_outcome == "ok",
+                timeout=2.0,
+            ),
+            "a watch pass must not delay the gap sweep",
+        )
+
     def test_backoff_is_60_120_240_capped_at_the_interval(self) -> None:
         self.assertEqual(backoff_s(1, 3600), 60.0)
         self.assertEqual(backoff_s(2, 3600), 120.0)

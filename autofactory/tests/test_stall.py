@@ -429,6 +429,26 @@ class SupervisorTests(unittest.TestCase):
             stage=Stage.FIT_ASSESSMENT,
             status=ItemStatus.QUEUED,
         )
+        watch = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="watch decision on a queued card",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.create_stage_run(
+            item_id=watch.id,
+            stage=Stage.WATCH,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            run_id="run-watch",
+            run_kind="watch",
+        )
+        left = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="left running",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
         self.db.create_stage_run(
             item_id=left.id,
             stage=Stage.FIT_ASSESSMENT,
@@ -437,10 +457,11 @@ class SupervisorTests(unittest.TestCase):
             run_id="run-left",
         )
         self.rt.supervise_stalls(now=time.time() + 120.0)
-        # A review runs while its card stays queued; only a dispatching stage's
-        # open run is a phantom.
+        # A review or watch decision runs while its card stays queued; only a
+        # dispatching stage's open run is a phantom.
         self.assertEqual(self.db.get_stage_run("run-review").status, "running")
         self.assertEqual(self.db.get_stage_run("run-legacy").status, "running")
+        self.assertEqual(self.db.get_stage_run("run-watch").status, "running")
         closed = self.db.get_stage_run("run-left")
         self.assertEqual(closed.status, "interrupted")
         self.assertEqual(closed.error_class, "item_left_running")
