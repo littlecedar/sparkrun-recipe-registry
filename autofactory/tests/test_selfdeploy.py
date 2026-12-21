@@ -13,8 +13,10 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import time
+from typing import Callable
 import unittest
 from unittest import mock
 
@@ -81,12 +83,13 @@ class SelfDeployTests(unittest.TestCase):
         deployed: str = DEPLOYED,
         script: Path | None = None,
         cfg: SelfDeployConfig | None = None,
+        repo_dir: Path | None = None,
     ) -> ScheduledContext:
         self.pause["paused"] = paused
         return ScheduledContext(
             db=self.db,
             state_dir=self.root,
-            repo_dir=None,
+            repo_dir=repo_dir,
             remote="origin",
             base_branch="main",
             deployed_head=deployed,
@@ -98,6 +101,40 @@ class SelfDeployTests(unittest.TestCase):
             or SelfDeployConfig(deploy_script=str(script or self.script)),
             deploy_runner=child,
         )
+
+    def _repo_with_commits(
+        self,
+    ) -> tuple[Path, str, Callable[[str, str], str]]:
+        origin = self.root / "origin.git"
+        work = self.root / "git-work"
+        subprocess.run(
+            ["git", "init", "--quiet", "--bare", "--initial-branch=main", str(origin)],
+            check=True,
+        )
+        subprocess.run(["git", "clone", "--quiet", str(origin), str(work)], check=True)
+        for key, value in (("user.name", "t"), ("user.email", "t@local")):
+            subprocess.run(["git", "-C", str(work), "config", key, value], check=True)
+
+        def commit(path: str, text: str) -> str:
+            target = work / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+            subprocess.run(["git", "-C", str(work), "add", path], check=True)
+            subprocess.run(
+                ["git", "-C", str(work), "commit", "--quiet", "-m", path], check=True
+            )
+            subprocess.run(
+                ["git", "-C", str(work), "push", "--quiet", "origin", "main"], check=True
+            )
+            return subprocess.run(
+                ["git", "-C", str(work), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+
+        initial = commit("autofactory/autofactory/code.py", "x = 1\n")
+        return work, initial, commit
 
     def _pending(self) -> None:
         write_deploy_pending(self.marker, DEPLOYED, MAIN, "2026-12-11T00:00:00Z")
@@ -286,6 +323,57 @@ class SelfDeployTests(unittest.TestCase):
             self.assertEqual(result.outcome, "in_sync")
             self.assertIn("no pending update", result.detail)
         self.assertEqual(child.calls, [])
+
+    def test_docs_only_advance_is_in_sync_without_restart_and_keeps_provenance(self) -> None:
+        work, deployed, commit = self._repo_with_commits()
+        docs = commit("README.md", "docs only\n")
+        self._record(deployed)
+        child = _Launcher()
+        result = run_self_deploy(
+            self._ctx(paused=False, deployed=deployed, child=child, repo_dir=work)
+        )
+        self.assertEqual(child.calls, [])
+        self.assertEqual(result.outcome, "in_sync")
+        self.assertIn("no pending update", result.detail)
+        self.assertIn(deployed[:12], result.detail)
+        self.assertEqual(
+            json.loads((self.root / "deploy-state.json").read_text())["deployed_head"],
+            deployed,
+        )
+        cache = json.loads((self.root / "deploy-remote-main.json").read_text())
+        self.assertEqual(cache["deployed_head"], deployed)
+        self.assertEqual(cache["main_head"], docs)
+        self.assertFalse(cache["pending"])
+        self.assertIn("no deploy-relevant", cache["reason"])
+
+    def test_stale_marker_for_docs_only_advance_does_not_launch(self) -> None:
+        work, deployed, commit = self._repo_with_commits()
+        docs = commit("recipes/explore/example.yaml", "recipe: true\n")
+        self._record(deployed)
+        write_deploy_pending(
+            self.marker, deployed, docs, "2026-12-21T00:00:00Z"
+        )
+        child = _Launcher()
+        result = run_self_deploy(
+            self._ctx(deployed=deployed, child=child, repo_dir=work)
+        )
+        self.assertEqual(child.calls, [])
+        self.assertEqual(result.outcome, "in_sync")
+
+    def test_deploy_relevant_advance_launches_deploy_and_records_heads(self) -> None:
+        work, deployed, commit = self._repo_with_commits()
+        code = commit("autofactory/autofactory/code.py", "x = 2\n")
+        self._record(deployed)
+        child = _Launcher()
+        result = run_self_deploy(
+            self._ctx(paused=False, deployed=deployed, child=child, repo_dir=work)
+        )
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(result.outcome, "ok")
+        state = self._state()
+        self.assertEqual(state["head"], code)
+        self.assertEqual(state["old_head"], deployed)
+        self.assertIn(f"({deployed[:12]}->{code[:12]})", result.detail)
 
     def test_a_cleared_marker_with_a_stale_record_still_deploys(self) -> None:
         """The 05:36 window cleared the marker before the head was recorded."""

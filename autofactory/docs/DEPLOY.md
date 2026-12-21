@@ -116,7 +116,10 @@ A deploy restart is not the only way the deployed checkout and `origin/main` can
 fix merges while the daemon keeps running, nothing stopped the old code from dispatching the next
 item. One small state file closes that gap: the deploy command clears it after a proven activation,
 the daemon's own ten-minute `deploy-check` scheduled task raises it, and the deploy command is still
-the only writer that clears it.
+the only writer that clears it. An advance needs a deploy only when it changes
+`autofactory/autofactory/**`, `autofactory/bin/**`, `autofactory/systemd/**`,
+`autofactory/pyproject.toml` or `autofactory/uv.lock`; docs/recipes-only advances keep the recorded
+deployed head as the true code identity and clear the pending comparison without a restart.
 
 | File | Writer | Contents |
 |---|---|---|
@@ -128,10 +131,14 @@ the only writer that clears it.
 (`interval_s=600`, `timeout_s=120`, due at startup; a row still at the old 3600 s seed migrates
 once). It compares the daemon's pinned code identity
 (`AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`) with `git ls-remote origin refs/heads/main` and
-checks that the serving worktree is clean. A dirty worktree or a head that is not `origin/main`
-raises the marker and finishes `behind`; an unreachable origin or unknown worktree finishes
-`unknown` and changes nothing. When the heads match, the marker is cleared only on evidence that
-changed since it was raised (a new process signature, or different heads). The check has its own
+checks that the serving worktree is clean. A dirty worktree, or a deploy-relevant path changing
+between the deployed head and `origin/main`, raises the marker and finishes `behind`; a
+docs/recipes-only advance finishes `in_sync`, clears any pending marker as `no_deploy_change`, and
+keeps the recorded deployed head. Path proof diffs `deployed..origin/main` locally and runs one
+bounded `git fetch origin refs/heads/main` when the target object is missing; an unprovable scope
+fails closed as `behind`. An unreachable origin or unknown worktree finishes `unknown` and changes
+nothing. When the heads match, the marker is cleared only on evidence that changed since it was
+raised (a new process signature, or different heads). The check has its own
 worker, and a per-task timeout keeps a slow `ls-remote` from stalling the tick; while a deploy
 window is live it refuses and leaves the marker alone. Disabling the task stops new raises; an
 existing pending marker keeps refusing.
@@ -143,8 +150,9 @@ The manual path still exists for an operator:
 ```
 
 It compares the recorded `deploy-state.json` head with the remote and prints one line:
-`deploy check: up to date (deployed <sha> = origin/main)` (exit 0),
-`deploy check: update pending (deployed <sha>, main <sha>)` (exit 1), or
+`deploy check: up to date (deployed <sha> = origin/main)` or
+`deploy check: no deploy pending (deployed <sha>, main <sha>)` for a docs/recipes-only advance
+(exit 0), `deploy check: update pending (deployed <sha>, main <sha>)` (exit 1), or
 `deploy check: cannot prove: <error>` (exit 2). A missing or malformed `deploy-state.json` writes an
 error marker before exiting 2, so the fence fails closed rather than open; a remote-lookup failure
 leaves any existing marker untouched and invents none, so a GitHub blip cannot fence the factory.
@@ -174,14 +182,19 @@ script's own pause covers the drain and restores the state it found (see OPERATI
 `autofactory.deploy.update_pending(state_dir, repo_dir, refresh=...)` is the only comparison:
 `deploy check`, `deploy update`, `GET /api/status` (`update_pending`), the health banner, the web
 badge and the queue viewer all read it. Its result is `{pending, deployed, target, source,
-checked_at, reason}` where `source` is `revision` (the recorded head against `origin/main`),
-`marker` (the revision check failed, the marker says pending), or `none` (with a reason).
+checked_at, reason}` where `pending` is true only for a deploy-relevant path change and `source` is
+`revision` (the recorded head against `origin/main`), `marker` (the revision check failed, the
+marker says pending), or `none` (with a reason). A docs/recipes-only advance reports
+`pending=false`, keeps `deployed` as the true code identity, and carries the non-deploy reason;
+`deploy-state.json` is never rewritten to the docs head.
 
-`refresh=True` runs a bounded `git ls-remote` (`REMOTE_TIMEOUT_S`, 15 s) and updates
-`deploy-remote-main.json` with the remote tip and the verdict against the recorded deployed head;
-`refresh=False` reads only that cache, so a request path never shells out to git or stalls on the
-network while keeping the same ahead/behind answer (a rolled-back remote stays not-pending, and a
-cache written for another deployed head is stale rather than a pending claim). The cache is filled
+`refresh=True` runs a bounded `git ls-remote` (`REMOTE_TIMEOUT_S`, 15 s), classifies
+`deployed..origin/main` by changed paths (one bounded fetch when the target object is missing), and
+updates `deploy-remote-main.json` with the remote tip and the verdict against the recorded deployed
+head; `refresh=False` reads only that cache, so a request path never shells out to git or stalls on
+the network while keeping the same ahead/behind/path-gated answer (a rolled-back remote stays
+not-pending, a cache written for another deployed head is stale rather than a pending claim, and an
+unprovable path scope fails closed as pending). The cache is filled
 by the ten-minute `deploy-check` task and the CLI commands; a missing cache is `source: "none"` with
 a reason, never a crash. `/api/status` reads the deploy files directly rather than a cached health
 snapshot, so the web badge and queue viewer cannot disagree on update state.
