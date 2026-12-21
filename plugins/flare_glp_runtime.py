@@ -127,7 +127,6 @@ _UNSUPPORTED = {
     "max_concurrency": "use the portable max_num_seqs setting",
 }
 _CHOICES = {
-    "kv_cache_limit": {"memory", "context", "concurrency"},
     "scheduler_policy": {"balanced", "throughput"},
     "embedding_table_storage": {"disk", "ram", "hybrid"},
     "lossless_kv_compression": {"cpu", "gpu", "off"},
@@ -655,6 +654,22 @@ def _integer(value, key: str, minimum: int = 1) -> int:
     return result
 
 
+def _kv_cache_limit(value) -> str:
+    if isinstance(value, str) and value in {"memory", "context", "concurrency"}:
+        return value
+    if isinstance(value, bool):
+        raise ValueError("kv_cache_limit must be one of memory, context, concurrency, or a positive token count")
+    if isinstance(value, int):
+        tokens = value
+    elif isinstance(value, str) and value.isascii() and value.isdigit():
+        tokens = int(value)
+    else:
+        raise ValueError("kv_cache_limit must be one of memory, context, concurrency, or a positive token count")
+    if tokens <= 0 or tokens > 2**64 - 1:
+        raise ValueError("kv_cache_limit token count must be a positive 64-bit integer")
+    return str(tokens)
+
+
 def _positive_float(value, key: str) -> float:
     if isinstance(value, bool):
         raise ValueError(f"{key} must be a finite number > 0")
@@ -996,6 +1011,8 @@ class FlareGlpRuntime(RuntimePlugin):
         for key, choices in _CHOICES.items():
             if values[key] is not None and (not isinstance(values[key], (str, int)) or values[key] not in choices):
                 raise ValueError(f"{key} must be one of {', '.join(map(str, sorted(choices)))}")
+        if values["kv_cache_limit"] is not None:
+            values["kv_cache_limit"] = _kv_cache_limit(values["kv_cache_limit"])
         if values["embedding_table_storage"] == "ram":
             if values["embedding_table_cache_size"] is not None and not _size_is_zero(values["embedding_table_cache_size"]):
                 raise ValueError("embedding row cache requires disk table storage")
