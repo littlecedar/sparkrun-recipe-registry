@@ -35,14 +35,16 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
+from autofactory.benchmarks.stalls import stall_reason_text
 from autofactory.benchmarks.working_conditions import working_conditions_problems
 from autofactory.db import FactoryDB
 from autofactory.models import Receipt, utc_now_iso
 
-# The seven ways a boot fails, named from its own evidence (plan step 4). A
-# receipt written before the field existed carries the empty default.
+# The seven ways a boot fails, named from its own evidence (plan step 4), plus
+# the two performance-stage stall classes a healthy-but-blocked run is refused
+# with. A receipt written before the field existed carries the empty default.
 FAILURE_CLASSES = (
     "launcher",
     "staging",
@@ -51,6 +53,8 @@ FAILURE_CLASSES = (
     "readiness",
     "steady_state",
     "oom",
+    "engine_stall",
+    "progress_stall",
 )
 
 
@@ -70,12 +74,18 @@ def boot_failure_class(
     verdict: str = "",
     fatal_line: str = "",
     oom_verdict: str = "",
+    stall_evidence: Mapping[str, Any] | None = None,
 ) -> str:
-    """The seven-way class for one boot's evidence, ``""`` when it did not fail."""
+    """The class for one boot's or perf run's evidence, ``""`` when it did not fail."""
     text = str(fatal_line or "")
     lowered = text.lower()
     if str(oom_verdict or "") not in {"", "unknown", "clean"} or "out of memory" in lowered:
         return "oom"
+    if isinstance(stall_evidence, Mapping) and stall_evidence.get("present"):
+        return "engine_stall" if (
+            isinstance(stall_evidence.get("engine"), Mapping)
+            and stall_evidence["engine"].get("present")
+        ) else "progress_stall"
     if "watchdog.abort" in text:
         return "watchdog_abort"
     if (
@@ -458,6 +468,7 @@ def evaluate_measured(
     require_quality: bool = True,
     require_metrics_scrape: bool = False,
     dual_models: tuple[str, str] | None = None,
+    stall_evidence: Mapping[str, Any] | None = None,
 ) -> MeasuredVerdict:
     """Decide ``measured`` strictly from parsed receipt fields, never file presence or exit code."""
     kind = lane_kind.strip().lower()
@@ -493,6 +504,9 @@ def evaluate_measured(
         ms = metrics_status or {}
         if not isinstance(ms, dict) or not ms.get("ok"):
             reasons.append("metrics_status scrape verification failed or missing")
+
+    if isinstance(stall_evidence, Mapping) and stall_evidence.get("present"):
+        reasons.extend(stall_reason_text(stall_evidence))
 
     tp = throughput or {}
     ql = quality or {}
@@ -563,6 +577,7 @@ def record_verified_receipt(
     require_quality: bool = True,
     require_metrics_scrape: bool = False,
     dual_models: tuple[str, str] | None = None,
+    stall_evidence: Mapping[str, Any] | None = None,
     actor: str = "perf",
 ) -> tuple[Receipt, MeasuredVerdict, Path]:
     """Evaluate field predicates, write atomic ``receipt.json``, and persist into SQLite."""
@@ -588,6 +603,7 @@ def record_verified_receipt(
         require_quality=require_quality,
         require_metrics_scrape=require_metrics_scrape,
         dual_models=dual_models,
+        stall_evidence=stall_evidence,
     )
     receipt = db.create_receipt(
         item_id=item_id,
@@ -631,6 +647,7 @@ def record_verified_receipt(
         "throughput": throughput or {},
         "quality": quality or {},
         "metrics_status": metrics,
+        "stall_evidence": dict(stall_evidence or {}),
         "serve_logs": list(serve_logs),
         "written_at": utc_now_iso(),
     }

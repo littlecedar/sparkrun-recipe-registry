@@ -18,9 +18,42 @@ from autofactory.executor import ExecutionResult
 from autofactory.models import ItemKind, ItemStatus, Stage
 from autofactory.pipeline.perf import infer_lane_kind, run_perf_stage
 from autofactory.ssh import SSHResult
-from tests.support import FakeSSHTransport, make_test_fleet_config
+from tests.support import FakeSSHTransport, make_test_fleet_config, with_working_conditions
 
 RECIPE = "recipes/qwen4/arm.yaml"
+
+STALL_SERVE_LOG = """\
+(EngineCore pid=473) WARNING 12-21 18:03:55 [stall_diagnostics.py:280] Engine core has spent 61 s in one engine step without finishing; the engine is blocked, not idle. Loop thread stack:
+(EngineCore pid=473) WARNING 12-21 18:03:55 [stall_diagnostics.py:280]   File "/usr/local/lib/python3.12/dist-packages/flashinfer/experimental/b12x/sequence/_shared/disk_table.py", line 361, in _read_staged
+(EngineCore pid=473) WARNING 12-21 18:03:55 [stall_diagnostics.py:280]     self._native.ple_reader_run(
+"""
+
+HEALTHY_SERVE_LOG = """\
+(EngineCore pid=489) INFO 12-21 17:48:02 [model_runner.py:456] Model loading took 73.75 GiB memory and 62.699554 seconds
+(EngineCore pid=489) INFO 12-21 17:48:02 [core.py:390] init engine (profile, create kv cache, warmup model) took 68.42 s
+"""
+
+
+def _valid_chat_tp() -> dict:
+    pass_payload = {
+        "ok": True,
+        "returncode": 0,
+        "cells": [
+            {"concurrency": 1, "samples": 3, "tg_ts_mean": 82.4, "tg_ts_median": 82.1, "decode_measurable": True},
+            {"concurrency": 10, "samples": 3, "tg_ts_mean": 340.5, "tg_ts_median": 339.0, "decode_measurable": True},
+        ],
+    }
+    return with_working_conditions(pass_payload)
+
+
+def _valid_chat_quality() -> dict:
+    return {
+        "ok": True,
+        "axes": {
+            "contract": {"ok": True, "passed": 2, "total": 2, "error_count": 0},
+            "house": {"ok": True, "passed": 4, "total": 4, "error_count": 0},
+        },
+    }
 
 
 class _RecordingExecutor:
@@ -208,6 +241,132 @@ class PerfStorageGateTests(unittest.TestCase):
         self.assertTrue(observed["teardown"])
         self.assertEqual(observed["empty"], observed["teardown"])
         self.assertEqual(observed["launch"], "")
+
+
+class PerfStallGuardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        self.fleet = make_test_fleet_config()
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        (self.root / RECIPE).parent.mkdir(parents=True)
+        (self.root / RECIPE).write_text(
+            "model: org/arm\nruntime: vllm\ndefaults:\n  port: 8000\n", encoding="utf-8"
+        )
+        (self.root / "storage-budget.json").write_text(
+            json.dumps({"cap_bytes": 1000, "buffer_bytes": 100}), encoding="utf-8"
+        )
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="perf stall item",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            recipe_path=RECIPE,
+        )
+        self.item = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        self.lease_manager = mock.Mock()
+        self.lease_manager.acquire_for_shape.return_value = SimpleNamespace(
+            id="lease-1", node_ids=("node-31",)
+        )
+        self.transport = FakeSSHTransport(self.fleet)
+        self.transport.pool_used_bytes = 100
+
+    def _executor(self, serve_text: str, progress_text: str = ""):
+        transport = self.transport
+
+        class _Exec:
+            def execute(self, request):
+                leg_dir = Path(request.local_receipt_dir)
+                leg_dir.mkdir(parents=True, exist_ok=True)
+                (leg_dir / "serve-live-node-31-x.log").write_text(serve_text, encoding="utf-8")
+                if progress_text:
+                    runs = leg_dir / "throughput-logs" / "cold" / "runs"
+                    runs.mkdir(parents=True, exist_ok=True)
+                    (runs / "003_d0_c10.log").write_text(progress_text, encoding="utf-8")
+                ctx = SimpleNamespace(
+                    run_id=request.run_id,
+                    endpoint="http://127.0.0.1:9",
+                    task_id="task-1",
+                    local_receipt_dir=leg_dir,
+                    transport=transport,
+                )
+                request.on_ready(ctx)
+                return ExecutionResult(
+                    run_id=request.run_id,
+                    status="healthy",
+                    teardown_clean=True,
+                    oom_verdict="clean",
+                )
+
+        return _Exec()
+
+    def _run(self, serve_text: str, progress_text: str = ""):
+        return run_perf_stage(
+            self.db,
+            self.fleet,
+            self.lease_manager,
+            self._executor(serve_text, progress_text),  # type: ignore[arg-type]
+            self.transport,
+            self.item,
+            repo_dir=self.root,
+            receipts_root=self.root / "receipts",
+            benchmark_runner=lambda *_args: (_valid_chat_tp(), _valid_chat_quality()),
+            port_prober=lambda _nodes, _port: [],
+        )
+
+    def test_healthy_slow_load_measures_and_writes_no_stall_snapshot(self) -> None:
+        res = self._run(HEALTHY_SERVE_LOG)
+        self.assertTrue(res.measured, res.detail)
+        self.assertTrue(res.ok)
+        run = self.db.get_stage_run(self.db.latest_stage_run_id(self.item.id))
+        assert run is not None
+        self.assertEqual(run.status, "succeeded")
+        self.assertFalse((Path(run.log_path).parent / "stall-diagnostics.json").exists())
+
+    def test_engine_stall_refuses_measurement_and_writes_triage_snapshot(self) -> None:
+        res = self._run(STALL_SERVE_LOG)
+        self.assertFalse(res.measured)
+        self.assertFalse(res.ok)
+        run = self.db.get_stage_run(self.db.latest_stage_run_id(self.item.id))
+        assert run is not None
+        self.assertEqual(run.status, "failed")
+        self.assertEqual(run.error_class, "engine_stall")
+        self.assertIn("engine stall diagnostics", run.error_detail)
+        self.assertIn("disk_table.py:361 _read_staged", run.error_detail)
+        receipt_dir = Path(run.log_path).parent
+        receipt = json.loads((receipt_dir / "receipt.json").read_text(encoding="utf-8"))
+        self.assertFalse(receipt["measured"])
+        self.assertEqual(receipt["failure_class"], "engine_stall")
+        self.assertEqual(receipt["stall_evidence"]["engine"]["count"], 1)
+        snapshot = json.loads(
+            (receipt_dir / "stall-diagnostics.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(snapshot["schema"], "autofactory.stall-diagnostics.v1")
+        self.assertEqual(snapshot["evidence"]["engine"]["count"], 1)
+        self.assertEqual(snapshot["evidence"]["legs"][0]["leg"], "a1")
+
+    def test_silent_benchmark_gap_is_progress_stall(self) -> None:
+        progress = "\n".join(
+            [
+                json.dumps({"schema": "llama-benchy-progress.v1", "type": "request_start", "ts": 1000.0}),
+                json.dumps({"schema": "llama-benchy-progress.v1", "type": "request_end", "ts": 1421.0}),
+            ]
+        ) + "\n"
+        res = self._run(HEALTHY_SERVE_LOG, progress)
+        self.assertFalse(res.measured)
+        run = self.db.get_stage_run(self.db.latest_stage_run_id(self.item.id))
+        assert run is not None
+        self.assertEqual(run.error_class, "progress_stall")
+        receipt = json.loads(
+            (Path(run.log_path).parent / "receipt.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(receipt["failure_class"], "progress_stall")
+        self.assertTrue(receipt["stall_evidence"]["progress"]["stalled"])
 
 
 class LaneKindTests(unittest.TestCase):

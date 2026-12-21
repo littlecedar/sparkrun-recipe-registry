@@ -690,9 +690,11 @@ class RunLogHeartbeatTests(unittest.TestCase):
     def test_heartbeat_carries_the_serve_io_counters_for_the_stall_rule(self) -> None:
         # A container-up rank must record the cumulative io totals the watch
         # ladder diffs across two frames; an unreadable pair stays null.
+        # sparkrun reports the solo workload_id with the container prefix; the
+        # real shape must match the bare channel job_id.
         self.transport.status = status_report(
             containers=[
-                {"host": "198.51.100.31", "workload_id": "abc123", "status": "up"}
+                {"host": "198.51.100.31", "workload_id": "sparkrun_abc123", "status": "Up 5 minutes"}
             ]
         )
         self.transport.io = 7
@@ -720,6 +722,37 @@ class RunLogHeartbeatTests(unittest.TestCase):
             or None
         )
         self.assertIsNone(nulled[-1]["nodes"]["node-31"]["io"])
+
+    def test_bare_workload_id_still_matches_for_older_status_shapes(self) -> None:
+        self.transport.status = status_report(
+            containers=[{"host": "198.51.100.31", "workload_id": "abc123", "status": "up"}]
+        )
+        self.transport.job_gate = threading.Event()
+        receipt = self.root / "receipt"
+        self._boot(receipt / "run.log")
+        self._post({"run_id": "run-abc", "job_id": "abc123"})
+        frames = self._await(
+            lambda: [f for f in self._frames(receipt / "run.heartbeat.jsonl") if f["ctr"] == "up"]
+            or None
+        )
+        self.assertEqual(frames[-1]["nodes"]["node-31"]["serve"], "alive")
+
+    def test_boot_serve_source_tails_inside_the_rank_container(self) -> None:
+        receipt = self.root / "receipt"
+        self._boot(receipt / "run.log")
+        serve_calls = self._await(
+            lambda: [c for c in self.transport.stream_calls if "sparkrun_serve.log" in c]
+            or None
+        )
+        command = serve_calls[0]
+        # The serve log path exists only inside the container; the node host
+        # path returns nothing.  The tail must resolve the run's container by
+        # its unique staged-recipe label and exec inside it.
+        self.assertIn("docker ps", command)
+        self.assertIn("sparkrun.recipe", command)
+        self.assertIn("docker exec", command)
+        self.assertIn("/tmp/sparkrun_serve.log", command)
+        self.assertIn(self.fleet.cluster.remote_stage_dir.rstrip("/") + "/run-abc", command)
 
     def test_node_down_comes_from_the_fleet_probe_not_our_tailer(self) -> None:
         # The fleet can reach the node and sees it idle: our stream error alone must not read as down.

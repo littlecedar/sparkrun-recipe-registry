@@ -697,6 +697,121 @@ class ReceiptVerificationTests(unittest.TestCase):
         db.close()
 
 
+class StallReceiptGuardTests(unittest.TestCase):
+    ENGINE_STALL = {
+        "present": True,
+        "failure_class": "engine_stall",
+        "engine": {
+            "present": True,
+            "count": 3,
+            "max_spent_s": 64.0,
+            "first_at": "12-21 18:03:55",
+            "last_at": "12-21 18:11:55",
+            "leaf_signature": "disk_table.py:361 _read_staged [self._native.ple_reader_run(]",
+        },
+        "progress": {"present": True, "stalled": False, "max_gap_s": 90.0, "threshold_s": 300.0},
+    }
+
+    def test_engine_stall_refuses_a_measured_receipt_and_names_the_block(self) -> None:
+        v = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=_valid_chat_tp(),
+            quality=_valid_chat_quality(),
+            stall_evidence=self.ENGINE_STALL,
+        )
+        self.assertFalse(v.measured)
+        reason = "; ".join(v.reasons)
+        self.assertIn("engine stall diagnostics: 3 warning(s)", reason)
+        self.assertIn("disk_table.py:361 _read_staged", reason)
+        # Negative control: the same fields without stall evidence measure.
+        self.assertTrue(
+            evaluate_measured(
+                lane_kind="chat",
+                boot_verdict="healthy",
+                oom_verdict="clean",
+                throughput=_valid_chat_tp(),
+                quality=_valid_chat_quality(),
+            ).measured
+        )
+        # A present=false evidence dict is no evidence, not a stall.
+        self.assertTrue(
+            evaluate_measured(
+                lane_kind="chat",
+                boot_verdict="healthy",
+                oom_verdict="clean",
+                throughput=_valid_chat_tp(),
+                quality=_valid_chat_quality(),
+                stall_evidence={"present": False, "engine": {"present": False}},
+            ).measured
+        )
+
+    def test_progress_silence_refuses_a_measured_receipt(self) -> None:
+        evidence = {
+            "present": True,
+            "engine": {"present": False},
+            "progress": {"present": True, "stalled": True, "max_gap_s": 420.0, "threshold_s": 300.0},
+        }
+        v = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=_valid_chat_tp(),
+            quality=_valid_chat_quality(),
+            stall_evidence=evidence,
+        )
+        self.assertFalse(v.measured)
+        self.assertTrue(any("progress silence" in r and "420" in r for r in v.reasons), v.reasons)
+
+    def test_failure_class_distinguishes_engine_and_progress_stalls(self) -> None:
+        self.assertEqual(
+            boot_failure_class(status="healthy", stall_evidence=self.ENGINE_STALL),
+            "engine_stall",
+        )
+        self.assertEqual(
+            boot_failure_class(
+                status="healthy",
+                stall_evidence={"present": True, "engine": {"present": False}},
+            ),
+            "progress_stall",
+        )
+        self.assertEqual(
+            boot_failure_class(
+                status="healthy",
+                stall_evidence={"present": False, "engine": {"present": False}},
+            ),
+            "",
+        )
+
+    def test_recorded_receipt_persists_stall_evidence_and_class(self) -> None:
+        db = FactoryDB(":memory:")
+        db.initialize()
+        item = db.create_item(kind=ItemKind.MODEL, title="Stall model")
+        with tempfile.TemporaryDirectory() as td:
+            _receipt, verdict, json_path = record_verified_receipt(
+                db,
+                item_id=item.id,
+                lane_kind="chat",
+                recipe_path="recipes/qwen4/stall.yaml",
+                hosts=("node-31",),
+                boot_verdict="healthy",
+                oom_verdict="clean",
+                failure_class="engine_stall",
+                receipt_dir=Path(td) / "rcpt-stall",
+                throughput=_valid_chat_tp(),
+                quality=_valid_chat_quality(),
+                stall_evidence=self.ENGINE_STALL,
+            )
+            self.assertFalse(verdict.measured)
+            disk = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(disk["failure_class"], "engine_stall")
+            self.assertFalse(disk["measured"])
+            self.assertEqual(disk["stall_evidence"]["engine"]["count"], 3)
+            self.assertTrue(any("engine stall diagnostics" in r for r in disk["verdict_reasons"]))
+        db.close()
+
+
 class FailureClassTests(unittest.TestCase):
     def test_an_old_receipt_without_the_field_still_validates(self):
         payload = {"receipt_id": "rcpt-1", "measured": False}
@@ -726,7 +841,7 @@ class FailureClassTests(unittest.TestCase):
         )
         self.assertEqual(boot_failure_class(status="healthy"), "")
 
-    def test_a_new_receipt_carries_one_of_the_seven(self):
+    def test_a_new_receipt_carries_a_known_failure_class(self):
         db = FactoryDB(":memory:")
         db.initialize()
         item = db.create_item(kind=ItemKind.MODEL, title="Test model")

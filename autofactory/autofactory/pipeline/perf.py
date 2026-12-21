@@ -38,6 +38,11 @@ from autofactory.benchmarks.receipts import (
     boot_failure_class,
     record_verified_receipt,
 )
+from autofactory.benchmarks.stalls import (
+    collect_stall_evidence,
+    combine_stall_evidence,
+    write_stall_snapshot,
+)
 from autofactory.benchmarks.throughput import measured_decode_tps, run_throughput_benchmark
 from autofactory.benchmarks.working_conditions import (
     make_preheat_record,
@@ -770,10 +775,16 @@ def run_perf_stage(
     candidate_tp: dict[str, Any] = {}
     candidate_ql: dict[str, Any] = {}
     legs: list[tuple[str, ExecutionResult, dict[str, Any], dict[str, Any]]] = []
+    leg_stalls: list[dict[str, Any]] = []
     try:
         for label, recipe_rel, subdir in plan:
             leg_res, leg_tp, leg_ql = _run_leg(label, recipe_rel, subdir)
             legs.append((label, leg_res, leg_tp, leg_ql))
+            leg_dir = receipt_dir / subdir if subdir else receipt_dir
+            leg_evidence = collect_stall_evidence(leg_dir)
+            leg_evidence["leg"] = label
+            leg_evidence["run_id"] = leg_res.run_id
+            leg_stalls.append(leg_evidence)
             if leg_res.status != "healthy" and label != plan[0][0]:
                 break
         if legs:
@@ -930,6 +941,24 @@ def run_perf_stage(
     ttr_s = exec_res.watchdog.elapsed_s if exec_res.watchdog is not None else None
     resolved = _resolved_pin_text(effective_repo, item.recipe_path)
     retest = repin.retest_of(item) or {}
+    stall_evidence = combine_stall_evidence(leg_stalls)
+    if stall_evidence["present"]:
+        snapshot_path = write_stall_snapshot(
+            receipt_dir,
+            stall_evidence,
+            item_id=item.id,
+            recipe_path=item.recipe_path,
+            run_id=run.id,
+            legs=stall_evidence.get("legs") or (),
+        )
+        stall_evidence["snapshot_path"] = str(snapshot_path)
+    failure_class = boot_failure_class(
+        status=exec_res.status,
+        verdict=exec_res.watchdog.verdict if exec_res.watchdog is not None else "",
+        fatal_line=exec_res.fatal_line,
+        oom_verdict=exec_res.oom_verdict,
+        stall_evidence=stall_evidence,
+    )
     receipt, verdict, _json_path = record_verified_receipt(
         db,
         item_id=item.id,
@@ -947,12 +976,7 @@ def run_perf_stage(
         image_digest=resolved.get("digest", ""),
         model_revision=resolved.get("model_revision", "") or item.model_revision,
         ttr_s=ttr_s,
-        failure_class=boot_failure_class(
-            status=exec_res.status,
-            verdict=exec_res.watchdog.verdict if exec_res.watchdog is not None else "",
-            fatal_line=exec_res.fatal_line,
-            oom_verdict=exec_res.oom_verdict,
-        ),
+        failure_class=failure_class,
         boot_verdict=boot_verdict,
         oom_verdict=exec_res.oom_verdict,
         runtime_name=runtime_name,
@@ -960,6 +984,7 @@ def run_perf_stage(
         receipt_dir=receipt_dir,
         throughput=candidate_tp,
         quality=candidate_ql,
+        stall_evidence=stall_evidence,
         metrics_status={
             "resolved_pin": resolved,
             "security": spec.get("security") if isinstance(spec.get("security"), Mapping) else None,
@@ -1181,18 +1206,26 @@ def run_perf_stage(
     detail = "; ".join(
         part for part in (exec_res.detail, "; ".join(verdict.reasons)) if part
     ) or f"perf status={exec_res.status}"
-    err_sig = f"perf:{exec_res.status}:{exec_res.oom_verdict}"
+    stall_class = (
+        failure_class if failure_class in {"engine_stall", "progress_stall"} else ""
+    )
+    err_class = stall_class or exec_res.status
+    err_sig = f"perf:{err_class}:{exec_res.oom_verdict}"
     db.finish_stage_run(
         run.id,
         status="failed",
         output={
             "receipt_id": receipt.id,
             "measured": False,
+            "failure_class": failure_class,
             "reasons": list(verdict.reasons),
+            "stall_snapshot": str(receipt_dir / "stall-diagnostics.json")
+            if stall_evidence["present"]
+            else "",
             "teardown": exec_res.teardown_record(),
         },
         log_path=str(receipt_dir / "receipt.json"),
-        error_class=exec_res.status,
+        error_class=err_class,
         error_detail=tail_capped(detail),
         actor=actor,
     )
