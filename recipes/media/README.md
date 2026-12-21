@@ -61,6 +61,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [unlimited-svg-3.3b-bf16-image-to-svg-vllm (BF16 quality control)](#unlimited-svg-33b-bf16-image-to-svg-vllm-bf16-quality-control)
 - [unlimited-svg-3.3b-nvfp4-image-to-svg-vllm](#unlimited-svg-33b-nvfp4-image-to-svg-vllm)
 - [Mods](#mods)
+- [Declined updates](#declined-updates)
 - [Lane notes](#lane-notes)
 
 ## Repin boot results (2026-11-07)
@@ -1173,6 +1174,31 @@ to the recipe (`core/mods.py` rule 2):
 | [`voice-isolator-server`](mods/voice-isolator-server) | the `zz-inworld-voice-isolator-gpu-script` arm (SDK venv + the tracked fixture) |
 | [`vllm-omni-metrics-bridge`](mods/vllm-omni-metrics-bridge) | the Qwen-Image vLLM-OMNI recipe (the wrapper its `command:` runs through) |
 | [`unlimited-svg-deepseek-ocr-patch`](mods/unlimited-svg-deepseek-ocr-patch) | the Unlimited-SVG BF16, MXFP4 and NVFP4 recipes (rewrites vLLM's DeepSeek-OCR image processor to one 2048×2048 global view before launch) |
+
+## Declined updates
+
+### Update finding `5e1d7a1cbd1b` — `YannickGaspar/PaddleOCR-VL-1.8-FLARE` (declined 2026-12-21)
+
+The `D:newer-quantisation` finding proposes swapping the pinned model on
+`paddleocr-vl-1.8-0.9b-bf16-ocr-vllm.yaml` for `YannickGaspar/PaddleOCR-VL-1.8-FLARE`. It is
+**not adopted** — the candidate is a HyperFlare/FLARE `flare-core` export for DGX Spark GB10,
+not a standard Transformers/vLLM checkpoint:
+
+| item | evidence |
+|---|---|
+| runtime / checkpoint format | `config.json` declares `{"flare":{"format":"flare-core","served_model_name":"PaddleOCR-VL-1.8","serving_context":8192,"platform":"gb10"}}`; default branch `main` (sha `d31b40f3fc0dedcdb07a489145f7f80935a78623`) carries only `config.json`/`README`/`LICENSE`/`publisher.json` with no weights, while branch `gb10` (sha `b013a4c419f04d605fa9418b700a6df2583fd52b`) holds `weights/layer-000..017.safetensors` + `weights/misc.safetensors` and `deployments/gb10-tp1/rank-0/{graphs,kernels,initial-state}.safetensors`. It is served by the HyperFlare `flare run` runtime (build `21b6e4b6` + PRs #1297/#1298, FlashInfer #643), ships signed executable GPU kernels and captured graphs from a brand-new 0-download publisher (created 2026-12-21T19:16:25Z), and stock `vllm/vllm-openai:v0.33.0` cannot load it. |
+| missing files | no `tokenizer.json`, `tokenizer_config.json`, `processor_config.json`, `preprocessor_config.json`, `modeling_paddleocr_vl.py`, `configuration_paddleocr_vl.py` or `chat_template`, so `--trust-remote-code` cannot bridge the gap. |
+| base revision | it is an export of `PaddlePaddle/PaddleOCR-VL-1.8@7ce6ff8e4aac449e61f6086641912161b09216ae`, not the recipe's boot-verified pin `PaddlePaddle/PaddleOCR-VL-1.8@ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f` (receipt `rcpt-97e0b88bfea0`). |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed weights-branch sha `b013a4c419f04d605fa9418b700a6df2583fd52b` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/media/paddleocr-vl-1.8-0.9b-bf16-ocr-vllm.yaml` is unchanged and still pins
+`PaddlePaddle/PaddleOCR-VL-1.8@ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f` with container
+`vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e`.
+An archival tombstone at
+[`attic/media/zz-declined-yannickgaspar-paddleocr-vl-1.8-flare.yaml`](../../attic/media/zz-declined-yannickgaspar-paddleocr-vl-1.8-flare.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
 
 ## Lane notes
 
