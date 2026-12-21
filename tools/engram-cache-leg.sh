@@ -20,11 +20,12 @@
 #
 # Safety: the floor is the engine's real implicit host reserve, computed per rank from
 # MemTotal: min(2 GiB, total/32) + total/20 + 64 MiB (~8.15 GiB on a 121.69 GiB GB10).
-# Legs 0..13 GiB run with that production floor unchanged; the live swap >1 MiB trigger
-# and run-arm's earlyoom/cgroup OOM watchdog stay armed. Legs 14..16 GiB are capability
-# points expected below the production floor: they warn, disable only the low-memory
-# trigger (TP4_FLOOR_KB=0), pass --below-floor-expected, and record the nominal
-# production floor per host beside the measured MemAvailable. Swap and OOM checks stay on.
+# Legs 0..13 GiB run with that production floor unchanged; the MemAvailable floor
+# trigger and run-arm's earlyoom/cgroup OOM watchdog stay armed. Legs 14..16 GiB are
+# capability points expected below the production floor: they warn, disable only the
+# low-memory trigger (TP4_FLOOR_KB=0), pass --below-floor-expected, and record the
+# nominal production floor per host beside the measured MemAvailable. Swap is recorded
+# as a metric and the earlyoom/cgroup OOM check stays on.
 set -uo pipefail
 
 if [ $# -lt 4 ]; then
@@ -92,7 +93,7 @@ EXTRA_FLAGS=()
 if [ "$CACHE_GIB" -ge 14 ] 2>/dev/null; then
   export TP4_FLOOR_KB=0
   EXTRA_FLAGS+=(--below-floor-expected)
-  echo "engram-cache-leg: WARNING cache=$CACHE is a below-floor capability leg; low-memory trigger disabled (TP4_FLOOR_KB=0), production floor per host: $FLOOR_PER_HOST; swap >1 MiB and earlyoom/cgroup OOM checks remain armed, recording --below-floor-expected" >&2
+  echo "engram-cache-leg: WARNING cache=$CACHE is a below-floor capability leg; low-memory trigger disabled (TP4_FLOOR_KB=0), production floor per host: $FLOOR_PER_HOST; swap is recorded and earlyoom/cgroup OOM checks remain armed, recording --below-floor-expected" >&2
 else
   export TP4_FLOOR_KB=$MIN_FLOOR_KB
   echo "engram-cache-leg: production floor TP4_FLOOR_KB=$TP4_FLOOR_KB per host: $FLOOR_PER_HOST" >&2

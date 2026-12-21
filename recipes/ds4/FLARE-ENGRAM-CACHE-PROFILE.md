@@ -160,9 +160,9 @@ itself is unchanged):
   (`flare_total_kv_pages`, `flare_total_kv_tokens`, `flare_total_kv_page_tokens`,
   `flare_free_request_slots`). The extra client collects each rank's
   `mem-series-<host>.csv` and stop trigger into the head window dir over ssh and records
-  per-host MemTotal, the computed production floor, minimum MemAvailable, swap drop,
-  whether the floor was crossed, whether the guard triggered, and the receipt's
-  `oom-watchdog.txt` lines.
+  per-host MemTotal, the computed production floor, minimum MemAvailable, swap drop
+  (recorded only), whether the floor was crossed, whether the guard triggered, and the
+  receipt's `oom-watchdog.txt` lines.
 
 ## Cache sizing and tradeoff
 
@@ -195,10 +195,10 @@ The floor is the engine's real implicit host reserve, not a synthetic threshold:
 On a 121.69 GiB GB10 host (`MemTotal_kB = 127,601,213`) this is about **8.1469 GiB
 (8,542,748 KiB)**. `engram-cache-leg.sh` reads `MemTotal` from every TP4 rank over ssh,
 computes that rank's floor, records the per-host map in the receipt, and passes the
-minimum floor to the window guard as `TP4_FLOOR_KB`. The sampler keeps its live
-**swap drop > 1 MiB** trigger, and run-arm keeps the earlyoom/cgroup OOM watchdog armed.
-If a sample crosses the floor twice, the guard stops the task and the leg fails with the
-trigger and memory series preserved in the result JSON.
+minimum floor to the window guard as `TP4_FLOOR_KB`. The sampler records swap drop in
+the memory series but does not treat it as a guard; run-arm keeps the earlyoom/cgroup OOM
+watchdog armed. If a sample crosses the floor twice, the guard stops the task and the
+leg fails with the trigger and memory series preserved in the result JSON.
 
 Legs `0..13 GiB` run with the production floor unchanged. The 12 GiB leg is predicted at
 about 10.0 GiB worst-rank MemAvailable (range 9.8-10.2 GiB), now comfortably inside the
@@ -206,9 +206,9 @@ production floor; it must run with the guard active and its measured MemAvailabl
 `guard_triggered`/`below_floor` fields decide the ship verdict. Legs `14..16 GiB` are
 capability points documented as measurable below the production floor: the leg script
 prints a warning, disables only the low-memory trigger (`TP4_FLOOR_KB=0`), passes
-`--below-floor-expected`, and keeps swap and OOM checks armed. Each result records the
-nominal production floor per host beside the measured MemAvailable and flags
-`below_production_floor`. No synthetic floor and no silent bypass exist.
+`--below-floor-expected`, and still records swap while keeping the OOM check armed. Each
+result records the nominal production floor per host beside the measured MemAvailable and
+flags `below_production_floor`. No synthetic floor and no silent bypass exist.
 
 ## Cache sweep
 
@@ -380,6 +380,10 @@ the production floor (minimum 10.8685 GiB; per-rank minima 10.87 / 11.25 / 11.18
 11.24 GiB), and earlyoom did not fire; the guard's `sparkrun stop` ended the boot. The
 receipt records `ok=false` and `guard_triggered=true`. Because the guard fired and the leg
 is incomplete, 11 GiB is recorded as failed, not as a valid curve point or ship basis.
+The swap trigger was an unauthorized guard added to the sampler and has since been
+removed from `tools/engram-cache-leg.sh`, `tools/engram-cache-profile.py` and the head
+`mem-sampler.sh`. Swap drop is recorded in receipts but does not stop or fail a leg. The
+11 GiB leg will be re-run under the memory-floor-only guard; rerun results are pending.
 
 `engram-cache-profile.py compare` with the current lookup guard marks every pass-2 row in
 this run `INVALID` (0.22-0.38 lookups/prompt token, 0.021x-0.036x fill coverage) and exits
@@ -392,10 +396,11 @@ leg (`ok=false`) also rejects the all-seven glob as designed.
 
 **12 GiB is supported and shipped.** The 12 GiB leg completed cleanly with minimum
 MemAvailable 9.8822 GiB (1.74 GiB above the 8.1469 GiB production floor), worst swap drop
-32 KiB (no trigger), no earlyoom/OOM, KV auto-capped at 16 contexts / 131072 pages, and
-fill hit rate 46.533%, cutting fill-pass disk reads from 386.18 GiB at 0 cache to
-208.44 GiB (-46.0%). The fill hit-rate curve is monotonic with diminishing marginal gain:
-22.878%, 28.208%, 34.868%, 42.763% and 46.533% at 1, 2, 4, 8 and 12 GiB (22.88, 14.10,
+32 KiB (recorded only, not a guard), no earlyoom/OOM, KV auto-capped at 16 contexts /
+131072 pages, and fill hit rate 46.533%, cutting fill-pass disk reads from 386.18 GiB at
+0 cache to 208.44 GiB (-46.0%). The fill hit-rate curve is monotonic with diminishing
+marginal gain: 22.878%, 28.208%, 34.868%, 42.763% and 46.533% at 1, 2, 4, 8 and 12 GiB
+(22.88, 14.10,
 8.72, 5.35 and 3.88 pp/GiB). The recipe now sets
 `embedding_table_cache_size: 12GiB`.
 
@@ -423,7 +428,10 @@ leg passed the lookup guard on both passes: fill 10.45-10.46 lookups/prompt toke
 and `limited by auto` (loaded 80.11-80.18 GiB per rank); post-pass KV gauges were `null`
 in the rank-0 scrape, so the launch-log plan is the KV evidence. The fill hit rates match
 the first sweep within 0.05 pp at the shared points (22.90 vs 22.88 at 1 GiB, 28.00 vs
-28.21 at 2 GiB, 34.70 vs 34.87 at 4 GiB, 46.55 vs 46.53 at 12 GiB).
+28.21 at 2 GiB, 34.70 vs 34.87 at 4 GiB, 46.55 vs 46.53 at 12 GiB). The 8 GiB and 11 GiB
+legs failed only because the unauthorized swap-growth trigger was armed; swap drop is now
+recorded but is not a guard. Both legs will be re-run under the memory-floor-only guard,
+with rerun results pending.
 
 ### Per-leg summary and safety
 
@@ -463,16 +471,17 @@ the first sweep within 0.05 pp at the shared points (22.90 vs 22.88 at 1 GiB, 28
 
 ### Failures, compare and verdict
 
-- **8 GiB failed** during pass 1 at prompt 832/1536 (01:55:07Z) when the live swap guard
-  fired on node-32: `swap_growth base_SwapFree_kB=16743204 now_SwapFree_kB=16739736`
-  (3,468 KiB at trigger; max sampled drop 17,764 KiB over the run). Minimum MemAvailable
-  was 13.8648 GiB, well above the 8.1469 GiB floor, and earlyoom did not fire; the guard's
-  `sparkrun stop` ended the boot (`ok=false`, `valid=false`, `guard_triggered=true`).
+- **8 GiB failed** during pass 1 at prompt 832/1536 (01:55:07Z) when the then-armed swap
+  guard (since removed) fired on node-32: `swap_growth base_SwapFree_kB=16743204
+  now_SwapFree_kB=16739736` (3,468 KiB at trigger; max sampled drop 17,764 KiB over the
+  run). Minimum MemAvailable was 13.8648 GiB, well above the 8.1469 GiB floor, and
+  earlyoom did not fire; the guard's `sparkrun stop` ended the boot (`ok=false`,
+  `valid=false`, `guard_triggered=true`).
 - **11 GiB failed** during pass 1 at prompt 32/1536 (01:58:28Z) on the same node-32 swap
-  guard: `swap_growth base_SwapFree_kB=16739628 now_SwapFree_kB=16738460` (1,212 KiB).
-  Minimum MemAvailable was 11.0479 GiB, above the floor, no earlyoom/OOM; the guard
-  stopped the boot (`ok=false`, `valid=false`, `guard_triggered=true`). The 11 GiB
-  swap-trigger failure recurred as the operator warned.
+  guard (since removed): `swap_growth base_SwapFree_kB=16739628 now_SwapFree_kB=16738460`
+  (1,212 KiB). Minimum MemAvailable was 11.0479 GiB, above the floor, no earlyoom/OOM;
+  the guard stopped the boot (`ok=false`, `valid=false`, `guard_triggered=true`). The
+  swap-trigger failure recurred (both legs will be re-run now the guard is removed).
 - **12 GiB completed** cleanly after them: minimum MemAvailable 9.9496 GiB (per-rank
   9.95-10.38 GiB), max swap drop 368 KiB, no guard/OOM, KV auto-capped at 16 contexts /
   131072 pages, both passes `valid: true`.
@@ -485,8 +494,9 @@ the first sweep within 0.05 pp at the shared points (22.90 vs 22.88 at 1 GiB, 28
   The warm steady pass reaches 87.87% hit rate at 12 GiB (25.08% at 1 GiB, 31.98% at
   2 GiB, 45.08% at 4 GiB), with 3.93 GiB of disk reads versus 32.30 GiB at 0 cache
   (-87.8%) and 1,029,243 disk reads versus 8,421,267 at 0 cache. The 8 GiB and 11 GiB
-  failures are swap-trigger guard hits with MemAvailable above the production floor, not
-  low-memory or OOM events, and do not overturn 12 GiB.
+  failures are swap-trigger guard hits (that guard has since been removed) with
+  MemAvailable above the production floor, not low-memory or OOM events, and do not
+  overturn 12 GiB.
 
 Receipts: `head:~/benchmarks/flare-engram-cache/receipts-warm-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache{0,1,2,4,8,11,12}g/`
 (`engram-cache-profile.json`, `engram-cache-profile.pass{1,2}-{before,after}.prom`,

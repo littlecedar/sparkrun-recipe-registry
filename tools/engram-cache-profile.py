@@ -102,7 +102,6 @@ MIN_LOOKUPS_PER_TOKEN = 5.0
 MIN_STEADY_COVERAGE_VS_FILL = 0.5
 PRODUCTION_RESERVE_CAP_KIB = 2 * 1024 * 1024
 PRODUCTION_FIXED_KIB = 64 * 1024
-SWAP_TRIGGER_KIB = 1024
 
 
 def sha256_text(text: str) -> str:
@@ -1024,7 +1023,6 @@ def summarize_mem_series(directory: str | None, floor_per_host: dict[str, int] |
         "below_floor": any(h.get("below_floor") for h in hosts.values()),
         "below_production_floor": any(h.get("below_production_floor") for h in hosts.values()),
         "below_floor_expected": below_floor_expected,
-        "swap_trigger_kib": SWAP_TRIGGER_KIB,
         "guard_triggered": bool(triggers),
         "guard_triggers": triggers,
     }
@@ -1094,7 +1092,6 @@ def _record_environment(result: dict, args, out_path: Path) -> None:
         "min_floor_kib": mem.get("min_floor_kib"),
         "min_floor_gib": mem.get("min_floor_gib"),
         "below_floor_expected": bool(getattr(args, "below_floor_expected", False)),
-        "swap_trigger_kib": SWAP_TRIGGER_KIB,
         "below_floor": mem.get("below_floor"),
         "below_production_floor": mem.get("below_production_floor"),
         "min_mem_available_gib": mem.get("min_mem_available_gib"),
@@ -1612,7 +1609,8 @@ def build_parser() -> argparse.ArgumentParser:
                             "the low-memory trigger for an explicit below-floor leg)")
     p_run.add_argument("--below-floor-expected", action="store_true",
                        help="document that this capability leg is expected below the "
-                            "production floor (14-16 GiB); swap/OOM checks stay armed")
+                            "production floor (14-16 GiB); swap is recorded and OOM "
+                            "checks stay armed")
     p_run.add_argument("--limit", type=int, default=None,
                        help="use only the first N prompts (smoke subset; not a sweep leg)")
 
