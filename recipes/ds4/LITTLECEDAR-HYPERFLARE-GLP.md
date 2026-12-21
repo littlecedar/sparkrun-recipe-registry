@@ -115,7 +115,7 @@ flowchart LR
   Core -.-> F1
   Core -.-> F2
   Core -.-> F3
-  Glp -.->|"baked at export;<br/>staged and verified per rank"| Mods
+  Glp -.->|"baked at export<br/>staged and verified per rank"| Mods
   Mods -.->|"/cache/runtime/glp/vector.gguf<br/>/cache/runtime/flare/*"| F0
   Proxy --> Primary["deepseek-ai/DeepSeek-V4.1-Flash-1214<br/>steering_scale=0.0"]
   Proxy --> Steered["deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless<br/>steering_scale=1.0"]
@@ -138,8 +138,8 @@ sequenceDiagram
   rect rgb(245, 245, 245)
     Note over C,H: Unsteered name: deepseek-ai/DeepSeek-V4.1-Flash-1214
     C->>P: Generation request with model=...-1214
-    P->>P: No model alias and no core_parameters injection<br/>(zero-copy fast path)
-    P->>F: Original body
+    P->>P: No model alias or core_parameters injection<br/>(body borrowed unless Chat thinking alias rewrite)
+    P->>F: Original body (or thinking-alias rewrite)
     F->>F: Resolve steering_scale default 0.0
     F->>H: PrefixHistory root hashes model identity +<br/>(steering_scale, 0.0 bits)
     F-->>P: Response with model=...-1214
@@ -149,9 +149,9 @@ sequenceDiagram
   rect rgb(240, 248, 255)
     Note over C,H: Steered name: deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless
     C->>P: Generation request with model=...-1214-Weightless
-    P->>P: Structural JSON splice:<br/>model -> primary; core_parameters.steering_scale -> 1.0<br/>(honor caller value when allow_alpha_override=true)
+    P->>P: Structural JSON splice<br/>model to primary, core_parameters.steering_scale to 1.0<br/>(keep existing caller value when allow_alpha_override=true)
     P->>F: Rewritten body with primary model name
-    F->>F: Resolve steering_scale=1.0,<br/>validate against declared range [0,4]
+    F->>F: Resolve steering_scale=1.0,<br/>clamp to declared range 0 to 4
     F->>H: PrefixHistory root hashes model identity +<br/>(steering_scale, 1.0 bits)
     F-->>P: Response with model=...-1214
     P->>P: Rewrite model fields to ...-1214-Weightless<br/>(JSON, SSE lines, WebSocket frames)
@@ -167,8 +167,9 @@ Key properties:
 - **Steering is a core parameter.** The proxy injects
   `core_parameters.<param_name> = <alpha>` only for requests whose last
   top-level `"model"` matches the steered name. Helios resolves the parameter
-  against the core contract, rejects undeclared keys, and resolves the declared
-  default `0.0` when the client omits it.
+  against the core contract, rejects undeclared keys, resolves the declared
+  default `0.0` when the client omits it, and clamps explicit values to the
+  declared `[0.0, 4.0]` range.
 - **Prefix and snapshot cache isolation is automatic.** In
   `hyperflare-inference`, `RequestScheduler::plan_admission_with_core_parameters_and_salt`
   builds `PrefixHistory::with_core_parameters_and_salt` from the resolved core
