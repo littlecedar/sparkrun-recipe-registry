@@ -1,0 +1,84 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 5e1d7a1cbd1b (D:newer-quantisation,
+# rank 64) for YannickGaspar/PaddleOCR-VL-1.8-FLARE against
+# recipes/media/paddleocr-vl-1.8-0.9b-bf16-ocr-vllm.yaml. The recipe stays
+# pinned to model PaddlePaddle/PaddleOCR-VL-1.8 @
+# ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f.
+#
+# The candidate is a HyperFlare/FLARE "flare-core" export for DGX Spark GB10,
+# not a standard Transformers/vLLM checkpoint. Default branch main (sha
+# d31b40f3fc0dedcdb07a489145f7f80935a78623) carries only
+# config.json/README/LICENSE/publisher.json with no weights; config.json
+# declares flare.format "flare-core", served_model_name "PaddleOCR-VL-1.8",
+# serving_context 8192, platform "gb10". The weights branch gb10 (sha
+# b013a4c419f04d605fa9418b700a6df2583fd52b) holds weights/layer-000..017
+# safetensors + weights/misc.safetensors and
+# deployments/gb10-tp1/rank-0/{graphs,kernels,initial-state}.safetensors, is
+# served by the HyperFlare "flare run" runtime (build 21b6e4b6 + PRs
+# #1297/#1298, FlashInfer #643), and has no tokenizer.json,
+# tokenizer_config.json, processor_config.json, preprocessor_config.json,
+# modeling_paddleocr_vl.py, configuration_paddleocr_vl.py or chat_template,
+# so stock vllm/vllm-openai:v0.33.0 with --trust-remote-code cannot load it.
+# It is also an export of PaddlePaddle/PaddleOCR-VL-1.8 @
+# 7ce6ff8e4aac449e61f6086641912161b09216ae, not the recipe's boot-verified
+# pin ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f, and ships signed executable
+# GPU kernels and captured graphs from a brand-new 0-download publisher
+# (created 2026-12-21T19:16:25Z). License Apache-2.0 recorded, not a blocker.
+# See recipes/media/README.md (Declined updates) and decline_reason below.
+#
+# The file exists only so the update census treats this repo as already
+# triaged (attic models are skipped) and to keep the finding's identity on
+# record; do not boot it.
+model: YannickGaspar/PaddleOCR-VL-1.8-FLARE
+model_revision: b013a4c419f04d605fa9418b700a6df2583fd52b
+# Placeholder runtime/container for a non-runnable archive; this lane's OCR
+# arm is vllm and stock vLLM cannot load the flare-core export.
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+decline_reason: >-
+  Decline finding 5e1d7a1cbd1b (D:newer-quantisation, rank 64); keep the
+  pinned recipe unchanged at model PaddlePaddle/PaddleOCR-VL-1.8 @
+  ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f. The finding proposed replacing it
+  with YannickGaspar/PaddleOCR-VL-1.8-FLARE. The candidate is a HyperFlare
+  flare-core export for DGX Spark GB10, not a standard Transformers/vLLM
+  checkpoint: main (sha d31b40f3fc0dedcdb07a489145f7f80935a78623) carries only
+  config.json/README/LICENSE/publisher.json with no weights, and the weights
+  branch gb10 (sha b013a4c419f04d605fa9418b700a6df2583fd52b) holds
+  weights/layer-000..017.safetensors plus weights/misc.safetensors and
+  deployments/gb10-tp1/rank-0/{graphs,kernels,initial-state}.safetensors. It
+  is served by the HyperFlare "flare run" runtime (build 21b6e4b6 + PRs
+  #1297/#1298, FlashInfer #643) and ships no tokenizer.json,
+  tokenizer_config.json, processor_config.json, preprocessor_config.json,
+  modeling_paddleocr_vl.py, configuration_paddleocr_vl.py or chat_template,
+  so stock vllm/vllm-openai:v0.33.0 with --trust-remote-code cannot load it.
+  It is an export of base revision
+  7ce6ff8e4aac449e61f6086641912161b09216ae, not the recipe's boot-verified
+  pin ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f, and ships signed executable
+  GPU kernels and captured graphs from a brand-new 0-download publisher
+  (created 2026-12-21T19:16:25Z). License Apache-2.0 recorded, not a blocker.
+  The tombstone exists so the update census treats the repo as known/triaged
+  and must not be booted.
+
+description: >-
+  Declined tombstone for update finding 5e1d7a1cbd1b:
+  YannickGaspar/PaddleOCR-VL-1.8-FLARE. A HyperFlare flare-core GB10 export
+  (signed kernels/graphs, no tokenizer/processor/modeling files, weights only
+  on branch gb10 sha b013a4c419f04d605fa9418b700a6df2583fd52b), not a standard
+  Transformers/vLLM checkpoint; stock vllm/vllm-openai:v0.33.0 cannot load it.
+  Exported from PaddlePaddle/PaddleOCR-VL-1.8 @
+  7ce6ff8e4aac449e61f6086641912161b09216ae, not the recipe's boot-verified
+  pin ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f. Observed main sha
+  d31b40f3fc0dedcdb07a489145f7f80935a78623. License Apache-2.0 recorded.
+  Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/YannickGaspar/PaddleOCR-VL-1.8-FLARE
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "0.9B"
+  model_dtype: bf16
+  model_type: vlm
+  tags: declined, flare-core, no-weights, ocr, media, do-not-boot
