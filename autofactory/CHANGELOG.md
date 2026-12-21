@@ -15,6 +15,9 @@ named in `AGENTS.md`; PATCH releases do not.
 - `fence-keepalive` and `gap-sweep` run on their own scheduled guard worker, so
   a 900 s watch decision turn can no longer hold the shared worker, blind the
   60 s fence health probe, or delay a booked gap window.
+- Self-repair on a production card whose technical gate already waits on its
+  support child is a no-op: a repeating watch finding no longer rewrites the
+  item spec and bumps its version on every five-minute pass.
 - Check D resolves a flare-glp arm's served weight repo (`flare_glp.source.repository`)
   instead of its top-level runtime-cache leaf `model:`, so community quantisations of the
   base model no longer flood the support backlog, and the D finding reason names the
