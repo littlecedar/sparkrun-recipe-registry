@@ -7,8 +7,10 @@ One check, six rules:
 2. ``origin`` is the remote's tip, read with ``git ls-remote`` (no fetch).
 3. ``clean`` is the serving worktree state.
 4. Unknown deployed/origin/worktree ⇒ ``unknown``; the fence is untouched.
-5. Tracked-dirty worktree or ``deployed != origin`` ⇒ raise the pending marker;
-   outcome ``behind``. Untracked files alone are reported, never a refusal.
+5. Tracked-dirty worktree or a deploy-relevant change between deployed and
+   origin ⇒ raise the pending marker; outcome ``behind``. A docs/recipes-only
+   advance clears the comparison without a restart. Untracked files alone are
+   reported, never a refusal.
    Raising the same heads twice is quiet (no second event, the marker's
    ``detected_at`` is left alone).
 6. Heads equal, clean, marker pending ⇒ clear it only when the evidence changed
@@ -31,6 +33,7 @@ from autofactory.deploy import (
     DEPLOY_PENDING_FILE_NAME,
     DeployFence,
     clear_deploy_pending,
+    deploy_relevant_changes,
     deploy_window_reason,
     read_deploy_pending,
     write_deploy_pending,
@@ -138,14 +141,41 @@ def _in_sync(
     deployed: str,
     origin: str,
     note: str = "",
+    *,
+    scope_only: bool = False,
 ) -> HandlerResult:
     short = deployed[:12]
     if not fence.pending:
         # Name both heads: a later deploy must be able to tell which pair this
         # run judged, not read the short head as the present deployment.
+        if scope_only:
+            return HandlerResult(
+                "in_sync",
+                f"no deploy-relevant changes: deployed {short}, "
+                f"origin/{ctx.base_branch} {origin[:12]}{note}",
+            )
         return HandlerResult(
             "in_sync",
             f"deployed {short} matched origin/{ctx.base_branch} {origin[:12]}{note}",
+        )
+    if scope_only:
+        clear_deploy_pending(marker)
+        ctx.db.append_event(
+            "deploy",
+            "fence",
+            EVENT_TYPE_CLEARED,
+            actor=ACTOR,
+            payload={
+                "verdict": "no_deploy_change",
+                "deployed_head": deployed,
+                "origin_head": origin,
+                "raised_at": fence.detected_at,
+            },
+        )
+        return HandlerResult(
+            "in_sync",
+            f"deploy no deploy change: deployed {short}, "
+            f"origin/{ctx.base_branch} {origin[:12]}{note}",
         )
     verdict = _changed_evidence(ctx, fence, deployed, origin)
     if not verdict:
@@ -206,12 +236,25 @@ def _deploy_verdict(ctx: ScheduledContext) -> HandlerResult:
         return HandlerResult("unknown", f"origin unreachable: {exc}")
     if not origin:
         return HandlerResult("unknown", "origin unreachable: the branch tip is empty")
+    pending = deployed != origin
+    scope_relevant: bool | None = None
+    scope_detail = ""
+    if pending:
+        scope_relevant, scope_detail = deploy_relevant_changes(
+            Path(ctx.repo_dir) if ctx.repo_dir is not None else None,
+            deployed,
+            origin,
+            refresh=True,
+        )
+        if scope_relevant is False:
+            pending = False
     write_remote_main(
         ctx.state_dir,
         origin,
         utc_now_iso(),
         deployed_head=deployed,
-        pending=deployed != origin,
+        pending=pending,
+        reason=scope_detail,
     )
     worktree = ctx.worktree()
     state = str((worktree or {}).get("state") or "unknown")
@@ -242,6 +285,22 @@ def _deploy_verdict(ctx: ScheduledContext) -> HandlerResult:
             f"worktree_dirty: {count} tracked uncommitted file(s) under HEAD {head}",
         )
     if deployed != origin:
+        if scope_relevant is False:
+            scope_note = f"{note}; {scope_detail}" if scope_detail else note
+            return _in_sync(
+                ctx,
+                marker,
+                fence,
+                deployed,
+                origin,
+                scope_note,
+                scope_only=True,
+            )
+        uncertain = (
+            f"; could not prove deploy-relevant changes: {scope_detail}"
+            if scope_relevant is None and scope_detail
+            else ""
+        )
         return _raise(
             ctx,
             marker,
@@ -249,7 +308,7 @@ def _deploy_verdict(ctx: ScheduledContext) -> HandlerResult:
             deployed,
             origin,
             f"behind: deployed {deployed[:12]} is not "
-            f"origin/{ctx.base_branch} {origin[:12]}{note}",
+            f"origin/{ctx.base_branch} {origin[:12]}{note}{uncertain}",
         )
     return _in_sync(ctx, marker, fence, deployed, origin, note)
 

@@ -9,9 +9,11 @@ reads only the marker, so a scheduler tick never shells out to git.
 This module is the stable binding point for any scheduled deploy check:
 
 - ``update_pending(state_dir, repo_dir, refresh=...)``: the one answer to "is
-  an update pending" -- the recorded deployed head against ``origin/main``, with
-  the marker as a secondary hint. Never raises; never runs a network call when
-  ``refresh=False``.
+  an update pending" -- the recorded deployed head against ``origin/main`` by
+  deploy-relevant changed paths, with the marker as a secondary hint. Never
+  raises; never runs a network call when ``refresh=False``. An advance that
+  touches only docs/recipes/etc. keeps the recorded head as the true code
+  identity and clears the pending verdict.
 - ``check_deploy_pending(state_dir, repo_dir)``: the whole check; writes or
   clears the marker and returns a :class:`DeployFence`; raises
   :class:`DeployCheckError` when it cannot prove the comparison.
@@ -81,6 +83,17 @@ REMOTE_TIMEOUT_S = 15.0
 DEPLOY_WINDOW_GRACE_S = 600.0
 
 _SHA = re.compile(r"^[0-9a-f]{7,64}$")
+# Paths whose change requires restarting the daemon. Docs, recipes and tests
+# advance origin/main without making the running build stale.
+DEPLOY_RELEVANT_PREFIXES = (
+    "autofactory/autofactory/",
+    "autofactory/bin/",
+    "autofactory/systemd/",
+)
+DEPLOY_RELEVANT_FILES = (
+    "autofactory/pyproject.toml",
+    "autofactory/uv.lock",
+)
 
 
 class DeployCheckError(RuntimeError):
@@ -399,6 +412,152 @@ def _target_ahead(
     return None
 
 
+def is_deploy_relevant_path(path: str) -> bool:
+    """Whether one repository-relative changed path needs a daemon restart."""
+    rel = str(path or "").strip()
+    return rel in DEPLOY_RELEVANT_FILES or rel.startswith(DEPLOY_RELEVANT_PREFIXES)
+
+
+def _fetch_origin_main(
+    repo_dir: Path,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess],
+    timeout_s: float,
+) -> str:
+    try:
+        result = runner(
+            [
+                "git",
+                "-C",
+                str(repo_dir),
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "origin",
+                "refs/heads/main",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git fetch origin/main failed: {exc}"
+    if getattr(result, "returncode", 1) != 0:
+        detail = f"{getattr(result, 'stderr', '') or getattr(result, 'stdout', '')}".strip()
+        return "git fetch origin/main failed: " + (
+            detail.splitlines()[-1][:300] if detail else f"exit {result.returncode}"
+        )
+    return ""
+
+
+def _diff_names(
+    repo_dir: Path,
+    deployed: str,
+    target: str,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess],
+    timeout_s: float,
+) -> tuple[list[str] | None, str]:
+    try:
+        result = runner(
+            [
+                "git",
+                "-C",
+                str(repo_dir),
+                "diff",
+                "--name-only",
+                "--no-renames",
+                deployed,
+                target,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"git diff failed: {exc}"
+    if getattr(result, "returncode", 1) != 0:
+        detail = f"{getattr(result, 'stderr', '') or getattr(result, 'stdout', '')}".strip()
+        return None, "git diff failed: " + (
+            detail.splitlines()[-1][:300] if detail else f"exit {result.returncode}"
+        )
+    paths = [
+        line.strip()
+        for line in (getattr(result, "stdout", "") or "").splitlines()
+        if line.strip()
+    ]
+    return paths, ""
+
+
+def deploy_relevant_changes(
+    repo_dir: Path | None,
+    deployed: str,
+    target: str,
+    *,
+    refresh: bool = False,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    timeout_s: float = REMOTE_TIMEOUT_S,
+) -> tuple[bool | None, str]:
+    """Whether deployed..target changes any deploy-relevant path.
+
+    Returns ``(True, detail)`` for a required deploy, ``(False, detail)`` when
+    the target is proven ahead and only non-deploy paths changed, and
+    ``(None, reason)`` when the ancestry or changed paths cannot be proven.
+    ``refresh=True`` fetches ``origin/main`` once when the target object is
+    missing locally; otherwise no network call is made.
+    """
+    if repo_dir is None:
+        return None, "no repository path to compare deploy-relevant changes"
+    try:
+        left = _sha(deployed, "deployed")
+        right = _sha(target, "target")
+    except ValueError as exc:
+        return None, str(exc)
+    if left == right:
+        return False, "no revision difference"
+    repo = Path(repo_dir)
+    fetched = False
+    ahead = _target_ahead(repo, left, right, runner=runner, timeout_s=timeout_s)
+    if ahead is None and refresh and not fetched:
+        error = _fetch_origin_main(repo, runner=runner, timeout_s=timeout_s)
+        fetched = True
+        if error:
+            return None, error
+        ahead = _target_ahead(repo, left, right, runner=runner, timeout_s=timeout_s)
+    if ahead is False:
+        return None, "origin/main is behind or diverged from the deployed head"
+    if ahead is not True:
+        return None, "deployed head is not proven an ancestor of origin/main"
+    paths, error = _diff_names(repo, left, right, runner=runner, timeout_s=timeout_s)
+    if paths is None and refresh and not fetched:
+        fetch_error = _fetch_origin_main(repo, runner=runner, timeout_s=timeout_s)
+        fetched = True
+        if fetch_error:
+            return None, fetch_error
+        ahead = _target_ahead(repo, left, right, runner=runner, timeout_s=timeout_s)
+        if ahead is False:
+            return None, "origin/main is behind or diverged from the deployed head"
+        if ahead is not True:
+            return None, "deployed head is not proven an ancestor of origin/main"
+        paths, error = _diff_names(repo, left, right, runner=runner, timeout_s=timeout_s)
+    if paths is None:
+        return None, error or "git diff failed"
+    relevant = [path for path in paths if is_deploy_relevant_path(path)]
+    if relevant:
+        more = f" (+{len(relevant) - 3} more)" if len(relevant) > 3 else ""
+        return True, f"deploy-relevant changes: {', '.join(relevant[:3])}{more}"
+    if not paths:
+        return False, (
+            f"no deploy-relevant changes (no file changes between "
+            f"{left[:12]} and {right[:12]})"
+        )
+    return False, (
+        f"no deploy-relevant changes ({len(paths)} non-deploy path(s); docs/recipes only)"
+    )
+
+
 def update_pending(
     state_dir: Path,
     repo_dir: Path | None = None,
@@ -454,16 +613,35 @@ def update_pending(
     if deployed and target:
         if refresh:
             pending = deployed != target
-            if pending and repo_dir is not None:
-                ahead = _target_ahead(
-                    Path(repo_dir), deployed, target, runner=runner, timeout_s=timeout_s
-                )
-                if ahead is False:
-                    pending = False
-                    reason = _joined(
-                        reason,
-                        "origin/main is behind the deployed head",
+            if pending:
+                if repo_dir is not None:
+                    ahead = _target_ahead(
+                        Path(repo_dir), deployed, target, runner=runner, timeout_s=timeout_s
                     )
+                    if ahead is False:
+                        pending = False
+                        reason = _joined(
+                            reason,
+                            "origin/main is behind the deployed head",
+                        )
+                if pending:
+                    relevant, detail = deploy_relevant_changes(
+                        Path(repo_dir) if repo_dir is not None else None,
+                        deployed,
+                        target,
+                        refresh=True,
+                        runner=runner,
+                        timeout_s=timeout_s,
+                    )
+                    if relevant is False:
+                        pending = False
+                        reason = _joined(reason, detail)
+                    elif relevant is None:
+                        pending = True
+                        reason = _joined(
+                            reason,
+                            f"could not prove deploy-relevant changes: {detail}",
+                        )
             write_remote_main(
                 state_dir,
                 target,

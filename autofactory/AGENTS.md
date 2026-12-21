@@ -462,10 +462,13 @@ A separate deploy-pending fence covers the gap where `main` moves past the deplo
 `bin/autofactory-deploy --apply` records the activated head in `<state_dir>/deploy-state.json` and
 clears `<state_dir>/deploy-pending.json`. The daemon's own ten-minute `deploy-check` scheduled task
 (`scheduled.py` + `deploycheck.py`, seeded at upgrade) compares its pinned `code_identity()` with
-`git ls-remote origin refs/heads/main` and the worktree state: a dirty worktree or a head that is not
-the branch tip raises the marker (`behind`); an unreachable origin or unknown worktree finishes
-`unknown` and changes nothing; matching heads clear it only on evidence that changed since the raise
-(a new process signature, or different heads). The scheduler reads only the marker each tick — no
+`git ls-remote origin refs/heads/main`, the worktree state and the changed paths: a dirty worktree
+or a deploy-relevant path change (`autofactory/autofactory/**`, `autofactory/bin/**`,
+`autofactory/systemd/**`, `autofactory/pyproject.toml`, `autofactory/uv.lock`) raises the marker
+(`behind`); docs/recipes-only advances clear the comparison without a restart and preserve the
+recorded deployed code identity; an unprovable path scope fails closed as `behind`; an unreachable
+origin or unknown worktree finishes `unknown` and changes nothing; matching heads clear it only on
+evidence that changed since the raise (a new process signature, or different heads). The scheduler reads only the marker each tick — no
 git call on a tick — and refuses stage, support and merge dispatch with the stable reason
 `deploy_pending` while the owner-gate resolver still runs and in-flight runs finish. Queued items
 report `deploy_pending`, never starvation; a malformed marker fails closed and its read error is

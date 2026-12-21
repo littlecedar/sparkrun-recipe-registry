@@ -2000,10 +2000,16 @@ def main(argv: list[str] | None = None) -> int:
             # A live deploy window owns the fence; there is nothing to compare.
             print("deploy check: deploy window in progress; nothing checked")
             return 2
-        print(
-            "deploy check: up to date "
-            f"(deployed {fence.deployed_head[:12]} = origin/main)"
-        )
+        if fence.deployed_head == fence.main_head:
+            print(
+                "deploy check: up to date "
+                f"(deployed {fence.deployed_head[:12]} = origin/main)"
+            )
+        else:
+            print(
+                "deploy check: no deploy pending "
+                f"(deployed {fence.deployed_head[:12]}, main {fence.main_head[:12]})"
+            )
         return 0
 
     client = FactoryClient(args.url)
