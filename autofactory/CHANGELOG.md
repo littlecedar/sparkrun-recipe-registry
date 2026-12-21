@@ -635,6 +635,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A self-deploy pause request timeout no longer aborts the deploy and strands the scheduler
+  paused. `autofactory-deploy` treats the pause call as idempotent: after an HTTP timeout it
+  re-reads `/api/status` (falling back to `scheduler-state.json` and recent `scheduler.paused`
+  events) and continues the drain only when the pause is attributed to `autofactory-deploy` with
+  the requested drain reason; a timeout without that pause, another actor's pause, or a real HTTP
+  error still refuses the restart.
 - Every stage child inherited the operator's omp `advisor` runtime, whose second
   model ran full tool loops against the same `--max-cost` as the stage turn. The
   stage-local `--config` overlay now disables `advisor.enabled` beside

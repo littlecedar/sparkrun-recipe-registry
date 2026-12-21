@@ -96,7 +96,7 @@ git_dep() { git -C "$DEPLOY_DIR" "$@"; }
 DEPLOY_ACTOR=autofactory-deploy
 api() {
   python3 - "$1" "$2" "$3" "${4:-$DEPLOY_ACTOR}" <<'PY'
-import json, sys, urllib.request
+import json, socket, sys, urllib.error, urllib.request
 url, method, body, actor = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 data = None
 headers = {}
@@ -104,7 +104,23 @@ if body:
     data = json.dumps({"actor": actor, "reason": body}).encode()
     headers["Content-Type"] = "application/json"
 req = urllib.request.Request(url, data=data, headers=headers, method=method)
-print(urllib.request.urlopen(req, timeout=5).read().decode())
+try:
+    print(urllib.request.urlopen(req, timeout=5).read().decode())
+except urllib.error.HTTPError as exc:
+    print(f"api: HTTP {exc.code} {exc.reason}", file=sys.stderr)
+    raise SystemExit(1)
+except (TimeoutError, socket.timeout) as exc:
+    print(f"api: request timed out: {exc}", file=sys.stderr)
+    raise SystemExit(75)
+except urllib.error.URLError as exc:
+    if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+        print(f"api: request timed out: {exc.reason}", file=sys.stderr)
+        raise SystemExit(75)
+    print(f"api: request failed: {exc.reason}", file=sys.stderr)
+    raise SystemExit(1)
+except OSError as exc:
+    print(f"api: request failed: {exc}", file=sys.stderr)
+    raise SystemExit(1)
 PY
 }
 
@@ -171,6 +187,63 @@ except Exception:
     print("unknown\tunknown")
     raise SystemExit(0)
 print("%s\t%s" % (data.get("actor") or "", data.get("reason") or ""))
+PY
+}
+
+# After a pause request times out, re-read the daemon's scheduler state (and
+# its paused events when the snapshot has no transition) and accept only the
+# pause this deploy asked for.  A person's pause, a different reason, or a
+# still-running scheduler still refuses the restart.
+pause_confirmed() {
+  local reason=$1
+  python3 - "${API_BASE}/status" \
+    "${API_BASE}/events/recent?event_type=scheduler.paused&limit=5" \
+    "$STATE_DIR/scheduler-state.json" "$DEPLOY_ACTOR" "$reason" <<'PY'
+import json, sys, urllib.request
+status_url, events_url, state_path, actor, reason = sys.argv[1:6]
+
+def get_json(url):
+    return json.load(urllib.request.urlopen(url, timeout=5))
+
+paused = False
+change = {}
+try:
+    status = get_json(status_url)
+    paused = bool(status.get("scheduler_paused"))
+    change = (status.get("scheduler") or {}).get("last_change") or {}
+except Exception:
+    try:
+        state = json.load(open(state_path, encoding="utf-8"))
+    except Exception:
+        state = {}
+    paused = bool(state.get("paused"))
+    if paused:
+        change = {
+            "action": "pause",
+            "actor": state.get("actor") or "",
+            "reason": state.get("reason") or "",
+        }
+if not paused:
+    raise SystemExit(1)
+if isinstance(change, dict) and change.get("action") == "pause":
+    if (change.get("actor") or "") == actor and (change.get("reason") or "") == reason:
+        raise SystemExit(0)
+    # A newer pause from someone else (or for another reason) is not ours.
+    if change.get("actor"):
+        raise SystemExit(1)
+try:
+    events = get_json(events_url).get("events") or []
+except Exception:
+    events = []
+for event in events:
+    payload = event.get("payload") or {}
+    if (
+        event.get("event_type") == "scheduler.paused"
+        and (event.get("actor") or "") == actor
+        and (payload.get("reason") or "") == reason
+    ):
+        raise SystemExit(0)
+raise SystemExit(1)
 PY
 }
 
@@ -243,11 +316,26 @@ do_pause() {
     say "pause: already paused by ${DRAIN_PRIOR_ACTOR:-unknown} (${DRAIN_PRIOR_REASON:-no reason}); left untouched, drain fence since $FENCE"
     return 0
   fi
+  local pause_reason="autofactory-deploy: drain before restart ${OLD:0:12}->${NEW:0:12}"
+  local rc=0
   FENCE=$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))')
   write_deploy_in_progress ||
     { say "warning: could not write the in-progress marker; refusing to pause without it"; return 1; }
-  resp=$(api "${API_BASE}/scheduler/pause" POST "autofactory-deploy: drain before restart ${OLD:0:12}->${NEW:0:12}") ||
-    { say "warning: could not pause the scheduler; refusing to restart under live work"; return 1; }
+  resp=$(api "${API_BASE}/scheduler/pause" POST "$pause_reason") || rc=$?
+  if [ "$rc" -eq 75 ]; then
+    # The pause is idempotent and may have landed before the response stalled;
+    # prove attribution from the daemon's state before continuing the drain.
+    if pause_confirmed "$pause_reason"; then
+      say "pause: pause request timed out; scheduler state confirms the deploy's pause; continuing drain"
+      return 0
+    fi
+    say "warning: pause request timed out and the scheduler state does not confirm an autofactory-deploy pause; refusing to restart"
+    return 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    say "warning: could not pause the scheduler; refusing to restart under live work"
+    return 1
+  fi
   if ! printf '%s' "$resp" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("paused") else 1)' 2>/dev/null; then
     say "warning: pause endpoint did not confirm paused=true; refusing to restart"
     return 1
