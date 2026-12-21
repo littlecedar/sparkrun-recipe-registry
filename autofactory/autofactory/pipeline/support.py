@@ -2257,15 +2257,26 @@ def _apply_authoring(
             target.relative_to(root)
         except ValueError as exc:
             raise SupportStageError(f"path escapes workspace: {rel!r}") from exc
-        if not target.is_file():
+        if not target.is_file() and not ws.tracked_at_base(rel):
             raise SupportStageError(f"declared path does not exist: {rel!r}")
 
     declared_paths = list(payload["paths"])
-    recipe_path = (
-        str(payload.get("verification_recipe") or "").strip()
-        or str(item.recipe_path or "").strip()
-        or next((p for p in declared_paths if p.endswith(".yaml")), "")
-    )
+
+    def _live_declared_recipe() -> str:
+        # A retirement moves recipes into attic/ and deletes the shipped copy;
+        # an attic file or a declared deletion is not a live recipe to validate.
+        for candidate in declared_paths:
+            if (
+                candidate.endswith((".yaml", ".yml"))
+                and not candidate.startswith("attic/")
+                and (root / candidate).is_file()
+            ):
+                return candidate
+        return ""
+
+    explicit_recipe = str(payload.get("verification_recipe") or "").strip()
+    recorded_recipe = str(item.recipe_path or "").strip()
+    recipe_path = explicit_recipe or recorded_recipe or _live_declared_recipe()
     if (
         recipe_path
         and recipe_path not in declared_paths
@@ -2273,7 +2284,13 @@ def _apply_authoring(
     ):
         # The item's recorded recipe_path may have moved or been retired since the
         # card was created; an unrelated support edit must not fail on it.
-        recipe_path = next((p for p in declared_paths if p.endswith(".yaml")), "")
+        recipe_path = _live_declared_recipe()
+    elif (
+        recipe_path != explicit_recipe
+        and recipe_path in declared_paths
+        and not (root / recipe_path).is_file()
+    ):
+        recipe_path = _live_declared_recipe()
     validation_autofix: list[dict[str, Any]] = []
     validation_note = (
         "Only the declared paths were checked to exist inside the clone; the payload names "

@@ -672,6 +672,82 @@ class SupportPipelineTests(unittest.TestCase):
         )
         self.assertEqual(autofixes[-1].payload["files"][0]["token"], brit)
 
+    def test_authoring_accepts_a_declared_deletion_of_a_tracked_recipe(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "qwen4" / "old.yaml"
+        recipe.write_text("model: org/example\n", encoding="utf-8")
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add old arm")
+        _git(src, "push", "origin", "main")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING)
+        payload = {
+            "paths": ["recipes/qwen4/old.yaml", "attic/qwen4/old.yaml"],
+            "summary": "Retire the qwen4 old arm to the attic",
+            "request_boot": False,
+            "reason": "operator retirement batch",
+            "requires": [],
+        }
+
+        def run_stage(stage: str, **kwargs: object) -> OmpRunResult:
+            workspace = Path(str(kwargs["cwd"]))
+            target = workspace / "attic" / "qwen4"
+            target.mkdir(parents=True, exist_ok=True)
+            source = workspace / "recipes" / "qwen4" / "old.yaml"
+            if source.exists():
+                source.rename(target / "old.yaml")
+            return OmpRunResult(ok=True, stage=stage, returncode=0, payload=payload)
+
+        omp = mock.Mock()
+        omp.run_stage.side_effect = run_stage
+        res = run_support_stage(
+            self.db,
+            cfg,
+            omp,
+            item,
+            repo_dir=Path(cfg.app.paths.repo_dir),
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        changed = set(updated.spec["support"]["artifacts"]["changed_files"])
+        self.assertEqual(changed, {"recipes/qwen4/old.yaml", "attic/qwen4/old.yaml"})
+        branch = f"autofactory/{item.id}"
+        listing = _git(bare, "ls-tree", "-r", "--name-only", branch).splitlines()
+        self.assertIn("attic/qwen4/old.yaml", listing)
+        self.assertNotIn("recipes/qwen4/old.yaml", listing)
+        self.assertEqual(
+            _git(bare, "show", f"{branch}:attic/qwen4/old.yaml"),
+            "model: org/example",
+        )
+
+    def test_authoring_refuses_a_declared_deletion_that_is_not_tracked(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["recipes/qwen4/ghost.yaml"],
+                "summary": "Remove a file that is not tracked",
+                "request_boot": False,
+                "reason": "negative control",
+                "requires": [],
+            },
+        )
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.AUTHORING)
+        run = self.db.list_stage_runs(item_id=item.id)[-1]
+        self.assertEqual(run.status, "failed")
+        self.assertIn(
+            "declared path does not exist", str(run.output["attempts"])
+        )
+        self.assertTrue(self.db.list_gates(item_id=item.id))
+
     def test_authoring_commits_and_records_boot_request(self) -> None:
         bare, src, cfg, item, res = self._authoring_run()
         self.assertTrue(res.ok, res.error)
