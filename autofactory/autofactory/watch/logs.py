@@ -32,6 +32,7 @@ import subprocess
 import time
 from typing import Any
 
+from autofactory.benchmarks import stalls as stall_evidence
 from autofactory.logs import read_tail, read_tail_bytes
 from autofactory.models import classify_download_failure
 from autofactory.watchdog import SERVE_FATAL_RE, fatal_line_match
@@ -197,14 +198,7 @@ def scan_text(text: str, *, runtime: str | None = None) -> list[dict[str, Any]]:
     return _hits(rows, runtime=runtime)
 
 
-def scan_file(
-    path: Path, *, max_bytes: int, runtime: str | None = None
-) -> list[dict[str, Any]]:
-    """Every fatal line in the file's last *max_bytes*, each with its byte offset.
-
-    The offset is the line's start in the file, so a failure text can point a
-    reader at the bytes rather than at a tail-relative index.
-    """
+def _file_rows(path: Path, max_bytes: int) -> list[tuple[int, str]]:
     try:
         size = path.stat().st_size
     except OSError:
@@ -215,7 +209,31 @@ def scan_file(
     for chunk in raw.splitlines(keepends=True):
         rows.append((offset, chunk.decode("utf-8", errors="replace").rstrip("\r\n")))
         offset += len(chunk)
+    return rows
+
+
+def scan_file(
+    path: Path, *, max_bytes: int, runtime: str | None = None
+) -> list[dict[str, Any]]:
+    """Every fatal line in the file's last *max_bytes*, each with its byte offset.
+
+    The offset is the line's start in the file, so a failure text can point a
+    reader at the bytes rather than at a tail-relative index.
+    """
+    rows = _file_rows(path, max_bytes)
     return _hits(rows[-MAX_LINES:], runtime=runtime)
+
+
+def scan_file_evidence(
+    path: Path, *, max_bytes: int, runtime: str | None = None
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Fatal signatures and EngineLoopWatchdog stall evidence from one read."""
+    rows = _file_rows(path, max_bytes)
+    hits = _hits(rows[-MAX_LINES:], runtime=runtime)
+    stalls = stall_evidence.scan_stall_lines(
+        (line for _offset, line in rows), source=str(path)
+    )
+    return hits, stalls
 
 
 def _merge(
@@ -500,6 +518,7 @@ def collect(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
             "signatures": [],
         }
         merged: dict[tuple[str, str], dict[str, Any]] = {}
+        stall_parts: list[dict[str, Any]] = []
         for path in sorted(files, key=_order):
             if snapshot["budget"]["bytes"] <= 0:
                 snapshot["budget"]["skipped"] += 1
@@ -512,7 +531,11 @@ def collect(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
             snapshot["budget"]["used"] += consumed
             snapshot["budget"]["bytes"] -= consumed
             snapshot["budget"]["files"] += 1
-            hits = scan_file(path, max_bytes=_cap(path), runtime=runtime)
+            hits, stall_part = scan_file_evidence(
+                path, max_bytes=_cap(path), runtime=runtime
+            )
+            if stall_part.get("present"):
+                stall_parts.append(stall_part)
             try:
                 written = path.stat().st_mtime
             except OSError:
@@ -525,6 +548,9 @@ def collect(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
             _merge(merged, hits, path)
             entry["artifacts"].append(str(path))
         entry["signatures"] = _annotate(_sig_list(merged))
+        stalls = stall_evidence.combine_engine_summaries(stall_parts)
+        if stalls.get("present"):
+            entry["stalls"] = stalls
         recorded = _mask(f"{entry['error_class']}\n{entry['error_detail']}").lower()
         for signature in entry["signatures"]:
             # The recorded failure names the line only when a raw line survives
@@ -534,7 +560,7 @@ def collect(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
                 for raw in signature.get("raw_lines") or []
                 if raw
             ) if recorded else False
-        if entry["signatures"] or entry["open"]:
+        if entry["signatures"] or entry["open"] or entry.get("stalls"):
             snapshot["runs"][directory.name] = entry
         snapshot["coverage"]["scanned"] += 1
 

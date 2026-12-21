@@ -23,6 +23,7 @@ from autofactory.models import ItemKind, ItemStatus, Stage, Track
 from autofactory.watch import logs, repairs
 from autofactory.watch.detectors import (
     Finding,
+    engine_stall,
     log_daemon_signature,
     log_run_fatal,
     log_signature_recurring,
@@ -351,6 +352,42 @@ class ReaderTests(_DBTestCase):
         self.assertFalse(snap["daemon"]["sources"][-1]["ok"])
         self.assertEqual(log_source_stale(snapshot(logs=snap)), [])
         self.assertTrue(snap["runs"])
+
+
+STALL_SERVE_TEXT = """\
+(EngineCore pid=473) WARNING 12-21 18:03:55 [stall_diagnostics.py:280] Engine core has spent 61 s in one engine step without finishing; the engine is blocked, not idle. Loop thread stack:
+(EngineCore pid=473) WARNING 12-21 18:03:55 [stall_diagnostics.py:280]   File "/usr/local/lib/python3.12/dist-packages/flashinfer/experimental/b12x/sequence/_shared/disk_table.py", line 361, in _read_staged
+(EngineCore pid=473) WARNING 12-21 18:03:55 [stall_diagnostics.py:280]     self._native.ple_reader_run(
+"""
+
+
+class EngineStallWatchTests(_DBTestCase):
+    def test_engine_stall_is_a_warn_finding_with_stack_evidence_not_a_fatal(self):
+        self.receipt(text=STALL_SERVE_TEXT)
+        snap = logs.collect(self.ctx(), now=time.time())
+        row = snap["runs"]["run-cafe1234"]
+        self.assertEqual(row["signatures"], [])
+        self.assertTrue(row["stalls"]["present"])
+        self.assertEqual(row["stalls"]["count"], 1)
+        self.assertIn("disk_table.py:361 _read_staged", row["stalls"]["leaf_signature"])
+        findings = engine_stall(snapshot(logs=snap))
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity, "warn")
+        self.assertEqual(findings[0].detector, "engine_stall")
+        self.assertEqual(findings[0].evidence["count"], 1)
+        self.assertIn("disk_table.py", findings[0].evidence["leaf_signature"])
+        # Stall diagnostics are not fatal-line repairs: the run must not be killed.
+        self.assertEqual(log_run_fatal(snapshot(logs=snap)), [])
+
+    def test_healthy_slow_load_has_no_engine_stall_finding(self):
+        self.receipt(
+            text="Model loading took 73.75 GiB memory and 62.699554 seconds\n"
+            "init engine took 68.42 s\n"
+        )
+        snap = logs.collect(self.ctx(), now=time.time())
+        row = snap["runs"].get("run-cafe1234", {})
+        self.assertFalse(row.get("stalls", {}).get("present", False))
+        self.assertEqual(engine_stall(snapshot(logs=snap)), [])
 
 
 class HandlerTests(_DBTestCase):

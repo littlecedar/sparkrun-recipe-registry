@@ -9,6 +9,18 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Performance Assessment now detects engine-core stalls and benchmark silence
+  instead of passing them through as measured: vLLM's `EngineLoopWatchdog`
+  warnings (`Engine core has spent ... blocked, not idle`) and llama-benchy
+  progress gaps over 300 s are scanned from each leg's harvested logs and
+  refused with `engine_stall` / `progress_stall` receipt and stage-run
+  classifications, a `stall-diagnostics.json` snapshot (warnings, blocked
+  seconds, leaf frames, timestamps, log paths), and an `engine_stall` watch
+  warning finding. The boot log channel now tails `/tmp/sparkrun_serve.log`
+  inside the rank container (resolved by staged-recipe label) and matches
+  sparkrun's `sparkrun_<task>` solo workload id, so the heartbeat's container,
+  serve, and io evidence reflects the live engine; a healthy slow boot/load
+  without stall diagnostics still measures.
 - Selecting arms or a lane on the Lanes and Arms page now queues one durable
   support card per retirement batch (`retirement-sweep`, plus the select/hold
   APIs): the card authors the attic move, manifest, lane docs, tests and census,

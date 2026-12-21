@@ -252,6 +252,15 @@ class LogChannel:
         self._attach.set()
         self._hb_stop.set()
         self._release_claim()
+        # Joining the short-lived tailer/heartbeat threads keeps a stopped
+        # channel from writing run.offsets.json or a late heartbeat after its
+        # owner has already torn the receipt directory down (a flaky tempdir
+        # cleanup in tests, and a real race against teardown rotation).
+        current = threading.current_thread()
+        self._stop_boot_sources()
+        for thread in (self._hb_thread, self._thread):
+            if thread is not None and thread is not current and thread.is_alive():
+                thread.join(timeout=2.0)
 
     def _release_claim(self) -> None:
         """Drop the claim we hold, so a resumed tailer in this process is not refused."""
@@ -536,15 +545,21 @@ class LogChannel:
         return out
 
     def _containers_for_task(self, report: dict[str, Any], host: str) -> list[str]:
+        # sparkrun reports a solo container's workload_id with the container
+        # prefix (`sparkrun_<task_id>`); the channel's job_id is the bare
+        # sparkrun task id.  The old exact comparison never matched on real
+        # reports, so every heartbeat said `ctr: absent` / `serve: unprobed`
+        # and the watch stall rule could not see a live engine.
+        wanted = {str(self.job_id or ""), f"sparkrun_{self.job_id}"} if self.job_id else set()
         names: list[str] = []
         for cid, group in (report.get("groups") or {}).items():
-            if cid != self.job_id:
+            if str(cid) not in wanted:
                 continue
             for member in group.get("containers") or []:
                 if member.get("host") == host:
                     names.append(str(member.get("status") or "up"))
         for entry in report.get("solo_entries") or []:
-            if entry.get("host") == host and entry.get("workload_id") == self.job_id:
+            if str(entry.get("host") or "") == host and str(entry.get("workload_id") or "") in wanted:
                 names.append(str(entry.get("status") or "up"))
         return names
 
@@ -742,20 +757,34 @@ class LogChannel:
             self._release_claim()
 
     def _start_boot_sources(self) -> None:
-        sources: list[tuple[str, Any, str]] = []
         head = self.daemon.transport.fleet_config.head_node
         launch_path = self.remote_stage_dir + "/launch.log"
-        sources.append(("launch", head, launch_path))
+        env = pinned_sparkrun_env_prefix(self.daemon.transport.fleet_config)
+        sources: list[tuple[str, Any, str]] = [
+            ("launch", head, f"{env}; tail -q -c +1 -F -- {shlex.quote(launch_path)}")
+        ]
+        # The serve log lives INSIDE the rank container (`/tmp/sparkrun_serve.log`;
+        # the watchdog probes it with `docker exec`), not at that path on the
+        # node.  Tailing the node path produced a permanent 0-byte source, so a
+        # perf ladder's engine warnings and stalls were invisible live.  Resolve
+        # this run's container by its unique staged-recipe label, then tail
+        # inside the container once it appears.
         for node_id in self.node_ids:
             try:
                 node = self.daemon.transport.fleet_config.node_by_id(node_id)
             except Exception:  # noqa: BLE001
                 continue
-            sources.append((f"serve:{node_id}", node, _SERVE_LOG))
-        env = pinned_sparkrun_env_prefix(self.daemon.transport.fleet_config)
-        for src, node, path in sources:
+            sources.append(
+                (
+                    f"serve:{node_id}",
+                    node,
+                    self._container_serve_command(env),
+                )
+            )
+        for src, node, command in sources:
             offset = self._source_offset(src)
-            command = f"{env}; tail -q -c +{offset + 1} -F -- {shlex.quote(path)}"
+            # Resume from the persisted offset, not byte 1.
+            command = command.replace("-c +1 -F", f"-c +{offset + 1} -F", 1)
             with self._state_lock:
                 self._source_state.setdefault(src, {"bytes": 0, "lines": 0, "at": 0.0, "at_t": ""})
             thread = threading.Thread(
@@ -766,6 +795,18 @@ class LogChannel:
             )
             thread.start()
             self._boot_threads.append(thread)
+
+    def _container_serve_command(self, env: str) -> str:
+        """Wait for this run's container on the node, then tail its serve log."""
+        stage_dir = shlex.quote(self.remote_stage_dir.rstrip("/"))
+        return (
+            f"{env}; d={stage_dir}; c=''; "
+            "while [ -z \"$c\" ]; do "
+            "c=$(docker ps --format '{{.Names}} {{.Label \"sparkrun.recipe\"}}' 2>/dev/null "
+            "| grep -F -- \"$d/\" | head -n 1 | cut -d' ' -f1); "
+            "[ -n \"$c\" ] || sleep 1; done; "
+            "exec docker exec \"$c\" tail -q -c +1 -F -- /tmp/sparkrun_serve.log"
+        )
 
     def _source_offset(self, src: str) -> int:
         with self._state_lock:

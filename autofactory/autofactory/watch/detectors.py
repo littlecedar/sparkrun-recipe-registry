@@ -1161,6 +1161,51 @@ def log_signature_recurring(snapshot: dict[str, Any]) -> list[Finding]:
     return out
 
 
+def engine_stall(snapshot: dict[str, Any]) -> list[Finding]:
+    """An engine artifact carries EngineLoopWatchdog stall diagnostics.
+
+    The boot is still alive and may eventually answer, so this is an unhealthy
+    measurement warning with the stack evidence, not a fabricated death.  It is
+    deliberately not a ``log_run_fatal`` repair target: the perf receipt guard
+    refuses the measured number and an operator sees the block's leaf frames.
+    """
+    logs = _logs(snapshot)
+    out: list[Finding] = []
+    for run in (logs.get("runs") or {}).values():
+        if not isinstance(run, dict):
+            continue
+        stalls = run.get("stalls")
+        if not isinstance(stalls, dict) or not stalls.get("present"):
+            continue
+        evidence = {
+            "run_id": run.get("run_id"),
+            "item_id": run.get("item_id"),
+            "stage": run.get("stage"),
+            "run_status": run.get("status"),
+            "run_open": bool(run.get("open")),
+            "count": int(stalls.get("count") or 0),
+            "max_spent_s": float(stalls.get("max_spent_s") or 0.0),
+            "total_spent_s": float(stalls.get("total_spent_s") or 0.0),
+            "first_at": stalls.get("first_at"),
+            "last_at": stalls.get("last_at"),
+            "stages": list(stalls.get("stages") or []),
+            "leaf_signature": str(stalls.get("leaf_signature") or ""),
+            "leaf_frames": list(stalls.get("leaf_frames") or []),
+            "samples": list(stalls.get("samples") or [])[:2],
+            "files": [entry.get("path") for entry in stalls.get("files") or [] if isinstance(entry, dict)],
+        }
+        out.append(
+            Finding(
+                "engine_stall",
+                "warn",
+                f"run:{run.get('run_id')}",
+                f"stalled|{stalls.get('leaf_signature') or 'engine-step'}",
+                evidence,
+            )
+        )
+    return out
+
+
 def log_daemon_signature(snapshot: dict[str, Any]) -> list[Finding]:
     """The daemon's own ERROR/WARNING message repeated in the window."""
     logs = _logs(snapshot)
@@ -1761,6 +1806,7 @@ DETECTORS = (
     pr_drain_stalled,
     flaky_gate,
     log_run_fatal,
+    engine_stall,
     log_signature_recurring,
     log_daemon_signature,
     log_source_stale,
