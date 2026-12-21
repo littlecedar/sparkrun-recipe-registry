@@ -1,0 +1,69 @@
+recipe_version: "2"
+model: fdtn-ai/Foundation-Sec-1.1-8B-Instruct-Q4_K_M-GGUF:Q4_K_M
+model_revision: 0b58da4736f799f3cb5bbaffb8a39025f1c4e5df
+runtime: llama-cpp
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Cisco Foundation AI's Foundation-Sec-1.1-8B-Instruct cybersecurity model at the
+  official Q4_K_M GGUF (~4.92 GB on disk, 4.58 GiB) on ONE DGX Spark through
+  llama.cpp. The model continues pretraining Llama-3.1-8B-Instruct on security
+  corpora, so it keeps the 8B GQA body and 128k native context; at 64k context
+  the KV cache is only a few GiB on the ~121.7 GiB unified pool, leaving ample
+  room for concurrent requests. GGUF-only arm, text-only, single-node.
+metadata:
+  model_url: https://huggingface.co/fdtn-ai/Foundation-Sec-1.1-8B-Instruct-Q4_K_M-GGUF
+  base_model: meta-llama/Llama-3.1-8B-Instruct
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "8B"
+  model_dtype: q4_k_m
+  kv_dtype: fp16
+  tags: cybersec, security, gguf
+  caveats: >-
+    License is restricted, not Apache-2.0: the GGUF card claims Apache-2.0 "same as
+    base", but the upstream NOTICE.md puts the Llama-3.1 FoundationAI backbone under
+    the Llama 3.1 Community License (Meta), with Cisco's continued-pretraining
+    deltas under Apache-2.0. The Llama 3.1 Community License carries an acceptable-use
+    policy and a 700M MAU commercial threshold. The model is a security-capability
+    assistant, not a substitute for operator guardrails.
+executor_config:
+  entrypoint: ""
+readiness:
+  port_timeout_s: 900
+  health_timeout_s: 900
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  # Never {model}: on a real launch sparkrun rebinds it to the staged GGUF path.
+  served_model_name: fdtn-ai/Foundation-Sec-1.1-8B-Instruct-Q4_K_M-GGUF
+  ctx_size: 65536
+  batch: 2048
+  # Ten slots keep the C10 ladder concurrent; --kv-unified shares the 64k pool.
+  parallel: 10
+  n_gpu_layers: 999
+  flash_attn: auto
+  temperature: 0.6
+  top_p: 0.9
+  load_mode: none
+command: >
+  llama-server -hf {model}
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  -b {batch}
+  -ub {batch}
+  --parallel {parallel}
+  --kv-unified
+  --n-gpu-layers {n_gpu_layers}
+  --flash-attn {flash_attn}
+  --temp {temperature}
+  --top-p {top_p}
+  --jinja
+  --no-webui
+  --load-mode {load_mode}
+  --cont-batching
+  --metrics

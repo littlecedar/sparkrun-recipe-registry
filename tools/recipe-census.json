@@ -6,7 +6,7 @@
     "shipped": 1
    },
    "cybersec": {
-    "attic": 1,
+    "attic": 2,
     "shipped": 11
    },
    "decision": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 167,
+   "attic": 168,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 139,
-  "recipes": 288
+  "families": 140,
+  "recipes": 289
  },
  "families": [
   {
@@ -452,6 +452,21 @@
    "sizes": [
     "8B",
     "9.03B"
+   ]
+  },
+  {
+   "attic": 0,
+   "family": "foundation-sec-1.1-instruct-k-m-k-m",
+   "quants": [
+    "q4_k_m"
+   ],
+   "runtimes": [
+    "llama-cpp"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/cybersec/foundation-sec-1.1-8b-instruct-q4km-gguf-llamacpp.yaml",
+   "sizes": [
+    "8B"
    ]
   },
   {
@@ -1829,7 +1844,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "qwen3.8-flash-next-uncensored",
    "quants": [
     "nvfp4"
@@ -1838,7 +1853,7 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 2,
+   "shipped": 1,
    "shipped_path": "recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml",
    "sizes": [
     "180B"
@@ -2253,6 +2268,32 @@
    ]
   },
   {
+   "base_model": "meta-llama/Llama-3.1-8B-Instruct",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "foundation-sec-1.1-instruct-k-m-k-m",
+   "kv_dtype": "fp16",
+   "lane": "cybersec",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "fdtn-ai/Foundation-Sec-1.1-8B-Instruct-Q4_K_M-GGUF:Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "8B",
+   "model_revision": "0b58da4736f799f3cb5bbaffb8a39025f1c4e5df",
+   "path": "recipes/cybersec/foundation-sec-1.1-8b-instruct-q4km-gguf-llamacpp.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "fdtn-ai/Foundation-Sec-1.1-8B-Instruct-Q4_K_M-GGUF",
+   "status": "shipped",
+   "tags": [
+    "cybersec",
+    "security",
+    "gguf"
+   ]
+  },
+  {
    "base_model": "",
    "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
    "draft_model": "",
@@ -2474,30 +2515,6 @@
    "path": "recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml",
    "quant": "nvfp4",
    "runtime": "sglang",
-   "served": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "vision"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.8-flash-next-uncensored",
-   "kv_dtype": "bf16",
-   "lane": "cybersec",
-   "license": "unstated",
-   "max_nodes": 0,
-   "min_nodes": 2,
-   "model": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "180B",
-   "model_revision": "cd56f6c148c6287cf26fa6618223ad046b9af27c",
-   "path": "recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
    "served": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
    "status": "shipped",
    "tags": [
@@ -5030,7 +5047,7 @@
    "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "180B",
-   "model_revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
    "path": "recipes/qwen4/qwen3.8-flash-next-nvfp4-labquant-highcon-sglang.yaml",
    "quant": "nvfp4",
    "runtime": "sglang",
@@ -5055,7 +5072,7 @@
    "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "180B",
-   "model_revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
    "path": "recipes/qwen4/qwen3.8-flash-next-nvfp4-labquant-sglang.yaml",
    "quant": "nvfp4",
    "runtime": "sglang",
@@ -5253,7 +5270,7 @@
    "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "180B",
-   "model_revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
    "path": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
    "quant": "nvfp4",
    "runtime": "vllm",
@@ -5446,6 +5463,30 @@
    "tags": [
     "embedding",
     "smol"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8-flash-next-uncensored",
+   "kv_dtype": "bf16",
+   "lane": "cybersec",
+   "license": "unstated",
+   "max_nodes": 0,
+   "min_nodes": 2,
+   "model": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "180B",
+   "model_revision": "cd56f6c148c6287cf26fa6618223ad046b9af27c",
+   "path": "attic/cybersec/qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
+   "status": "attic",
+   "tags": [
+    "vision"
    ]
   },
   {
@@ -8954,7 +8995,7 @@
    "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "180B",
-   "model_revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
    "path": "attic/qwen4/arms/qwen3.8-flash-next-labquant-tp4-sglang.yaml",
    "quant": "nvfp4",
    "runtime": "sglang",
@@ -9818,6 +9859,6 @@
    ]
   }
  ],
- "source_commit": "ed49af13cc56529b934426dababccec6d58fc7f2",
+ "source_commit": "552281f5b4132308ac7a7de26bbbd8cffa940d58",
  "version": 1
 }
