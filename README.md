@@ -145,7 +145,6 @@ Lane doc: [`recipes/qwen4/README.md`](recipes/qwen4/README.md).
 | qwen3.8-flash-next-nvfp4-solo-vllm-b12x          | 🌲     |   33.9 |  55.49 |  64.61 |   62.04 | 106GB |  80% |  1 | [Model][local-inference-lab/Qwen3.8-Flash-Next-NVFP4]                                                                           |
 | qwen3.8-flash-next-nvfp4-labquant-highcon-sglang | 🌲👀   |      — |      — |      — |       — | 106GB |  80% |  2 | [Model][local-inference-lab/Qwen3.8-Flash-Next-NVFP4]                                                                           |
 | qwen4-35b-a3b-mxfp4-fp8attn-solo-vllm | — | 49.1 | 84.4 | 143.2 | 135.5 | — | — | 1 | [Model](https://huggingface.co/kirillbilchenko/Qwen4-35B-A3B-MXFP4-FP8Attn-FP8PLE-MxWave) |
-| qwen4-35b-a3b-nvfp4-solo-vllm | — | 49.2 | 88.7 | 142.1 | 181.5 | — | — | 1 | [Model](https://huggingface.co/primitive-ai/Qwen4-35B-A3B-NVFP4) |
 | qwen4-35b-a3b-q4km-mtp-llamacpp | 🚀 | 72.3 | 106.4 | 116.1 | 98.0 | — | — | 1 | [Model](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF) |
 | qwen4-35b-a3b-nvfp4-mtp-sglang | 🚀 | 63.9 | 110.4 | 200.4 | 223.6 | — | 65% | 2 | [Model](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) |
 | zz-qwen3.8-flash-next-ud-q3k-xl-llamacpp | 🐢 | 32.3 | 43.4 | 42.9 | 47.8 | 83GB | — | 1 | [Model](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) |

@@ -58,8 +58,8 @@
     "shipped": 2
    },
    "qwen4": {
-    "attic": 38,
-    "shipped": 10
+    "attic": 39,
+    "shipped": 9
    },
    "rag": {
     "attic": 0,
@@ -67,8 +67,8 @@
    }
   },
   "by_status": {
-   "attic": 170,
-   "shipped": 122
+   "attic": 171,
+   "shipped": 121
   }
  },
  "counts": {
@@ -1920,7 +1920,7 @@
    ]
   },
   {
-   "attic": 3,
+   "attic": 4,
    "family": "qwen4",
    "quants": [
     "bf16",
@@ -1930,7 +1930,7 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 3,
+   "shipped": 2,
    "shipped_path": "recipes/qwen4/qwen4-35b-a3b-nvfp4-dflash2-sglang.yaml",
    "sizes": [
     "35B"
@@ -5230,28 +5230,6 @@
    "quant": "nvfp4",
    "runtime": "sglang",
    "served": "nvidia/Qwen4-35B-A3B-NVFP4",
-   "status": "shipped",
-   "tags": []
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen4",
-   "kv_dtype": "fp8",
-   "lane": "qwen4",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "primitive-ai/Qwen4-35B-A3B-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "35B",
-   "model_revision": "5e97d1942e826550f81f3b22035fa66c219897c4",
-   "path": "recipes/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "primitive-ai/Qwen4-35B-A3B-NVFP4",
    "status": "shipped",
    "tags": []
   },
@@ -9860,6 +9838,28 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen4",
+   "kv_dtype": "fp8",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "primitive-ai/Qwen4-35B-A3B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "35B",
+   "model_revision": "5e97d1942e826550f81f3b22035fa66c219897c4",
+   "path": "attic/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "primitive-ai/Qwen4-35B-A3B-NVFP4",
+   "status": "attic",
+   "tags": []
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
    "draft_model": "",
    "eval_only": false,
@@ -9973,6 +9973,6 @@
    ]
   }
  ],
- "source_commit": "aefdeef33979d38b359285e65714680ed4a98e19",
+ "source_commit": "b0e40029c0db2838dab3718ede3d046b546ad3c4",
  "version": 1
 }
