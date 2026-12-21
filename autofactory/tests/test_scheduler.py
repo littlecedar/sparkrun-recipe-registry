@@ -741,6 +741,77 @@ class SchedulerTests(unittest.TestCase):
             "insufficient_nodes:need=2,free=1",
         )
 
+    def test_support_boot_capacity_gate_uses_the_recorded_boot_shape(self) -> None:
+        boot = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Boot support",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            node_cost=1,
+            tp=1,
+            pp=1,
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/explore/example.yaml",
+                        "node_cost": 4,
+                    }
+                }
+            },
+        )
+        handlers = {Stage.VERIFYING: mock.Mock()}
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers=handlers,
+            support_dispatch=True,
+            available_nodes_fn=lambda: 2,
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, ())
+        self.assertEqual(
+            report.skipped_reasons[boot.id],
+            "insufficient_nodes:need=4,free=2",
+        )
+        handlers[Stage.VERIFYING].assert_not_called()
+
+    def test_pair_boot_legs_require_nodes_without_a_top_level_recipe_path(self) -> None:
+        boot = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Pair boot support",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            node_cost=2,
+            tp=2,
+            pp=1,
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "legs": [
+                            {"label": "control", "recipe_path": "recipes/explore/a.yaml"},
+                            {"label": "treated", "recipe_path": "recipes/explore/b.yaml"},
+                        ]
+                    }
+                }
+            },
+        )
+        handlers = {Stage.VERIFYING: mock.Mock()}
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers=handlers,
+            support_dispatch=True,
+            available_nodes_fn=lambda: 1,
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(
+            report.skipped_reasons[boot.id],
+            "insufficient_nodes:need=2,free=1",
+        )
+        handlers[Stage.VERIFYING].assert_not_called()
+
     def test_production_keeps_priority_while_support_has_a_free_slot(self) -> None:
         for idx in range(2):
             self.db.create_item(
