@@ -69,7 +69,7 @@ The editable route shows `flare_glp_runtime` with `SOURCE=installed` and
 `SOURCE=external`/`enabled`. Then validate the recipe from a clone:
 
 ```sh
-sparkrun recipe validate recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml
+sparkrun recipe validate recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml
 ```
 
 Validation must not report `unknown-runtime` for `flare-glp`. A dry run should

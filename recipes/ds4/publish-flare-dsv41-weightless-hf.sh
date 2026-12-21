@@ -346,7 +346,7 @@ ConnectX-7 RoCEv2, with a baked GLP v3 projective steering control vector.
   - Default: \`0.0\` (unsteered; bypasses projection arithmetic with bit-identical output)
   - Inclusive range: \`[0.0, 4.0]\` (recommended steered dose: \`1.0\`)
 - Prefix-cache isolation: Helios hashes \`core_parameters\` into \`PrefixHistory\`, keeping unsteered (\`0.0\`) and steered (\`> 0.0\`) requests isolated on one loaded core.
-- Serving with dual model names uses stock \`flare\` behind \`flare-glp-proxy\` via \`recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml\` in \`littlecedar/sparkrun-recipe-registry\`.
+- Serving with dual model names uses stock \`flare\` behind \`flare-glp-proxy\` via \`recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml\` in \`littlecedar/sparkrun-recipe-registry\`.
 EOF
   fi
 fi

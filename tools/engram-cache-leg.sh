@@ -40,7 +40,7 @@ shift 4
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 MANIFEST=${ENGRAM_MANIFEST:-$REPO/recipes/ds4/engram-cache-prompts-manifest.json}
-RECIPE=${ENGRAM_RECIPE:-recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml}
+RECIPE=${ENGRAM_RECIPE:-recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml}
 MODEL=${ENGRAM_MODEL:-deepseek-ai/DeepSeek-V4.1-Flash-1214}
 export ARM_RECEIPTS_ROOT=${ARM_RECEIPTS_ROOT:-$HOME/benchmarks/flare-engram-cache-$(date +%Y%m%d)}
 case "$ARM_RECEIPTS_ROOT" in /*) ;; *) ARM_RECEIPTS_ROOT="$REPO/$ARM_RECEIPTS_ROOT" ;; esac

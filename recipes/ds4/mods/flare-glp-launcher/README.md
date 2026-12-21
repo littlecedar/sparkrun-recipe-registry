@@ -88,7 +88,7 @@ All cluster build and qualification scripts for this lane live in `recipes/ds4/`
 3. **Launch via `sparkrun` and run live endpoint verification:**
 
    ```bash
-   sparkrun run recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml
+   sparkrun run recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml
    ./recipes/ds4/verify-flare-dsv41-weightless.sh --base-url http://<HEAD_IP>:8000
    ```
 
