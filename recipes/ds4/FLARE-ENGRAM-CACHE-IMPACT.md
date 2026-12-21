@@ -610,11 +610,12 @@ and `verify-flare-dsv41-weightless.sh`.
 - **Live safety rule:** the t28 fixed 12 GiB gate is retired. Each leg sampled
   `MemAvailable`/`SwapFree` on all four ranks at 1 s via a per-rank sampler and
   armed guard, with a **10 GiB MemAvailable abort floor** (~1.9 GiB above the
-  ~8.1 GiB implicit reserve), a swap trigger above 1 MiB, earlyoom/cgroup OOM
-  checks, and clean teardown. All legs passed: min MemAvailable was 11.29 GiB
+  ~8.1 GiB implicit reserve), a swap trigger above 1 MiB (an unauthorized guard
+  since removed; swap is now recorded only), earlyoom/cgroup OOM checks, and clean
+  teardown. All legs passed: min MemAvailable was 11.29 GiB
   (16 GiB cache legs), otherwise 19.06-28.09 GiB; all 1 GiB and 8 GiB legs had
   zero `SwapFree` decline; the 16 GiB legs recorded max 180 kB (`cache8-16-b1`)
-  and 4 kB (`cache8-16-b2`) decline, below the 1 MiB trigger, with no OOM.
+  and 4 kB (`cache8-16-b2`) decline, with no OOM.
 - **Verification:** `verify-flare-dsv41-weightless.sh` passed 6/6 on all 17
   legs. `cache1-8-a2`, `cache8-16-a1`, and `cache8-16-b2` passed on the probe's
   in-boot second attempt after an intermittent WebSocket `/v1/responses` timeout.
@@ -811,8 +812,8 @@ scripts.
   memory still >26 GiB.
 - 16 GiB legs stayed above the 10 GiB floor (min 11.29 GiB rank0) with no
   OOM/earlyoom, but recorded 180 kB (rank0, `cache8-16-b1`) and 4 kB
-  (`cache8-16-b2`) `SwapFree` declines, below the 1 MiB sampler trigger. This
-  is recorded rather than labelled zero; 16 GiB is not retained.
+  (`cache8-16-b2`) `SwapFree` declines. This is recorded rather than labelled zero;
+  the 1 MiB sampler trigger has since been removed. 16 GiB is not retained.
 - `oom_watchdog=unknown` is retained for all legs because exit-code evidence was
   absent; per-host journals were readable with no earlyoom line, cgroup OOM was
   absent, and all containers were stopped and verified gone on 31-34.

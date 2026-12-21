@@ -399,15 +399,13 @@ class ScheduleAndSafety(unittest.TestCase):
         self.assertEqual(TOOL.parse_floor_per_host("rank-a:8542748,rank-b:8542748"),
                          {"rank-a": 8542748, "rank-b": 8542748})
 
-    def test_mem_series_records_production_floor_swap_and_trigger(self):
+    def test_mem_series_records_swap_metric_and_floor_triggers(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "mem-series-rank-a.csv").write_text(
                 "ts_unix,MemTotal_kB,MemFree_kB,MemAvailable_kB,SwapFree_kB,SwapTotal_kB\n"
                 "1,127601213,1000000,9000000,1000,0\n"
                 "2,127601213,500000,8000000,900,0\n")
-            (root / "mem-stop-trigger-rank-a").write_text(
-                "low_mem ts=2 MemAvailable_kB=8000000 floor_kB=8542748")
             floor = TOOL.production_floor_kib(127601213)
             mem = TOOL.summarize_mem_series(str(root), floor_kib=floor)
             self.assertEqual(mem["min_mem_available_gib"], 8000000 / 1024 ** 2)
@@ -415,8 +413,13 @@ class ScheduleAndSafety(unittest.TestCase):
             self.assertEqual(mem["min_production_floor_kib"], floor)
             self.assertEqual(mem["floor_source"], "override")
             self.assertTrue(mem["below_floor"])
-            self.assertTrue(mem["guard_triggered"])
-            self.assertIn("rank-a", mem["guard_triggers"])
+            self.assertFalse(mem["guard_triggered"])
+            self.assertNotIn("swap_trigger_kib", mem)
+            (root / "mem-stop-trigger-rank-a").write_text(
+                "low_mem ts=2 MemAvailable_kB=8000000 floor_kB=8542748")
+            triggered = TOOL.summarize_mem_series(str(root), floor_kib=floor)
+            self.assertTrue(triggered["guard_triggered"])
+            self.assertIn("rank-a", triggered["guard_triggers"])
             disabled = TOOL.summarize_mem_series(str(root), floor_kib=0,
                                                  below_floor_expected=True)
             self.assertEqual(disabled["floor_source"], "disabled-below-floor-expected")
