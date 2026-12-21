@@ -194,6 +194,27 @@ def _read(root: Path, rel: str) -> str:
     return (root / rel).read_text(encoding="utf-8", errors="replace")
 
 
+def _served_weight_repo(text: str) -> str:
+    """The weight repo a recipe declares outside its top-level ``model:`` alias.
+
+    A flare-glp arm's top-level ``model:`` is the runtime-cache leaf and served
+    alias; the checkpoint it serves is the signed distribution named in
+    ``flare_glp.source.repository``. Quantisations of the base leaf are not
+    updates to that arm.
+    """
+    in_block = False
+    for line in text.splitlines():
+        if line[:1] and not line[0].isspace():
+            in_block = line.split(":", 1)[0].strip() == "flare_glp"
+            continue
+        if not in_block:
+            continue
+        match = re.match(r"^\s+repository:\s*(.+?)\s*$", line)
+        if match:
+            return sweep.model_repo_id(sweep._scalar(match.group(1)))
+    return ""
+
+
 def _recipe_map(root: Path, lane: str | None, only_recipe: str | None) -> dict[str, dict[str, Any]]:
     paths = sweep.tracked_paths(root)
     rels = sweep.recipe_files(paths)
@@ -206,14 +227,22 @@ def _recipe_map(root: Path, lane: str | None, only_recipe: str | None) -> dict[s
         if rel not in paths and not (root / rel).is_file():
             raise sweep.SweepError(f"--recipe {only_recipe}: not a tracked file")
         rels = [rel]
-    return {rel: sweep.parse_recipe(_read(root, rel), rel) for rel in rels}
+    recipes: dict[str, dict[str, Any]] = {}
+    for rel in rels:
+        text = _read(root, rel)
+        recipe = sweep.parse_recipe(text, rel)
+        served = _served_weight_repo(text)
+        if served:
+            recipe["served_model"] = served
+        recipes[rel] = recipe
+    return recipes
 
 
 def _model_repos(recipes: dict[str, dict[str, Any]]) -> dict[str, dict[str, str]]:
     """Distinct HF model repo -> {runtime, recipe_path} for the first arm that ships it."""
     out: dict[str, dict[str, str]] = {}
     for rel, recipe in recipes.items():
-        for value in (recipe["model"], recipe["draft_model"]):
+        for value in (recipe.get("served_model") or recipe["model"], recipe["draft_model"]):
             repo = sweep.model_repo_id(value)
             if repo and repo not in out:
                 out[repo] = {"runtime": recipe["runtime"] or "", "recipe_path": rel}
@@ -679,7 +708,8 @@ def check_d_newer_quantisations(ctx: dict[str, Any], *_: Any) -> dict[str, Any]:
                 last_measured_at=receipt_at or "", pointer=f"https://huggingface.co/{child}",
                 receipt_age_days=_days_between(receipt_at, ctx["now"]) if receipt_at else None,
                 proposed_change={"model": child},
-                reason=f"{', '.join(tags)} quantisation of {repo} newer than the arm's last receipt",
+                reason=(f"{', '.join(tags)} quantisation {child} of {repo} newer "
+                        "than the arm's last receipt"),
             ))
     if failed and failed == len(repos):
         return {"check": "D", "findings": [], "suppressed": [],

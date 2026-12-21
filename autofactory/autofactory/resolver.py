@@ -2697,6 +2697,10 @@ def _advance_case(
 ) -> tuple[Item, dict[str, Any]]:
     state = str(case.get("state") or "new")
     if state == "not_fixable":
+        if item.stage is Stage.RETIRED or item.status in {
+            ItemStatus.RETIRED, ItemStatus.DONE
+        }:
+            return item, case
         reason = str(case.get("no_fix_reason") or "").strip() or "the resolver reported no fix"
         case["outcome"] = "not_fixable"
         case["no_fix_reason"] = reason

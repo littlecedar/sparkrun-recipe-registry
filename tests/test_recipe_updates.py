@@ -269,6 +269,8 @@ class CheckTests(unittest.TestCase):
         quants = {f["evidence"]["observed"]: f["severity"] for f in report["findings"]}
         self.assertEqual(quants, {"acme/thing-NVFP4-awq": "low",
                                   "nvidia/thing-NVFP4-fp8": "normal"})
+        for finding in report["findings"]:
+            self.assertIn(finding["evidence"]["observed"], finding["reason"])
 
         clean = github_base() + hub_rules("ns", "img", "v1", OLD_DIGEST) + model_rules(
             "acme/thing-NVFP4", PIN, PIN) + [(
@@ -279,7 +281,30 @@ class CheckTests(unittest.TestCase):
         code, report = run_tool(self.root, clean, ["--only", "D", "--receipts", str(db)])
         self.assertEqual((code, report["findings"]), (0, []))
 
-    def test_e_canonical_id_mismatch_fires_and_clean_control(self):
+    def test_d_queries_the_served_flare_repo_not_the_cache_leaf(self):
+        flare = recipe_text().replace("runtime: sglang", "runtime: flare-glp") + (
+            "flare_glp:\n"
+            "  source:\n"
+            "    repository: acme/flare-core\n"
+            f"    revision: {PIN}\n"
+        )
+        git_repo(self.root, {"recipes/x/arm.yaml": flare})
+        db = self._receipts_db()
+        rules = github_base() + hub_rules("ns", "img", "v1", OLD_DIGEST) + [(
+            "huggingface.co/api/models?filter=base_model:quantized:acme/flare-core",
+            (200, {}, json.dumps([
+                {"id": "nvidia/flare-core-fp8", "tags": ["fp8"],
+                 "lastModified": "2026-11-02T00:00:00Z"}])))]
+        code, report = run_tool(self.root, rules, ["--only", "D", "--receipts", str(db)])
+        self.assertEqual(code, 1)
+        self.assertEqual(len(report["findings"]), 1)
+        finding = report["findings"][0]
+        self.assertEqual(finding["evidence"]["pinned"], "acme/flare-core")
+        self.assertEqual(finding["evidence"]["observed"], "nvidia/flare-core-fp8")
+        self.assertEqual(report["coverage"]["D"]["state"], "ran")
+        self.assertNotIn("failed", report["coverage"]["D"]["detail"])
+
+    def test_e_canonical_id_mismatch_fires_and_clean_control(self) -> None:
         git_repo(self.root, {"recipes/x/arm.yaml": recipe_text()})
         renamed = github_base() + hub_rules("ns", "img", "v1", OLD_DIGEST) + hf_rules(
             "acme/thing-NVFP4", PIN, "", model_id="acme/thing-NVFP4-refresh")
