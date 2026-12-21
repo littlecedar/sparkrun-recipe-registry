@@ -995,6 +995,12 @@ class ResolverTests(unittest.TestCase):
             if event.event_type == "resolver.changeset_applied"
         ]
         self.assertEqual(len(applied_events), 1)
+        # A queued merge job is a wait, not a state change: later sweeps must not
+        # re-save the retired case row or bump its version.
+        version = self.db.get_item(case_item.id).version
+        again = resolver.sweep(self.db, self.cfg, {}, actor="resolver", autonomy=store)
+        self.assertNotIn(case_item.id, again["merged"])
+        self.assertEqual(self.db.get_item(case_item.id).version, version)
 
     def test_a_review_in_the_resolvers_session_is_refused(self) -> None:
         _affected, case_item, patch = self._prepared_case(diff=DIFF)
