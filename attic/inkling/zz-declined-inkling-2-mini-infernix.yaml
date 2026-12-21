@@ -1,0 +1,75 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 951cfc1b9bfa for
+# wallawalla47/Inkling-2-Mini-Infernix (HF snapshot sha
+# 1cc2eeb8a222e1a46bfe1002fc741192c3484b3d3, observed 2026-12-21). See
+# recipes/inkling/README.md (Declined updates): the repo is an
+# Infernix-engine-only .infernix container, not an SGLang-loadable
+# quantisation of thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195.
+# The HF API reports library_name: infernix, inference: false, tags
+# including infernix/blackwell/rtx-5090, and siblings with only
+# Inkling-2-Mini-Infernix.infernix (20,287,047,912 B), its conversion JSON,
+# a drafter .infernix, and config.json — no safetensors shards, tokenizer or
+# processor files. The card says it is packed for Infernix, a separate
+# C++/CUDA engine (GitHub main at a487ad24f or later, or a Windows release
+# after 2026.11.20), that config.json is not read by Infernix, and that it
+# launches with infernix-serve.exe. Sparkrun has no infernix runtime or
+# plugin and the pinned lmsysorg/sglang:inkling-2-mini image has no
+# .infernix loader, so repinning would make the SGLang arm unservable and
+# orphan the 2026-12-13 receipt (rcpt-04d307726cb6) and the
+# incoai/Inkling-2-Mini-DFlash2@4f9088ea drafter pairing. The finding
+# carries no resolved 40-character model_revision, so none is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: wallawalla47/Inkling-2-Mini-Infernix
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 951cfc1b9bfa:
+  wallawalla47/Inkling-2-Mini-Infernix. An Infernix-engine-only .infernix
+  container (library_name: infernix, inference: false), not an
+  SGLang-loadable quantisation of the lane's pinned
+  thinkingmachines/Inkling-2-Mini: no safetensors shards, tokenizer or
+  processor files, and the card launches with infernix-serve.exe from a
+  separate C++/CUDA engine. Sparkrun has no infernix runtime or plugin and
+  the pinned lmsysorg/sglang:inkling-2-mini image has no .infernix loader,
+  so repinning would make the SGLang arm unservable and orphan the
+  2026-12-13 boot and measurement receipt (rcpt-04d307726cb6) and the
+  incoai/Inkling-2-Mini-DFlash2@4f9088ea drafter pairing. Observed HF
+  snapshot sha 1cc2eeb8a222e1a46bfe1002fc741192c3484b3d3. License
+  Apache-2.0 recorded. Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/wallawalla47/Inkling-2-Mini-Infernix
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: infernix
+  kv_dtype: bf16
+  tags: declined, infernix, inkling, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: wallawalla47/Inkling-2-Mini-Infernix
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}
