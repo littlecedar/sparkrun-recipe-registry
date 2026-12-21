@@ -56,3 +56,6 @@ command: >
   --max-model-len {max_model_len}
   --max-num-batched-tokens {max_num_batched_tokens}
   --gpu-memory-utilization {gpu_memory_utilization}
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
