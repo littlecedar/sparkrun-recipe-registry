@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: local-inference-lab/Qwen3.8-Flash-Next-NVFP4
-model_revision: 6c01ac378d22f6652c9f392c87700496eca8e5dc
+model_revision: c7905098299b9db92f4fa6814759be6e609632f7
 runtime: sglang
 container: lmsysorg/sglang:dev-cu13-qwen38-next-local@sha256:9d2a843c706c74bc259c0d9abf360551eb2734e1e7d255ab012a6965f10480b6
 min_nodes: 2

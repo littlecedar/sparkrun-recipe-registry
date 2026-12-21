@@ -1,6 +1,6 @@
 # dsv41-engram-shard-link
 
-Pre-exec mod for `recipes/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml`.
+Pre-exec mod for `attic/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml`.
 
 ## What it does
 

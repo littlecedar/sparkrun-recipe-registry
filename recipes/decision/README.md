@@ -4,7 +4,8 @@ Decision models that make classification / routing / judgment calls — **prefil
 chat models** — co-located with the shipped embed + rerank pair on **one** DGX Spark (the lane's
 core constraint: nodes are at a premium). The lane keeps one model per size tier — small
 (`sol-2b-decision2-gguf-llamacpp`), medium (`clef-flash-decision-sglang`) and large
-(`jev-27b-decision-vllm`) — plus the scalar reward scorer `kreflux-reward-9b-decision-vllm`
+(`jev-27b-decision-vllm`) — plus the scalar reward scorer `kreflux-reward-9b-decision-vllm`,
+the NVFP4 Decision 8B scorer `nemotron-3.5-decision-8b-nvfp4-vllm`
 and the unique `timestral-209m-forecast-cpu` forecaster. The
 LiquidAI `d1` arms moved to [`recipes/liquidai/`](../liquidai/README.md) on 2026-12-16; this
 lane's `/v1/systemone` instrument still measures them. Retired arms and their verdicts are
@@ -18,6 +19,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 
   - [jev-27b-decision-vllm](#jev-27b-decision-vllm)
   - [kreflux-reward-9b-decision-vllm](#kreflux-reward-9b-decision-vllm)
+  - [nemotron-3.5-decision-8b-nvfp4-vllm](#nemotron-35-decision-8b-nvfp4-vllm)
   - [clef-flash-decision-sglang](#clef-flash-decision-sglang)
   - [sol-2b-decision2-gguf-llamacpp](#sol-2b-decision2-gguf-llamacpp)
   - [timestral-209m-forecast-cpu](#timestral-209m-forecast-cpu)
@@ -55,6 +57,19 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 | TP | 1 |
 | flags | 🚮 classifier |
 | status | **NOT YET BOOT-VERIFIED** — recipe authored to replace the rejected `--task reward` flag |
+
+### nemotron-3.5-decision-8b-nvfp4-vllm
+
+| field | value |
+|---|---|
+| repo id | [`nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4`](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4) (pinned `ef1a265d`) — OpenMDW-1.1 |
+| recipe | [`nemotron-3.5-decision-8b-nvfp4-vllm.yaml`](nemotron-3.5-decision-8b-nvfp4-vllm.yaml) — vLLM, TP=1, solo node or co-located at util 0.15 |
+| accuracy | `—` — no receipt yet |
+| size | 8B NVFP4, ~6.6 GiB weights; no KV cache (prefill-only, single-read window 32,767 tokens) |
+| API | `/v1/systemone` (per-option probabilities; this vLLM build also exposes `/v1/decisions`), no chat endpoint → `readiness: inference: false`, port + `/health` only |
+| TP | 1 |
+| flags | 🚮 classifier |
+| status | **NOT YET BOOT-VERIFIED** — authored at `gpu_memory_utilization: 0.15` to colocate with the shipped embed + rerank pair; the tools leg is re-run after boot, and an HTTP 400 there is a client flag mismatch (`--enable-auto-tool-choice` / `--tool-call-parser`), not a model failure |
 
 ### clef-flash-decision-sglang
 
@@ -159,7 +174,8 @@ CUDA/b12x kernel memory — so a third engine starts with **~42 GiB free (0.345)
 clef-flash at the vendor's 41 GB still needs the embed/rerank caps lowered to ~0.15/0.18
 first, a cap-bookkeeping decision rather than a memory wall; `jev-27b-decision-vllm` is solo
 only (52 GB of bf16 weights leave no room beside the pair); the kept `sol-2b-decision2-gguf`
-and `timestral-209m-forecast-cpu` arms are CPU serves. The media lane's Kokoro-82M costs
+and `timestral-209m-forecast-cpu` arms are CPU serves; `nemotron-3.5-decision-8b-nvfp4-vllm`
+caps at 0.15 (~17 GiB device) and fits the pair's ~42 GiB residual. The media lane's Kokoro-82M costs
 **1.55 GiB** of the residual (measured 2026-10-19 — the 0.305 GiB figure is weights only, not
 the process). Cores: embed pins 5-9 and rerank 15-19 (the X925 cluster), so clef-flash and the
 CPU arms pin 0-4,10-14 (A725) to keep the tenants from contending.

@@ -18133,3 +18133,49 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   `item-61f702fd5640` can requeue its `asset_acquisition` from deferred gate
   `gate-b3b6232f2bd7`; the admit pairs the credit and closes
   `storage:admit:MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI`.
+
+## 2026-12-21 — StorageRefused self-repair for Muse-Glimmer-1.5-30B-NVFP4
+
+- **Triage.** Delegated `failure_triage` gate `gate-8868cd82ebfa` for source item
+  `item-8e4084b3d3c7`: `asset_acquisition` for
+  `meta-models/Muse-Glimmer-1.5-30B-NVFP4@10be8b0abc62ea899ac715f7d9ad29517b203604` requested
+  17,401,429,896 bytes and one model credit against 191,012,864 unpaired bytes (shortfall
+  17,210,417,032 bytes). The pool was healthy and under the 19,000,000,000,000-byte target, so
+  the fix is ledger credit from measured unreferenced-asset removals, not a cap edit;
+  `storage-budget.json` was left unchanged.
+- **Earlier credit consumed.** The 2026-12-21 10:17 free row `storage-d40afb4e420f`
+  (210,667,307,008 bytes, one model, receipt
+  `retire:deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang@64ba41b6c916a587db06eae2e19b7845f7be6e6b`)
+  was paired to admission row `storage-748e73fcd6c2` at 10:55:50 for a 4,920,780,160-byte item,
+  leaving this source item at 0 unpaired bytes. Fresh measured credit was therefore recorded.
+- **Recorded removals.** Two assets were removed and measured this turn:
+  - `docker image rm oci-relay/pinned:ebcf3ccf44edc7f3ba88d6bddccf0d475a3493b242d4cd2106b1b5a5fa2d0877`
+    on node-32 (idle copy; the running container on node-32 uses `6159bd7f327c`, and copies remain
+    on node-30, node-31, node-33, and node-35). Measured `df -B1 /` used delta 31,156,891,648
+    bytes (before 3,213,993,771,008; after 3,182,836,879,360; available delta matched
+    31,156,891,648; node-32 free 644,193,824,768 bytes stays above the 53,687,091,200-byte
+    floor). Recorded free row `storage-65f0cc2777d1` with `--models 0` and receipt
+    `retire:oci-relay-pinned-ebcf3ccf@ebcf3ccf44edc7f3ba88d6bddccf0d475a3493b242d4cd2106b1b5a5fa2d0877`.
+  - Whole-repo `HF_HOME=/mnt/beegfs/huggingface hf cache rm model/XHToken/Spark-X2.6-4B-FP8 -y`
+    on the head, the retired explore arm `spark-x2.6-4b-fp8-sglang` (retired in
+    `c7b665ac64877f6b2ecc7295e077e9c1c87e7131`) absent from active recipes, README tables,
+    factory items, holds, and boot leases. Measured `df -B1 /mnt/beegfs` used delta ~0 bytes
+    (before 17,460,294,057,984; after 17,460,296,679,424 during concurrent pool activity; `hf`
+    reported 4.5G logical). Recorded free row `storage-dc50a515f247` with `--models 1` and
+    receipt `retire:spark-x2.6-4b-fp8-sglang@c7b665ac64877f6b2ecc7295e077e9c1c87e7131`.
+- **Shared unpaired credit.** Sibling support item `item-ae9c07381e09` also freed and recorded
+  ledger credit at 11:08: `inclusionAI/Ling-3.2-air` (165,628,346,368 bytes, one model, receipt
+  `retire:ling-3.2-air-tp4-sglang@d2c0f18ceafe47b3f7e5a894...`),
+  `dealignai/Ornith-1.5-122B-UNCENSORED-NVFP4` (75,676,778,496 bytes, one model), and idle
+  `oci-relay/pinned` image copies (31,156,912,128 and 5,177,626,624 bytes). Those rows remain
+  unpaired and are part of the pool's unpaired credit.
+- **Headroom.** `./autofactory/bin/autofactory storage status --json` reports
+  `unpaired.bytes: 308,796,555,264` across 7 unpaired rows, far above the 17,401,429,896-byte
+  request, and `unpaired.models: 3` satisfies the one-model requirement.
+- **Current state.** `pool_status: ok`, `sentinel: null`, `over_cap_finding: null`,
+  `measured_used: 17,424,726,360,064` against the 19,000,000,000,000-byte target and
+  20,000,000,000,000-byte cap. The pre-existing closed node-33 floor finding is unchanged; the
+  nodes touched here (node-30 head and node-32) remain above their floors. Source item
+  `item-8e4084b3d3c7` remains blocked only by deferred gate `gate-8868cd82ebfa`; on approval its
+  `asset_acquisition` retry can admit and download the checkpoint. No recipe, model source, or
+  `storage-budget.json` file was edited.
