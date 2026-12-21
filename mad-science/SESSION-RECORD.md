@@ -18081,3 +18081,55 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   13,823,190,237,184` against the 19,000,000,000,000-byte target and 20,000,000,000,000-byte cap.
   Source item `item-2dc07f70b3f9` is ready for its `pre_production` admission retry, which
   consumes the credit and closes `storage:admit:inclusionAI/LingSante-3.1-air-VL-MXFP4`.
+
+## 2026-12-21 — StorageRefused self-repair for Mubit-Llama-3.1-8B-SecOps-CTI
+
+- **Triage.** Delegated `failure_triage` gate `gate-b3b6232f2bd7` for source item
+  `item-61f702fd5640`: asset acquisition for
+  `MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI@6cb1ed73c06222c1ba16500f7ff942a0f2f9a12a` requested
+  16,060,522,496 bytes and one model credit against 191,012,864 unpaired bytes (shortfall
+  15,869,509,632 bytes). The pool was healthy and under the 19,000,000,000,000-byte target, so
+  the fix is recorded ledger credit from measured unreferenced-asset removals, not a cap edit;
+  `storage-budget.json` was left unchanged.
+- **Consumed first row.** An earlier whole-repo free row from the same support item,
+  `Mia-AiLab/DeepSeek-V4.1-Flash-EXL3-2.9bpw` (`storage-d40afb4e420f`, 210,667,307,008 bytes and
+  one model, receipt
+  `retire:deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang@64ba41b6c916a587db06eae2e19b7845f7be6e6b`),
+  was paired whole to the admit row `storage-748e73fcd6c2` of item `item-577352fe4a58`
+  (`fdtn-ai/Foundation-Sec-1.1-8B-Instruct-Q4_K_M-GGUF`, 4,920,780,160 bytes and one model),
+  leaving the shortfall uncovered.
+- **Recorded removals.** Four measured removals recorded against this support item, all on
+  unreferenced assets absent from active recipes, pins, tracked files, running containers, holds,
+  and leases:
+  - Head `/mnt/beegfs`: `hf cache rm model/inclusionAI/Ling-3.2-air -y` for the retired attic arm
+    `ling-3.2-air-tp4-sglang@d2c0f18ceafe47b3f7e5a894cc26ddc975f6668b`; `df -B1` used delta
+    165,628,346,368 bytes (before 17,701,554,094,080; after 17,535,925,747,712); free row
+    `storage-d777c42e345f` with `--models 1` and receipt
+    `retire:ling-3.2-air-tp4-sglang@d2c0f18ceafe47b3f7e5a894cc26ddc975f6668b`.
+  - Node-34: `docker image rm` of the uncited, no-digest image
+    `oci-relay/pinned:ebcf3ccf44edc7f3ba88d6bddccf0d475a3493b242d4cd2106b1b5a5fa2d0877`;
+    `df -B1` used delta 31,156,912,128 bytes (before 3,222,933,319,680; after
+    3,191,776,407,552); free row `storage-5bfae88c07dc` with `--models 0` and receipt
+    `retire:oci-relay-pinned-ebcf3ccf@ebcf3ccf44edc7f3ba88d6bddccf0d475a3493b242d4cd2106b1b5a5fa2d0877`.
+  - Head `/mnt/beegfs`: `hf cache rm model/dealignai/Ornith-1.5-122B-UNCENSORED-NVFP4 -y` for
+    the retired attic arm
+    `zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-dflash2-sglang@e6a1c1785949cc6e1ccd8af766f0a6148f575e6b`;
+    `df -B1` used delta 75,676,778,496 bytes (before 17,535,925,747,712; after
+    17,460,248,969,216); free row `storage-fc4a86ee0df8` with `--models 1` and receipt
+    `retire:zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-dflash2-sglang@e6a1c1785949cc6e1ccd8af766f0a6148f575e6b`.
+  - Node-35: `docker image rm` of the uncited, no-digest image
+    `oci-relay/pinned:c805056f4ecc0a17f4f6d6ed483d26c14e150f61d3d14d9cfc96004eebbfb07d`;
+    `df -B1` used delta 5,177,626,624 bytes (before 2,209,116,807,168; after
+    2,203,939,180,544); free row `storage-a2b0ca304b23` with `--models 0` and receipt
+    `retire:oci-relay-pinned-c805056f@c805056f4ecc0a17f4f6d6ed483d26c14e150f61d3d14d9cfc96004eebbfb07d`.
+- **Headroom.** Current `./autofactory/bin/autofactory storage status --json` reports
+  `unpaired.bytes: 277,639,663,616`, `unpaired.models: 2`, `pool_status: ok`, `measured_used:
+  17,460,281,999,360` against the 19,000,000,000,000-byte target and 20,000,000,000,000-byte cap,
+  `sentinel: null`, and `over_cap_finding: null`. The unpaired credit exceeds the
+  16,060,522,496-byte request by 261,579,141,120 bytes and supplies the required model credit;
+  live recipe-pinned repos, the two preauthorized repos, and the 53,687,091,200-byte node floor
+  were untouched.
+- **Current state.** No recipe, model source, or storage-budget file was edited. Source item
+  `item-61f702fd5640` can requeue its `asset_acquisition` from deferred gate
+  `gate-b3b6232f2bd7`; the admit pairs the credit and closes
+  `storage:admit:MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI`.
