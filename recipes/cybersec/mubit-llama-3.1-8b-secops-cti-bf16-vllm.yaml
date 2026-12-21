@@ -1,0 +1,53 @@
+recipe_version: "2"
+model: MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI
+model_revision: 6cb1ed73c06222c1ba16500f7ff942a0f2f9a12a
+runtime: vllm
+container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:7717585a874b07dcd9df9f5ea776985b591cb3c213abd0e8ebe4a680e3e07214
+
+description: Mubit-Llama-3.1-8B-SecOps-CTI - Llama-3.1-8B cybersecurity CTI fine-tune (BF16), single DGX Spark, native vLLM LlamaForCausalLM support
+metadata:
+  model_url: https://huggingface.co/MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "8B"
+  model_dtype: bf16
+  kv_dtype: bf16
+  license: llama3.1
+  caveats: >
+    Llama 3.1 Community License: custom restricted terms (acceptable-use policy, naming and
+    redistribution conditions), not OSI-permissive. Cyber threat-intelligence fine-tune; the
+    operator supplies the guardrails. Standard BF16 LlamaForCausalLM weights (~15 GiB), no
+    remote code, no custom chat template quirks.
+
+mods:
+  - "@eugr/mods/drop-caches"
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: a real launch rebinds it to the prepared snapshot path, so the served
+  # model id would be the cache path.
+  served_model_name: MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI
+  gpu_memory_utilization: 0.75
+  max_model_len: 32768
+  max_num_seqs: 16
+  max_num_batched_tokens: 4096
+  kv_dtype: bfloat16
+  extra_args: ""
+
+command: >
+  taskset -c 5-9,15-19 vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --kv-cache-dtype {kv_dtype}
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
+  {extra_args}
