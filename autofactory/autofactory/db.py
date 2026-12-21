@@ -5156,6 +5156,54 @@ class FactoryDB:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def close_retirement_batch(
+        self,
+        batch_id: str,
+        *,
+        actor: str = "operator",
+        outcome: str = "landed",
+        payload: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Clear one batch's selected rows and record why; holds survive.
+
+        The rows stay for their hold and note; only the selection is cleared so
+        the next selection opens a fresh batch. Returns the cleared rows.
+        """
+        clean = str(batch_id or "").strip()
+        if not clean:
+            return []
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM retirement_choices "
+                "WHERE selected_at != '' AND batch_id = ? "
+                "ORDER BY target_kind ASC, target ASC",
+                (clean,),
+            ).fetchall()
+            if not rows:
+                return []
+            conn.execute(
+                "UPDATE retirement_choices SET selected_at = '', batch_id = '', "
+                "updated_at = ? WHERE selected_at != '' AND batch_id = ?",
+                (now, clean),
+            )
+            self._insert_event(
+                conn,
+                "retirement_batch",
+                clean,
+                "retirement.batch_closed",
+                actor,
+                {
+                    "batch_id": clean,
+                    "outcome": str(outcome),
+                    **dict(payload or {}),
+                    "cleared": [
+                        f"{row['target_kind']}:{row['target']}" for row in rows
+                    ],
+                },
+            )
+        return [dict(row) for row in rows]
+
     @staticmethod
     def _current_retirement_batch(conn: sqlite3.Connection) -> str:
         row = conn.execute(

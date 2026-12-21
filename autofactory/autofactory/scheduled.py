@@ -121,6 +121,14 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "interval_s": 60,
         "timeout_s": 900,
     },
+    # Five minutes: a selected retirement batch must become durable work without
+    # waiting for an operator to revisit the page; the tick is a DB read when no
+    # batch is selected and retries a pending card/PR until it lands.
+    "retirement-sweep": {
+        "title": "Turn selected retirement batches into cards",
+        "interval_s": 300,
+        "timeout_s": 300,
+    },
 }
 
 # Outcomes that mean the handler finished its job; everything else is a failure
@@ -181,6 +189,8 @@ class ScheduledContext:
     transport: Any | None = None
     # The gc sweep's reclaim leg; None leaves the leg skipped.
     reclaim_runner: Callable[[bool], dict[str, Any]] | None = None
+    # Test seam: replace the live retire-select ranking document.
+    retirement_provider: Callable[[], dict[str, Any]] | None = None
 
 
 Handler = Callable[[ScheduledContext], HandlerResult]
@@ -305,10 +315,12 @@ def handler_registry() -> dict[str, Handler]:
     from autofactory.gc import HANDLERS as GC_HANDLERS
     from autofactory.registrysync import HANDLERS as REGISTRY_SYNC_HANDLERS
     from autofactory.reposync import HANDLERS as REPO_SYNC_HANDLERS
+    from autofactory.retirement import HANDLERS as RETIREMENT_HANDLERS
     from autofactory.selfdeploy import HANDLERS as SELF_DEPLOY_HANDLERS
 
     return {**HANDLERS, **GC_HANDLERS, **REPO_SYNC_HANDLERS,
-            **REGISTRY_SYNC_HANDLERS, **SELF_DEPLOY_HANDLERS,
+            **REGISTRY_SYNC_HANDLERS, **RETIREMENT_HANDLERS,
+            **SELF_DEPLOY_HANDLERS,
             "discovery": run_discovery,
             "recipe-updates": run_recipe_updates, "watch": run_watch,
             "gap-sweep": run_gap_sweep, "spend-rollups": run_spend_rollups,

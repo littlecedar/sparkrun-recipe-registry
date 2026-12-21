@@ -334,6 +334,7 @@ ms	tests	kind	unit
 319	2	class	tests.test_resolver.OperatorEvictTests
 3052	37	class	tests.test_resolver.ResolverTests
 2778	7	module	tests.test_resolver_db
+350	12	module	tests.test_retirement_batch
 71	12	module	tests.test_retirement_store
 251	19	module	tests.test_roles
 2202	67	module	tests.test_runtime

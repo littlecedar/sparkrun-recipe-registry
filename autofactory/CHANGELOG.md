@@ -9,6 +9,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Selecting arms or a lane on the Lanes and Arms page now queues one durable
+  support card per retirement batch (`retirement-sweep`, plus the select/hold
+  APIs): the card authors the attic move, manifest, lane docs, tests and census,
+  and the batch's selected rows clear only after the target recipes leave
+  `recipes/`. Stale hold rows are recorded as no-ops, and support authoring
+  accepts declared deletions of tracked files so a move can commit; a lane
+  selection expands through `tools/retire-select.py`.
 - The supervisor's periodic orphan-run sweep no longer interrupts a watch
   decision turn while its card stays queued; the turn's own decision bound
   closes it, and the startup sweep still closes one left by a daemon restart.
