@@ -155,6 +155,12 @@
       "since": "2026-12-22"
     },
     {
+      "class": "quant",
+      "ref": "^superiilab/Sii-LFM3-1\\.7B-Vortecks-Abliterated-Q4_K_M$",
+      "reason": "Declined finding 1a16ef88ba93: superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_K_M is a Sii-capsule macOS/Apple-Silicon reconstruction of Vortecks/LFM3-1.7B-Heretic-Abliterated-GGUF@d41a069845366e4770c12c104c1dff19ce7fe853's LFM3-1.7B-Heretic-Abliterated-Q4_K_M.gguf (repo ships only a .siic capsule requiring Sii Unfold on macOS Apple Silicon, no plain .gguf) — a refusal-ablated ('Heretic-Abliterated') derivative, not a drop-in newer quantisation of LiquidAI/LFM3-1.7B-GGUF@cd0c74c575b5c416f3011b5b4c298077f26ca8c2; swapping would change model behaviour and invalidate the 2026-12-13 paired receipt rcpt-f98328cd0d2f. Recipe unchanged.",
+      "since": "2026-12-22"
+    },
+    {
       "ref": "palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4",
       "class": "quant",
       "since": "2026-12-16",
