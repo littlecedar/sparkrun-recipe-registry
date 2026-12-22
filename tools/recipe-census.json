@@ -2820,7 +2820,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:e5c39300ed1bd42b0718581d3e7d3987cd9340492ed4bcae0551640bc1d83d60",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:c5fd4f03f1427f5df1bf3fffed663c0591b77ae18474417246c5a30db1aa84fd",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -2852,7 +2852,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:e5c39300ed1bd42b0718581d3e7d3987cd9340492ed4bcae0551640bc1d83d60",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:c5fd4f03f1427f5df1bf3fffed663c0591b77ae18474417246c5a30db1aa84fd",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -10352,6 +10352,6 @@
    ]
   }
  ],
- "source_commit": "d590cd15c7764a4175700a07d11bcd7cff67e5b9",
+ "source_commit": "13297b247617db71fe4b0961a571917a41aa4e47",
  "version": 1
 }
