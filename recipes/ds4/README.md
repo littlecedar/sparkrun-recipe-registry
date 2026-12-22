@@ -787,7 +787,7 @@ repo, itself a downstream of MiaAI-Lab's).
 | Topology | TP=4, four GB10 nodes, one rank per node, switched ConnectX-7 RoCEv2 |
 | Context / concurrency | 1,048,576-token scheduler ceiling; `max_num_seqs: 16` and `kv_cache_limit: 8388608` (nominally 65,536 KV pages; desktop-full host safe default) |
 | Engram | disk-backed table, `embedding_table_cache_size: 16GiB`, resident scales (`1.4 GiB` host RAM per rank), one worker |
-| Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc` — digest-pinned public arm64 serving image |
+| Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:38a80af915b6f6dd0d41651875d6743b942c656cfbd7a00d60a0f0f81eddde47` — digest-pinned public arm64 serving image (Hyperflare-Inference v0.7.9 + fork preparation commits) |
 | Tags | `fast`, `large_context`, `lcg_favorite`, `reasoning`, `agent`, `vision`, `tools`, `uncensored` |
 | License | MIT for the DeepSeek-V4.1-Flash-1214 base, the littlecedar core, and the msuiche GLP-L40 vector (vector repo HF-gated `auto`); provenance in LITTLECEDAR-HYPERFLARE-GLP.md |
 | Status | **Shipped desktop-full host arm** (`🌲 lcg_favorite`). |

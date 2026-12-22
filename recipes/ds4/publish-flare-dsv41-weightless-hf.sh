@@ -18,7 +18,7 @@ HF_REPO=""
 WORK_ROOT="${HOME}/.cache/flare-glp-prep"
 CORE_DIR=""
 DEV_PUBLISHER_JSON=""
-PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-a0df39ba"
+PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-acc2dca5"
 
 SIGNING_KEY_DIR="${HOME}/.config/flare/signing"
 PUBLISHER_NAME="Little Cedar Group"
@@ -76,7 +76,7 @@ Options:
   --dev-publisher PATH       Source development-publisher.json (default: from
                              latest-export.env or <work-root>/private/development-publisher.json)
   --prepare-image REF        Preparation Docker image carrying ignition/flare/hf
-                             (default: littlecedar-flare-prepare:dsv41-weightless-a0df39ba)
+                             (default: littlecedar-flare-prepare:dsv41-weightless-acc2dca5)
   --signing-key-dir DIR      Directory holding signing-key.pem and publisher.json
                              (default: ~/.config/flare/signing)
   --namespace NAME           Publisher Hugging Face namespace (default: ORG
@@ -150,7 +150,7 @@ if [[ -f "${LATEST_ENV}" ]]; then
   . "${LATEST_ENV}"
   [[ -n "${_cli_core}" ]] && CORE_DIR="${_cli_core}" || CORE_DIR="${EXPORTED_CORE_DIR:-${CORE_DIR}}"
   [[ -n "${_cli_devpub}" ]] && DEV_PUBLISHER_JSON="${_cli_devpub}" || DEV_PUBLISHER_JSON="${DEV_PUBLISHER_JSON:-${WORK_ROOT}/private/development-publisher.json}"
-  [[ "${_cli_img}" != "littlecedar-flare-prepare:dsv41-weightless-a0df39ba" ]] && PREPARE_IMAGE="${_cli_img}"
+  [[ "${_cli_img}" != "littlecedar-flare-prepare:dsv41-weightless-acc2dca5" ]] && PREPARE_IMAGE="${_cli_img}"
 fi
 DEV_PUBLISHER_JSON="${DEV_PUBLISHER_JSON:-${WORK_ROOT}/private/development-publisher.json}"
 

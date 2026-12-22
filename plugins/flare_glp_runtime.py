@@ -33,7 +33,7 @@ from sparkrun.plugins import RuntimePlugin
 
 SPARKRUN_PLUGIN_API_VERSION = 1
 
-# Serving options follow NVIDIA/hyperflare-inference 45e1c1ad, flare-cli/src/cli.rs.
+# Serving options follow NVIDIA/hyperflare-inference v0.7.9 (1eb3ad45), flare-cli/src/cli.rs.
 _FLAGS = {
     "host": "--host",
     "port": "--port",
@@ -128,7 +128,7 @@ _UNSUPPORTED = {
 }
 _CHOICES = {
     "scheduler_policy": {"balanced", "throughput"},
-    "embedding_table_storage": {"disk", "ram", "hybrid"},
+    "embedding_table_storage": {"disk", "ram"},
     "lossless_kv_compression": {"cpu", "gpu", "off"},
     "embedding_table_workers": {1, 2, 4, 8},
 }
