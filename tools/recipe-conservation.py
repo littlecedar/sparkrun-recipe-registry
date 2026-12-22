@@ -209,10 +209,129 @@ def ranked_list(base: str, explicit: str | None) -> tuple[set[str], str]:
     return ranked_keys(doc, source), source
 
 
+def _boundary(value: str) -> str:
+    return rf"(?<![\w./-]){re.escape(value)}(?![\w./-])"
+
+
+def _names_retired(line: str, recipe_path: str) -> bool:
+    name = Path(recipe_path).name
+    stem = name[:-5] if name.endswith(".yaml") else name[:-4] if name.endswith(".yml") else name
+    return any(
+        re.search(_boundary(value), line)
+        for value in (recipe_path, name, stem)
+    )
+
+
+def _stale_readme_entries(retired: list[tuple[str, str]]) -> list[tuple[str, int, str]]:
+    """(recipe path, README line number, line) rows/bullets still indexing a retired arm."""
+    readme = REPO / "README.md"
+    if not readme.is_file():
+        return []
+    lines = readme.read_text(encoding="utf-8", errors="replace").splitlines()
+    hits: list[tuple[str, int, str]] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            for src, _copy in retired:
+                if _names_retired(line, src):
+                    hits.append((src, index + 1, stripped))
+            index += 1
+            continue
+        if line.startswith(("- ", "* ")):
+            end = index + 1
+            while end < len(lines) and lines[end].strip() and lines[end].startswith((" ", "\t")):
+                end += 1
+            block = lines[index:end]
+            for src, _copy in retired:
+                if any(_names_retired(item, src) for item in block):
+                    hits.append((src, index + 1, stripped))
+                    break
+            index = end
+            continue
+        match = re.match(r"^\[([^\]]+)\]:\s*(.*)$", line)
+        if match is not None and any(
+            _names_retired(match.group(2), src) for src, _copy in retired
+        ):
+            for src, _copy in retired:
+                if _names_retired(match.group(2), src):
+                    hits.append((src, index + 1, stripped))
+                    break
+        index += 1
+    return hits
+
+
+def _remove_stale_readme_entries(retired: list[tuple[str, str]]) -> int:
+    """Drop stale retired rows/bullets/links from README.md; returns lines removed."""
+    readme = REPO / "README.md"
+    if not readme.is_file():
+        return 0
+    lines = readme.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    kept = [True] * len(lines)
+    removed_lines: list[str] = []
+
+    def drop(start: int, end: int) -> None:
+        for i in range(start, end):
+            if kept[i]:
+                kept[i] = False
+                removed_lines.append(lines[i])
+
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.strip().startswith("|"):
+            if any(_names_retired(line, src) for src, _copy in retired):
+                drop(index, index + 1)
+            index += 1
+            continue
+        if line.startswith(("- ", "* ")):
+            end = index + 1
+            while end < len(lines) and lines[end].strip() and lines[end].startswith((" ", "\t")):
+                end += 1
+            if any(
+                _names_retired(lines[j], src)
+                for j in range(index, end)
+                for src, _copy in retired
+            ):
+                drop(index, end)
+            index = end
+            continue
+        index += 1
+
+    removed_refs = set(re.findall(r"\]\[([^\]]+)\]", "".join(removed_lines)))
+    remaining_refs = set(
+        re.findall(r"\]\[([^\]]+)\]", "".join(l for i, l in enumerate(lines) if kept[i]))
+    )
+    for i, line in enumerate(lines):
+        if not kept[i]:
+            continue
+        match = re.match(r"^\[([^\]]+)\]:\s*(.*)$", line)
+        if match is None:
+            continue
+        label, target = match.group(1).strip(), match.group(2).strip()
+        if any(_names_retired(target, src) for src, _copy in retired) or (
+            label in removed_refs and label not in remaining_refs
+        ):
+            kept[i] = False
+
+    if all(kept):
+        return 0
+    readme.write_text(
+        "".join(line for line, keep in zip(lines, kept) if keep), encoding="utf-8"
+    )
+    return sum(1 for keep in kept if not keep)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="new recipes need a ranked retirement")
     parser.add_argument("--base", required=True, help="the commit the push/PR forks from")
     parser.add_argument("--list", help="frozen ranked list (default: .scratch/storage/retire-<base>.json)")
+    parser.add_argument(
+        "--fix-readme",
+        action="store_true",
+        help="remove stale root-README rows/links for retired recipes instead of failing",
+    )
     args = parser.parse_args(argv)
 
     base = resolve_base(args.base)
@@ -234,6 +353,16 @@ def main(argv: list[str] | None = None) -> int:
     if unranked:
         red("retired arm(s) not on the ranked list at " + base[:12] + ": "
             + ", ".join(sorted(unranked)) + f" (list: {source})")
+
+    stale = _stale_readme_entries(retired)
+    if stale and args.fix_readme:
+        removed = _remove_stale_readme_entries(retired)
+        print(f"recipe-conservation: removed {removed} stale README line(s) for retired arm(s)")
+        stale = _stale_readme_entries(retired)
+    if stale:
+        detail = ", ".join(f"README.md:{line} ({src})" for src, line, _text in stale)
+        red("retired arm(s) still indexed in the root README: " + detail
+            + " -- remove the row/links or rerun with --fix-readme")
 
     print(f"recipe-conservation: ok -- added {len(added)}, retired {len(retired)} "
           f"({source})")

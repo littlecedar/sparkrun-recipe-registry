@@ -22,6 +22,7 @@ from typing import Any, Callable, Mapping
 
 from autofactory import escalation as escalation_evidence
 from autofactory import gates
+from autofactory import readme_index
 from autofactory import support_context
 from autofactory.commit_message import support_commit, support_pr_body
 from autofactory.config import FactoryConfig
@@ -2539,6 +2540,38 @@ def _apply_authoring(
             + ": spec match, `sparkrun recipe validate --json`, `run -n` render, `bash -n`, "
             "`py_compile` and the tracked-text hygiene scan."
         )
+
+    # A retirement (single support card or operator batch) moves recipes from
+    # recipes/ to attic/.  The root README index is customer-facing: remove
+    # those rows/footnotes/links automatically even when the authoring turn
+    # forgot them, and carry README.md in the same commit.
+    retirement_candidates = list(declared_paths)
+    if item.recipe_path:
+        retirement_candidates.append(str(item.recipe_path))
+    batch_block = (
+        item.spec.get("retirement_batch")
+        if isinstance(item.spec, dict)
+        else None
+    )
+    if isinstance(batch_block, dict):
+        for row in batch_block.get("targets") or []:
+            if isinstance(row, dict) and row.get("path"):
+                retirement_candidates.append(str(row["path"]))
+    retired_paths = readme_index.retired_recipe_paths(root, retirement_candidates)
+    if retired_paths:
+        readme_changed, _removed = readme_index.remove_retired_recipes_from_root_readme(
+            root, retired_paths
+        )
+        if readme_changed:
+            paths = list(payload["paths"])
+            if "README.md" not in paths:
+                paths.append("README.md")
+                payload["paths"] = paths
+            validation_note = (
+                f"{validation_note} Root README entries removed for retired recipe(s): "
+                + ", ".join(f"`{path}`" for path in retired_paths)
+                + "."
+            )
 
     changed_files = ws.changed_paths(payload["paths"])
     commit_sha = ""

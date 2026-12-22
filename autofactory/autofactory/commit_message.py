@@ -204,7 +204,8 @@ def inclusion_commit(
         *([replaced] if replaced else []),
         "Mechanism: `autofactory/autofactory/pipeline/inclusion.py` writes the index row and "
         "the lane footnote (ship), or moves the recipe under `attic/<lane>/` with its manifest "
-        f"entry (retire); the ship_or_retire gate is approved before this commit exists.{swap}",
+        "entry and removes its root `README.md` row/footnote/links (retire); the ship_or_retire "
+        f"gate is approved before this commit exists.{swap}",
         "Verified: `scan_text_hygiene` found no address or hostname literal in any touched "
         "tracked file.",
         "Not verified: no engine boot; this stage records where the arm lives, not what it "
@@ -241,7 +242,8 @@ def inclusion_pr_body(
                  f"ship_or_retire gate was approved before this PR opened.{replaced}",
         mechanism="`autofactory/autofactory/pipeline/inclusion.py` inserts the index row in "
                   "`README.md` and the footnote in the lane README (ship), or moves the recipe "
-                  f"to `attic/{lane}/` with its manifest entry (retire). Touched: {files}.{swap}",
+                  f"to `attic/{lane}/` with its manifest entry and removes its root `README.md` "
+                  f"row/footnote/links (retire). Touched: {files}.{swap}",
         verification="`scan_text_hygiene` ran over every touched tracked file and found no "
                      "address or hostname literal. The repository gate and `tools/push-gate.py` "
                      "run on the workstation checkout, not in this isolated factory clone; CI "

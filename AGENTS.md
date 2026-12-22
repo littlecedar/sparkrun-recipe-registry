@@ -746,6 +746,13 @@ Rules that follow:
   the root README links that lane doc instead of quoting the private path.
   `tests/test_readme_links.py` enforces the root README's link targets and its absence of bare
   private paths; its `README_FILES` constant is where a lane README is added if that is ever wanted.
+- **Trial `zz-` probes never appear in the root README.** They stay in `recipes/` and their lane
+  docs; `tests/test_readme_links.py` fails when a `zz-` row, link, or mention lands in the
+  customer-facing root index.
+- **A retirement removes the root README entry automatically.** `autofactory.readme_index` removes
+  the retired arm's row, footnote, and orphan links in the inclusion retire PR and in support
+  authoring (single or batch retirement); `tools/recipe-conservation.py` refuses a retirement that
+  leaves one in the root README (`--fix-readme` repairs locally).
 - **A dated snapshot belongs in the ledger or `attic/`.** Updating a live doc with a past measurement
   makes it read as current.
 - **A session closes in the ledger, not in a commit body.** Every session appends a close-out to

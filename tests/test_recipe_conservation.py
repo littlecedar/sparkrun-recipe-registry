@@ -82,10 +82,10 @@ class Conservation(unittest.TestCase):
                    json.dumps({"schema": 1,
                                "arms": [{"path": p} for p in recipe_paths]}))
 
-    def conservation(self) -> subprocess.CompletedProcess:
+    def conservation(self, *extra: str) -> subprocess.CompletedProcess:
         return run([sys.executable, "-B",
                     str(self.root / "tools/recipe-conservation.py"),
-                    "--base", self.base], self.root)
+                    "--base", self.base, *extra], self.root)
 
     def test_an_added_recipe_with_no_retirement_is_red(self):
         self.write("recipes/alpha/three.yaml", "model: three\n")
@@ -128,6 +128,37 @@ class Conservation(unittest.TestCase):
         out = self.conservation()
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("no recipe added or retired", out.stdout)
+
+    def test_a_retirement_leaving_its_readme_row_is_red(self):
+        self.write(
+            "README.md",
+            "# Fixture\n\n| Recipe | Flags |\n|:--|:--|\n"
+            "| one | x |\n| two | y |\n",
+        )
+        self.move_to_attic("two")
+        self.commit("Retire two but leave its README row")
+        self.freeze("recipes/alpha/two.yaml")
+        out = self.conservation()
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("README.md", out.stderr)
+        self.assertIn("recipes/alpha/two.yaml", out.stderr)
+        self.assertIn("| two | y |", (self.root / "README.md").read_text())
+
+    def test_fix_readme_removes_only_the_retired_row(self):
+        self.write(
+            "README.md",
+            "# Fixture\n\n| Recipe | Flags |\n|:--|:--|\n"
+            "| one | x |\n| two | y |\n",
+        )
+        self.move_to_attic("two")
+        self.commit("Retire two with a stale README row")
+        self.freeze("recipes/alpha/two.yaml")
+        out = self.conservation("--fix-readme")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        readme = (self.root / "README.md").read_text()
+        self.assertNotIn("| two | y |", readme)
+        self.assertIn("| one | x |", readme)
+        self.assertIn("removed 1 stale README line", out.stdout)
 
     def test_a_deleted_recipe_with_no_attic_copy_is_red(self):
         out = run(["git", "-C", str(self.root), "rm", "-q", "recipes/alpha/two.yaml"],
