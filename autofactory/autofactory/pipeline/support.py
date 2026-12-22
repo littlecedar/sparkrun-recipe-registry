@@ -106,7 +106,7 @@ PAUSE_REQUEUE_REASON = "scheduler paused mid-retry; requeued"
 # values are module constants, not item state: the authoring payload schema has
 # no `measure` key, so a measurement spec must survive as code the verifying
 # daemon actually runs.
-MEMORY_GROWTH_RECIPE = "recipes/ds4/zz-ds4-1017-picom-memory-growth.yaml"
+MEMORY_GROWTH_RECIPE = "attic/ds4/zz-ds4-1017-picom-memory-growth.yaml"
 MEMORY_GROWTH_MEASURE: dict[str, Any] = {
     # 983,040 tokens: the proven ~1M prefill that leaves reply headroom on the
     # 1,048,576-position slot.

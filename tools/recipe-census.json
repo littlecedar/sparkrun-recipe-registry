@@ -2,8 +2,8 @@
  "aggregates": {
   "by_lane": {
    "3d": {
-    "attic": 0,
-    "shipped": 1
+    "attic": 1,
+    "shipped": 0
    },
    "cybersec": {
     "attic": 5,
@@ -14,27 +14,27 @@
     "shipped": 5
    },
    "ds4": {
-    "attic": 35,
-    "shipped": 8
+    "attic": 36,
+    "shipped": 7
    },
    "explore": {
-    "attic": 39,
-    "shipped": 26
+    "attic": 40,
+    "shipped": 25
    },
    "glm": {
     "attic": 7,
     "shipped": 0
    },
    "hy": {
-    "attic": 0,
-    "shipped": 5
+    "attic": 1,
+    "shipped": 4
    },
    "ifm": {
     "attic": 7,
     "shipped": 3
    },
    "inkling": {
-    "attic": 22,
+    "attic": 23,
     "shipped": 2
    },
    "ling": {
@@ -46,8 +46,8 @@
     "shipped": 8
    },
    "media": {
-    "attic": 3,
-    "shipped": 21
+    "attic": 4,
+    "shipped": 20
    },
    "ornith": {
     "attic": 14,
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 190,
-   "shipped": 110
+   "attic": 196,
+   "shipped": 105
   }
  },
  "counts": {
-  "families": 150,
-  "recipes": 300
+  "families": 151,
+  "recipes": 301
  },
  "families": [
   {
@@ -242,7 +242,7 @@
    ]
   },
   {
-   "attic": 22,
+   "attic": 23,
    "family": "deepseek-v4.1-flash",
    "quants": [
     "bfloat16",
@@ -255,7 +255,7 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 7,
+   "shipped": 6,
    "shipped_path": "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
    "sizes": [
     "552B"
@@ -648,7 +648,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "hy4-flash",
    "quants": [
     "bfloat16",
@@ -657,8 +657,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 2,
-   "shipped_path": "recipes/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml",
+   "shipped": 1,
+   "shipped_path": "recipes/hy/zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml",
    "sizes": [
     "220B"
    ]
@@ -779,6 +779,21 @@
    "family": "inkling-2-mini-hadrian-aether",
    "quants": [
     "nvfp4"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-infernix",
+   "quants": [
+    "infernix"
    ],
    "runtimes": [
     "sglang"
@@ -1824,7 +1839,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "qwen-image-2.1-turbo",
    "quants": [
     "bf16"
@@ -1832,7 +1847,7 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 3,
+   "shipped": 2,
    "shipped_path": "recipes/media/qwen-image-2.1-turbo-7b-bf16-diffusers-script.yaml",
    "sizes": [
     "7B"
@@ -1896,7 +1911,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "qwen3.5-3d-coder-qwen3.5-3d-coder-k-m.gguf",
    "quants": [
     "q4_k_m"
@@ -1904,8 +1919,8 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/3d/zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "4.2B"
    ]
@@ -2161,7 +2176,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "sensenova-loop",
    "quants": [
     "bf16"
@@ -2169,8 +2184,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "9.66B"
    ]
@@ -2362,33 +2377,6 @@
   }
  ],
  "recipes": [
-  {
-   "base_model": "Qwen/Qwen3.5-4B",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.5-3d-coder-qwen3.5-3d-coder-k-m.gguf",
-   "kv_dtype": "fp16",
-   "lane": "3d",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 0,
-   "model": "ccore/Qwen3.5-4B-3D-Coder:Qwen3.5-4B-3D-Coder-Q4_K_M.gguf",
-   "model_dtype": "q4_k_m",
-   "model_params": "4.2B",
-   "model_revision": "4b9f05f3a0382725b679c5e32a338b88acaf0064",
-   "path": "recipes/3d/zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml",
-   "quant": "q4_k_m",
-   "runtime": "llama-cpp",
-   "served": "ccore/Qwen3.5-4B-3D-Coder",
-   "status": "shipped",
-   "tags": [
-    "3d",
-    "vision",
-    "code",
-    "apache-2.0"
-   ]
-  },
   {
    "base_model": "meta-llama/Llama-3.1-8B-Instruct",
    "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
@@ -2948,28 +2936,6 @@
     "single_user",
     "vision"
    ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-picom@sha256:b5b597ec36ecd623a737a1f2f40264f4b7ea9a5f41b09b7319a75c85eec8779c",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "deepseek-v4.1-flash",
-   "kv_dtype": "",
-   "lane": "ds4",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-   "model_dtype": "mxfp4",
-   "model_params": "552B",
-   "model_revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
-   "path": "recipes/ds4/zz-ds4-1017-picom-memory-growth.yaml",
-   "quant": "mxfp4",
-   "runtime": "vllm",
-   "served": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-   "status": "shipped",
-   "tags": []
   },
   {
    "base_model": "",
@@ -3667,34 +3633,6 @@
   },
   {
    "base_model": "",
-   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "sensenova-loop",
-   "kv_dtype": "fp16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "sensenova/SenseNova-Loop-9B",
-   "model_dtype": "bf16",
-   "model_params": "9.66B",
-   "model_revision": "3cc220e9c14bd7a74813c1299765e22147b1a3d5",
-   "path": "recipes/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "sensenova/SenseNova-Loop-9B",
-   "status": "shipped",
-   "tags": [
-    "trial",
-    "probe",
-    "reasoning",
-    "tools",
-    "multimodal"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56",
    "draft_model": "",
    "eval_only": false,
@@ -3746,34 +3684,6 @@
     "translation",
     "official",
     "fast"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:hy4-flash@sha256:6b645bfbf4b89602d38f6e93c1c418516ec0bfbf54b64cd661b8075bfec01da1",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "hy4-flash",
-   "kv_dtype": "bfloat16",
-   "lane": "hy",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "tencent/Hy4-flash",
-   "model_dtype": "bfloat16",
-   "model_params": "220B",
-   "model_revision": "b2498eba6a1a3f9bbcab4190bc1313a3c7010c2f",
-   "path": "recipes/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml",
-   "quant": "bfloat16",
-   "runtime": "vllm",
-   "served": "tencent/Hy4-flash",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "tools",
-    "multimodal",
-    "large_context"
    ]
   },
   {
@@ -4779,33 +4689,6 @@
   },
   {
    "base_model": "",
-   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen-image-2.1-turbo",
-   "kv_dtype": "",
-   "lane": "media",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "Qwen/Qwen-Image-2.1-Turbo",
-   "model_dtype": "bf16",
-   "model_params": "7B",
-   "model_revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
-   "path": "recipes/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "Qwen/Qwen-Image-2.1-Turbo",
-   "status": "shipped",
-   "tags": [
-    "media",
-    "image",
-    "single_user",
-    "experimental"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98",
    "draft_model": "",
    "eval_only": false,
@@ -5329,6 +5212,33 @@
    "tags": [
     "embedding",
     "smol"
+   ]
+  },
+  {
+   "base_model": "Qwen/Qwen3.5-4B",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.5-3d-coder-qwen3.5-3d-coder-k-m.gguf",
+   "kv_dtype": "fp16",
+   "lane": "3d",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 0,
+   "model": "ccore/Qwen3.5-4B-3D-Coder:Qwen3.5-4B-3D-Coder-Q4_K_M.gguf",
+   "model_dtype": "q4_k_m",
+   "model_params": "4.2B",
+   "model_revision": "4b9f05f3a0382725b679c5e32a338b88acaf0064",
+   "path": "attic/3d/zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "ccore/Qwen3.5-4B-3D-Coder",
+   "status": "attic",
+   "tags": [
+    "3d",
+    "vision",
+    "code",
+    "apache-2.0"
    ]
   },
   {
@@ -6372,6 +6282,28 @@
    "model_params": "552B",
    "model_revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
    "path": "attic/ds4/zz-ds4-1017-picom-interleave.yaml",
+   "quant": "mxfp4",
+   "runtime": "vllm",
+   "served": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+   "status": "attic",
+   "tags": []
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-picom@sha256:b5b597ec36ecd623a737a1f2f40264f4b7ea9a5f41b09b7319a75c85eec8779c",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash",
+   "kv_dtype": "",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+   "model_dtype": "mxfp4",
+   "model_params": "552B",
+   "model_revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+   "path": "attic/ds4/zz-ds4-1017-picom-memory-growth.yaml",
    "quant": "mxfp4",
    "runtime": "vllm",
    "served": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -7537,6 +7469,34 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "sensenova-loop",
+   "kv_dtype": "fp16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "sensenova/SenseNova-Loop-9B",
+   "model_dtype": "bf16",
+   "model_params": "9.66B",
+   "model_revision": "3cc220e9c14bd7a74813c1299765e22147b1a3d5",
+   "path": "attic/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "sensenova/SenseNova-Loop-9B",
+   "status": "attic",
+   "tags": [
+    "trial",
+    "probe",
+    "reasoning",
+    "tools",
+    "multimodal"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:v0.5.22-cu130@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae",
    "draft_model": "",
    "eval_only": false,
@@ -7836,6 +7796,34 @@
     "reasoning",
     "tools",
     "vision"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:hy4-flash@sha256:6b645bfbf4b89602d38f6e93c1c418516ec0bfbf54b64cd661b8075bfec01da1",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "hy4-flash",
+   "kv_dtype": "bfloat16",
+   "lane": "hy",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "tencent/Hy4-flash",
+   "model_dtype": "bfloat16",
+   "model_params": "220B",
+   "model_revision": "b2498eba6a1a3f9bbcab4190bc1313a3c7010c2f",
+   "path": "attic/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml",
+   "quant": "bfloat16",
+   "runtime": "vllm",
+   "served": "tencent/Hy4-flash",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "reasoning",
+    "tools",
+    "multimodal",
+    "large_context"
    ]
   },
   {
@@ -8357,6 +8345,33 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "inkling-2-mini-infernix",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "wallawalla47/Inkling-2-Mini-Infernix",
+   "model_dtype": "infernix",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-infernix.yaml",
+   "quant": "infernix",
+   "runtime": "sglang",
+   "served": "wallawalla47/Inkling-2-Mini-Infernix",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "infernix",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "inkling-2-mini-lexisuite-aio-image",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -8764,6 +8779,33 @@
     "audio",
     "cpu",
     "draft"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen-image-2.1-turbo",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Qwen/Qwen-Image-2.1-Turbo",
+   "model_dtype": "bf16",
+   "model_params": "7B",
+   "model_revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
+   "path": "attic/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "Qwen/Qwen-Image-2.1-Turbo",
+   "status": "attic",
+   "tags": [
+    "media",
+    "image",
+    "single_user",
+    "experimental"
    ]
   },
   {
@@ -10310,6 +10352,6 @@
    ]
   }
  ],
- "source_commit": "dd5edaa24eecaafcf85ce27496c3aaeae3b3aefa",
+ "source_commit": "eb883bacc662ad47e50eb734be224ff20cb8d236",
  "version": 1
 }
