@@ -69,6 +69,7 @@ from autofactory.pipeline.merge import (
     check_rollup_verdict,
     ensure_merge_fix_item,
     is_batch_repair,
+    repair_baseline_head,
     repair_class,
     repair_member,
     repair_member_numbers,
@@ -992,7 +993,10 @@ def auto_retry_blocked_merges(
             continue
         fix_spec = repair.spec if isinstance(repair.spec, dict) else {}
         fix = fix_spec.get("merge_fix") if isinstance(fix_spec.get("merge_fix"), dict) else {}
-        recorded_head = str(repair_member(repair, number).get("head_sha") or fix.get("head_sha") or "").strip()
+        recorded_head = (
+            str(repair_member(repair, number).get("head_sha") or "").strip()
+            or repair_baseline_head(fix)
+        )
         live_head = str(view.get("headRefOid") or "")
         check_verdict, check_detail = check_rollup_verdict(view.get("statusCheckRollup"))
         if not recorded_head:
@@ -1167,7 +1171,10 @@ def _retry_block_reason(
     fix_spec = repair.spec if isinstance(repair.spec, dict) else {}
     fix = fix_spec.get("merge_fix") if isinstance(fix_spec.get("merge_fix"), dict) else {}
     number = int(view.get("number") or merge.get("pr_number") or 0)
-    recorded_head = str(repair_member(repair, number).get("head_sha") or fix.get("head_sha") or "").strip()
+    recorded_head = (
+        str(repair_member(repair, number).get("head_sha") or "").strip()
+        or repair_baseline_head(fix)
+    )
     live_head = str(view.get("headRefOid") or "")
     if not recorded_head:
         return "wait", "retry_repair_head_unknown"
@@ -1224,8 +1231,8 @@ def _pr_repair_exhausted(
     fix_spec = repair.spec if isinstance(repair.spec, dict) else {}
     fix = fix_spec.get("merge_fix") if isinstance(fix_spec.get("merge_fix"), dict) else {}
     recorded_head = str(
-        repair_member(repair, number).get("head_sha") or fix.get("head_sha") or ""
-    ).strip()
+        repair_member(repair, number).get("head_sha") or ""
+    ).strip() or repair_baseline_head(fix)
     terminal = repair.stage in {Stage.DONE, Stage.RETIRED} or repair.status in {
         ItemStatus.DONE,
         ItemStatus.RETIRED,

@@ -781,23 +781,24 @@ class RetrySwitchTests(unittest.TestCase):
 
 
 class RepairEffectivenessTests(unittest.TestCase):
-    def _item(self, *, old_head: str = "a" * 40):
+    def _item(self, *, old_head: str = "a" * 40, output: str = ""):
         db = FactoryDB(":memory:")
         db.initialize()
         self.addCleanup(db.close)
         _repair(db, 30, "autofactory/owner-30")
         item = db.get_item("item-merge-fix-pr-30")
-        if old_head != "a" * 40:
+        if old_head != "a" * 40 or output:
+            fix = {
+                "pr_number": 30,
+                "head_branch": item.pr_branch,
+                "head_sha": old_head,
+            }
+            if output:
+                fix["output"] = output
             db.update_item(
                 item.id,
                 actor="test",
-                spec={
-                    "merge_fix": {
-                        "pr_number": 30,
-                        "head_branch": item.pr_branch,
-                        "head_sha": old_head,
-                    }
-                },
+                spec={"merge_fix": fix},
             )
             item = db.get_item(item.id)
         return item
@@ -936,6 +937,18 @@ class RepairEffectivenessTests(unittest.TestCase):
         )
         self.assertFalse(effective)
         self.assertEqual(reason, "repair_head_unknown")
+
+    def test_ejection_evidence_recovers_the_missing_baseline(self) -> None:
+        item = self._item(
+            old_head="",
+            output="{'pr_number': 30, 'pr_head': '" + "a" * 40 + "'}",
+        )
+        effective, reason, evidence = repair_effectiveness(
+            item, None, prober=self._probe()
+        )
+        self.assertTrue(effective)
+        self.assertEqual(reason, "repair_effective")
+        self.assertEqual(evidence["old_head"], "a" * 40)
 
     def test_closed_pr_names_the_merged_successor(self) -> None:
         evidence = repair_supersession(

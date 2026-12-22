@@ -1504,6 +1504,19 @@ def _handle_queue_ejection(
         )
         return _ArmedPoll(None, arm_allowed=True)
     if cls == "red":
+        # Keep the ejected head as the baseline: disarming cleared armed_head,
+        # and the repair card must move past the pre-repair PR head.
+        detail_evidence = evidence.get("evidence")
+        ejected_head = str(
+            (
+                detail_evidence.get("pr_head")
+                if isinstance(detail_evidence, dict)
+                else ""
+            )
+            or armed_head
+            or ""
+        )
+        merge = {**merge, "head_sha": ejected_head}
         item = _persist_merge(db, item, merge, actor=actor)
         _record_step(
             db, item, actor=actor, step="armed", status="ejected",
@@ -2673,6 +2686,23 @@ def merge_fix(item: Item) -> dict[str, Any]:
     return dict(fix) if isinstance(fix, dict) else {}
 
 
+_PR_HEAD_RE = re.compile(r"'pr_head'\s*:\s*'([0-9a-f]{40})'")
+
+
+def repair_baseline_head(fix: dict[str, Any]) -> str:
+    """The pre-repair head a card must move past.
+
+    Cards created before queue ejections recorded the baseline still carry the
+    ejection evidence (a dict repr with ``pr_head``) in ``output``; recover it
+    so an existing card can prove effectiveness.
+    """
+    head = str(fix.get("head_sha") or "").strip()
+    if head:
+        return head
+    match = _PR_HEAD_RE.search(str(fix.get("output") or ""))
+    return match.group(1) if match else ""
+
+
 def repair_batch(item: Item) -> dict[str, Any]:
     """The card's batch record (``{}`` for a single-PR repair), copied."""
     spec = item.spec if isinstance(item.spec, dict) else {}
@@ -2774,7 +2804,7 @@ def repair_effectiveness(
     spec = item.spec if isinstance(item.spec, dict) else {}
     fix = spec.get("merge_fix") if isinstance(spec.get("merge_fix"), dict) else {}
     number = int(fix.get("pr_number") or 0)
-    old_head = str(fix.get("head_sha") or "").strip()
+    old_head = repair_baseline_head(fix)
     evidence: dict[str, Any] = {
         "pr_number": number,
         "old_head": old_head,
