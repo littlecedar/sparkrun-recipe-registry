@@ -80,6 +80,7 @@ ms	tests	kind	unit
 1284	11	module	tests.test_install_shared_hooks
 75	50	module	tests.test_k2_7b_recipes
 65	5	module	tests.test_labquant_ple_mod_classify
+205	9	module	tests.test_ledger_merge
 188	17	module	tests.test_llamacpp_offload
 92	7	module	tests.test_longctx_cell
 92	7	module	tests.test_longctx_cell_completions
@@ -221,6 +222,7 @@ ms	tests	kind	unit
 675	1	class	tests.test_cli.BudgetBackfillCLITests
 8410	13	class	tests.test_cli.CLIParityTests
 840	5	class	tests.test_cli.DeployUpdateCLITests
+276	3	class	tests.test_cli.MergeRecoveryCLITests
 741	2	class	tests.test_cli.NewLoggingCliParserTests
 182	10	module	tests.test_commit_message
 368	65	module	tests.test_config
@@ -281,6 +283,7 @@ ms	tests	kind	unit
 17778	35	module	tests.test_media_tasks
 17323	33	class	tests.test_media_tasks.MediaTaskRunnerTests
 1686	2	class	tests.test_media_tasks.SvgArtifactContractTests
+645	8	module	tests.test_merge_blockers
 6557	13	module	tests.test_merge_batch
 27805	71	module	tests.test_merge_pr
 4211	6	class	tests.test_merge_pr.MergeLockSafetyTests
@@ -298,6 +301,7 @@ ms	tests	kind	unit
 784	19	module	tests.test_receipts
 70	7	module	tests.test_recipe_index
 716	8	module	tests.test_reclaim
+276	4	module	tests.test_recovery
 1343	34	module	tests.test_registrysync
 482	7	module	tests.test_repair_batch
 264	15	module	tests.test_repin_autonomy
