@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from autofactory.config import NodeConfig
 from autofactory.ssh import SSHResult
@@ -17,6 +19,7 @@ from autofactory.watchdog import (
     WatchdogArmError,
     default_http_call,
     parse_earlyoom_kill,
+    probe_inference,
     probe_script,
 )
 from tests.support import (
@@ -366,6 +369,129 @@ class WatchdogTests(unittest.TestCase):
                 )
             self.assertEqual(res3.verdict, "healthy")
             self.assertEqual(res3.surface, "embeddings")
+
+    def _wait_for_inference(
+        self, surfaces: dict[str, tuple[int, dict[str, Any]]], *, task_id: str
+    ) -> tuple[Any, MockOpenAIState]:
+        state = MockOpenAIState(model_id="d1-test", surfaces=surfaces)
+        with MockOpenAIServer(state) as srv:
+            ssh = FakeSSHTransport(self.fleet)
+
+            def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+                if cmd == "docker ps --format '{{.Names}}'":
+                    return SSHResult(node.host, cmd, 0, f"sparkrun_{task_id}_solo\n", "")
+                if cmd.startswith("docker exec ") and " cat " in cmd:
+                    return SSHResult(node.host, cmd, 1, "", "No such file")
+                if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                    return SSHResult(
+                        node.host,
+                        cmd,
+                        0,
+                        _sample_out(pid=401, rchar=1000, logsize=100),
+                        "",
+                    )
+                if cmd == "cat /proc/meminfo":
+                    return SSHResult(
+                        node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 500 kB\n", ""
+                    )
+                if cmd == "sh -s" and stdin and "earlyoom" in stdin:
+                    return SSHResult(node.host, cmd, 0, "", "")
+                return None
+
+            ssh.add_handler(_handle)
+            clock = FakeClock()
+            wd = BootWatchdog(
+                ssh,
+                http_call=default_http_call,
+                stop_fn=lambda _t: None,
+                clock=clock.monotonic,
+                wall_clock=clock.time,
+                sleep_fn=clock.sleep,
+            )
+            with tempfile.TemporaryDirectory() as td:
+                res = wd.wait_until_ready(
+                    endpoint=srv.base_url,
+                    task_id=task_id,
+                    rank0_node=self.node0,
+                    log_dir=Path(td),
+                    interval_s=10.0,
+                    require_inference=True,
+                )
+        return res, state
+
+    def test_require_inference_probes_decision_surfaces_not_chat(self) -> None:
+        """Decision serves answer /v1/systemone or /v1/score; chat is never tried."""
+        cases = (
+            (
+                "decision",
+                "/v1/systemone",
+                {"answers": {"refund": {"type": "noul", "label": True}}},
+            ),
+            ("score", "/v1/score", {"data": [{"index": 0, "score": 0.5}]}),
+        )
+        for index, (surface, path, payload) in enumerate(cases):
+            with self.subTest(surface=surface):
+                res, state = self._wait_for_inference(
+                    {path: (200, payload)}, task_id=f"t5{index}"
+                )
+                self.assertEqual(res.verdict, "healthy")
+                self.assertEqual(res.surface, surface)
+                paths = [p for p, _ in state.post_bodies]
+                self.assertIn(path, paths)
+                self.assertNotIn("/v1/chat/completions", paths)
+                self.assertNotIn("/v1/completions", paths)
+                body = next(body for p, body in state.post_bodies if p == path)
+                self.assertEqual(body.get("model"), "d1-test")
+                if surface == "decision":
+                    self.assertTrue(body.get("state"))
+                    self.assertIsInstance(body.get("questions"), dict)
+                    self.assertTrue(body["questions"])
+                else:
+                    self.assertEqual(body.get("text_1"), "ping")
+                    self.assertEqual(body.get("text_2"), ["ping"])
+
+    def test_probe_inference_decision_metadata_never_chats(self) -> None:
+        """Models declaring decision-only outputs never get chat/completion probes."""
+        base = "http://198.51.100.9:8000"
+        models = {
+            "data": [
+                {
+                    "id": "omega-decision",
+                    "architecture": {"output_modalities": ["decisions"]},
+                }
+            ]
+        }
+
+        def _answer(
+            systemone: tuple[int, bytes],
+        ) -> tuple[str, str | None]:
+            calls: list[str] = []
+
+            def http_call(
+                url: str,
+                payload: dict[str, Any] | None,
+                headers: dict[str, str] | None,
+                timeout: float,
+            ) -> tuple[int, bytes]:
+                calls.append(url)
+                if url == base + "/v1/models":
+                    return 200, json.dumps(models).encode()
+                if url == base + "/v1/systemone":
+                    return systemone
+                if url in (base + "/v1/chat/completions", base + "/v1/completions"):
+                    return 200, b'{"choices": [{"message": {"content": "pong"}}]}'
+                return 404, b"{}"
+
+            result = probe_inference(base, "", http_call=http_call)
+            self.assertFalse(any("chat/completions" in url for url in calls))
+            self.assertFalse(any(url.endswith("/v1/completions") for url in calls))
+            return result
+
+        self.assertEqual(
+            _answer((200, b'{"answers": {"refund": {"type": "noul"}}}')),
+            ("ok", "decision"),
+        )
+        self.assertEqual(_answer((503, b'{"error": "loading"}')), ("down", None))
 
     def test_group_scoped_multirank_stall_and_128mib_floor(self) -> None:
         """Peer >=128 MiB movement prevents stall; sub-128 MiB jitter stalls at 600s; no_probe blocks stall."""

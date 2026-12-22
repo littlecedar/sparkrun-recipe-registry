@@ -892,6 +892,11 @@ def _stub_endpoint(
     embeddings: int = 404,
     rerank: int = 404,
     key: str = "test-key",
+    *,
+    systemone: int = 404,
+    score: int = 404,
+    decision_model: bool = False,
+    posts: list[str] | None = None,
 ) -> str:
     """Stub front-end on a port: `/health` 200 always; `/v1/models` needs `key` (empty =
     keyless); chat/completions share `completion`, and each extra surface answers its own code."""
@@ -911,13 +916,23 @@ def _stub_endpoint(
                 if key and self.headers.get("Authorization") != f"Bearer {key}":
                     self._send(401, b'{"error":"missing key"}')
                 else:
-                    self._send(200, json.dumps({"data": [{"id": "stub-model"}]}).encode())
+                    row: dict[str, object] = {"id": "stub-model"}
+                    if decision_model:
+                        row["architecture"] = {"output_modalities": ["decisions"]}
+                    self._send(200, json.dumps({"data": [row]}).encode())
             else:
                 self._send(404)
 
         def do_POST(self) -> None:
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            codes = {"/v1/embeddings": embeddings, "/v1/rerank": rerank}
+            if posts is not None:
+                posts.append(self.path)
+            codes = {
+                "/v1/embeddings": embeddings,
+                "/v1/rerank": rerank,
+                "/v1/systemone": systemone,
+                "/v1/score": score,
+            }
             self._send(codes.get(self.path, completion), b'{"choices":[]}')
 
         def log_message(self, *_args) -> None:
@@ -1012,6 +1027,55 @@ class InferenceProbe(unittest.TestCase):
         self.assertIn("verdict=healthy", log, log)
         self.assertIn("inference=ok surface=rerank", log)
         self.assertEqual(rc, 0)
+
+    def test_a_decision_engine_is_healthy_on_systemone_and_never_chat(self):
+        """Decision arms refuse chat (HTTP 501) and answer `/v1/systemone`."""
+        posts: list[str] = []
+        rc, _calls, log = _drive(
+            [self.GONE],
+            endpoint=_stub_endpoint(
+                self, 501, key="test-key", systemone=200, posts=posts
+            ),
+            extra=self._argv(self._key_file()), require_inference=True,
+        )
+        self.assertIn("verdict=healthy", log, log)
+        self.assertIn("inference=ok surface=decision", log)
+        self.assertEqual(posts, ["/v1/systemone"])
+        self.assertEqual(rc, 0)
+
+    def test_a_score_decision_engine_is_healthy_on_score_without_chat(self):
+        """Pooling-backed decision arms (`--runner pooling`) answer `/v1/score`."""
+        posts: list[str] = []
+        rc, _calls, log = _drive(
+            [self.GONE],
+            endpoint=_stub_endpoint(
+                self, 400, key="test-key", score=200, posts=posts
+            ),
+            extra=self._argv(self._key_file()), require_inference=True,
+        )
+        self.assertIn("verdict=healthy", log, log)
+        self.assertIn("inference=ok surface=score", log)
+        self.assertNotIn("/v1/chat/completions", posts)
+        self.assertNotIn("/v1/completions", posts)
+        self.assertEqual(rc, 0)
+
+    def test_decision_only_model_metadata_skips_chat_even_when_chat_answers(self):
+        """A decision-only `/v1/models` row never gets chat probes, even if chat answers 200."""
+        up = (True, (100, 200), 4096, 8 << 30, None)
+        posts: list[str] = []
+        rc, _calls, log = _drive(
+            [up, up, self.GONE],
+            endpoint=_stub_endpoint(
+                self, 200, key="test-key", systemone=503,
+                decision_model=True, posts=posts,
+            ),
+            extra=self._argv(self._key_file()), require_inference=True,
+        )
+        self.assertNotIn("verdict=healthy", log, log)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(posts)
+        self.assertNotIn("/v1/chat/completions", posts)
+        self.assertNotIn("/v1/completions", posts)
 
     def test_the_bearer_key_is_what_makes_models_an_inference_surface(self):
         """Mutation: dropping the Authorization header leaves `/v1/models` at 401, never healthy."""
