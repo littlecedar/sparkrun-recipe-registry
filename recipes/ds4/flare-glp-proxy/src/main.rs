@@ -93,11 +93,6 @@ async fn main() -> ExitCode {
     };
 
     let request_log = !args.no_request_log;
-    let trusted_mode = if args.trusted_proxies.is_empty() {
-        "direct"
-    } else {
-        "trusted"
-    };
     let proxy = match Proxy::new(Config {
         upstream: args.upstream.clone(),
         primary_model: args.primary_model.clone(),
@@ -135,15 +130,14 @@ async fn main() -> ExitCode {
         .unwrap_or_else(|_| args.listen.clone());
 
     eprintln!(
-        "flare-glp-proxy: listening on {bound_addr} -> {} (primary={:?}, steered={:?}, {}={}, allow_override={}, request_log={}, trusted_proxy_mode={})",
+        "flare-glp-proxy: listening on {bound_addr} -> {} (primary={:?}, steered={:?}, {}={}, allow_override={}, request_log={})",
         args.upstream,
         args.primary_model,
         args.steered_model,
         args.param_name,
         args.steered_alpha,
         args.allow_alpha_override,
-        request_log,
-        trusted_mode
+        request_log
     );
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
