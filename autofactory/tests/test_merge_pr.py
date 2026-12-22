@@ -2148,6 +2148,7 @@ class MergePrTests(unittest.TestCase):
         self.assertTrue(merge["fix_item_id"])
         fix = self.db.get_item(merge["fix_item_id"])
         self.assertIsNotNone(fix)
+        self.assertEqual(fix.spec["merge_fix"]["head_sha"], self.head_sha)
         self.assertIn("merge queue check", merge["blocked_reason"])
         self.assertTrue(any("--disable-auto" in line for line in self._trace_merges(trace)))
         self.assertEqual(self.db.list_pull_requests(), [])
