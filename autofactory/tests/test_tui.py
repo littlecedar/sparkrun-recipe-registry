@@ -1224,12 +1224,14 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         return app.screen
 
     async def test_receipts_screen_lists_each_run_with_the_verdict_of_its_evidence(self) -> None:
-        self._receipt("run-quiet")
-        bare = self.root / "receipts" / "item-2" / "run-noheartbeat"
-        bare.mkdir(parents=True)
-        (bare / "run.log").write_text("only a line\n", encoding="utf-8")
         app = FactoryTui(self.srv.base_url, [self.root / "receipts"])
         async with app.run_test(size=(100, 30)) as pilot:
+            # A slow app startup must not age the fixture heartbeat past the
+            # verdict's three-interval freshness window before the view reads it.
+            self._receipt("run-quiet")
+            bare = self.root / "receipts" / "item-2" / "run-noheartbeat"
+            bare.mkdir(parents=True)
+            (bare / "run.log").write_text("only a line\n", encoding="utf-8")
             screen = await self._open_receipts(app, pilot)
             await self.wait_for(pilot, lambda: screen.query_one(DataTable).row_count == 2)
             rows = {row[0]: row for row in self._rows(screen.query_one(DataTable))}
