@@ -1774,9 +1774,10 @@ class FactoryRuntime:
     def _episode_events(self, item_id: str) -> list[Any]:
         """Item events since the last episode boundary.
 
-        Boundaries: a successful stage, an operator-approved gate, and an
-        operator transition. A human who requeued the card after fixing the
-        environment restarts the troubleshooting budget; without that boundary
+        Boundaries: a successful stage, an operator-approved gate, an operator
+        transition, and a resolver changeset deployment (``resolver.gate_cleared``).
+        A human or resolver who requeued the card after fixing the environment or
+        factory code restarts the troubleshooting budget; without that boundary
         the next failure escalates at once on the previous episode's spent
         deadline and error signature.  A self-repair closes a technical gate
         with decision=approved and requeues a support item with reason
@@ -1786,7 +1787,7 @@ class FactoryRuntime:
         events = self.db.list_recent_events(entity_type="item", entity_id=item_id, limit=2000)
         boundary = 0
         for event in events:
-            if event.event_type == "troubleshooting.episode_reset":
+            if event.event_type in {"troubleshooting.episode_reset", "resolver.gate_cleared"}:
                 boundary = max(boundary, event.id)
             elif event.event_type == "item.transitioned" and event.actor == "operator":
                 if not str((event.payload or {}).get("reason") or "").startswith("self-repair:"):
