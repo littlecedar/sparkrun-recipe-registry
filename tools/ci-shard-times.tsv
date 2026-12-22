@@ -309,6 +309,7 @@ ms	tests	kind	unit
 4037	43	module	tests.test_resolver
 2275	7	module	tests.test_resolver_db
 377	12	module	tests.test_retirement_batch
+1585	7	module	tests.test_retirement_readme
 232	12	module	tests.test_retirement_store
 643	22	module	tests.test_roles
 2009	89	module	tests.test_runtime
