@@ -16012,7 +16012,7 @@ and `destroy`ed `19:07:29Z` on all four hosts.
   replaced twice on `.31`–`.34`: `edd8b375fbe0` `create`/`start` `05:07:37Z`,
   killed `05:07:47Z` (10 s, matching `picom-tuning-20261118/E3/launch.log`
   `launch 17.8s (failed)`), then `eeb742efc501` `create` `05:09:00Z`, still
-  running under the **`-oea`** recipe `deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml`.
+  running under the **`-oea`** recipe `attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` (since retired to the attic).
   Its own `L1/launch.log` records TTR HTTP-ready **25.886 s** and
   `L1/ladder.csv` (1,868 B) lands `05:11Z` with `Benchmark complete`, so
   readiness is the harness's record; an unauthenticated `/v1/models` reads 401.

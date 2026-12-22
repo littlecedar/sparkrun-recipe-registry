@@ -60,7 +60,6 @@ case "$IMAGE" in
     VERSION_FILE=
     RECIPE_FILES=(
       deepseek-v4.1-flash-1017-picom-tp4-1m.yaml
-      deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml
     )
     ;;
   aneda)

@@ -79,8 +79,8 @@ multimodal stack as the tuning surface
 (`launcher.py:148-300`).
 
 picom (`attic/ds4/zz-deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` as the probe, shipped as
-`deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` with a lossy twin
-`…-picom-tp4-1m-oea.yaml`) is a from-scratch C++/CUDA engine (`dsgb10_rank`, one process per node,
+`deepseek-v4.1-flash-1017-picom-tp4-1m.yaml`, with its lossy twin retired to
+`attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml`) is a from-scratch C++/CUDA engine (`dsgb10_rank`, one process per node,
 its own RDMA ring) behind a Rust front-end (`dsfront`), from `Picom-code/pico-dgx-ds4@7c123ad4`
 with two integrated PR patches (`Dockerfile.picom-ds41f`). It optimizes per-token decode cost at
 single stream: every rank holds one quarter of a 1M model GPU-resident, 16 session slots of which
@@ -200,9 +200,9 @@ Read the table as three separate one-boot measurements, never as a row of a lead
 
 ### Shipped-arm ladder
 
-The two shipped artifacts, booted back to back on the same image:
+The two production artifacts (the lossy twin is now retired to the attic), booted back to back on the same image:
 `deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` (exact, task `…053127e6543a`) and
-`deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` (lossy, task `…2f2f42a6d68f`), both on
+`attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` (lossy, task `…2f2f42a6d68f`), both on
 `ghcr.io/littlecedar/littlecedar-picom@sha256:1e529c67…` with the 262,144-token reply ceiling and
 `--prefill-rows 16384`. Instrument: `benchmarking/concurrency-ladder.yaml`, depth 0, 2048-token
 prompts, 128-token replies, 5 runs/cell, `--skip-run --fresh`.
@@ -695,7 +695,7 @@ and Engram; 708.4 s is knapcio's one cold boot. Three different boots, not a lik
   its Python scheduler and TP collectives. Neither receipt decomposes the step. The lane's
   llama-benchy C1 rows point the same way (87.4 with a 74.8–99.4 spread against 67.18 ± 6.97), a
   different instrument and window, so it corroborates rather than confirms.
-- **`PICOM_OEA=4,12,9` is a measured knob on a shipped arm, not an engine property.** It is the
+- **`PICOM_OEA=4,12,9` is a measured knob on the retired lossy picom arm, not an engine property.** It is the
   arm's whole difference from its exact twin — same image digest, every other env key identical,
   and the launcher forwards it to the engine as `--setenv DSGB10_OEA` only when non-empty
   (`tests/test_ds4_recipes.py`, `PicomOeaArmContract`). **What it wins,** one boot per side in one
@@ -714,7 +714,7 @@ and Engram; 708.4 s is knapcio's one cold boot. Three different boots, not a lik
   (`engine/kernels/common.cuh:366-377`; the armed gate is `engine/kernels/moe.cu:78`, the identity
   line `:1459`), so the same prompt answered alone is exact and inside a ≥9-row step is not.
   **Falling back** is serving `deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` — same image,
-  `PICOM_OEA: ""`, no rebuild — and the gates that keep this arm shipped, with its demotion
+  `PICOM_OEA: ""`, no rebuild — and the gates that kept this arm shipped, with its demotion
   conditions, are the lane README's [lossy arm's bar](README.md#the-lossy-arms-bar).
 - **The shortcut cost nothing on this lane's accuracy cells.** On the shipped pair: needle 3/3 at
   131,072 (12.1 s per cell) and the **983,040 rung PASS** at depth 10 on both (980,868 prompt tokens,

@@ -338,7 +338,7 @@ class PinPhase(unittest.TestCase):
     Runs the real script in a temp tree with the host-side tools stubbed, so the
     pin phase is the shipped one, not a copy. The failure is injected through the
     script's own `UPGRADE_PICOM_STAGE_FAIL` hook at the last site (the README),
-    after the Dockerfile and both recipes were already staged.
+    after the Dockerfile and the recipe were already staged.
     """
 
     COMMIT = "22a39ac236d497d0465cfcfebeff11f02b76818f"
@@ -347,7 +347,6 @@ class PinPhase(unittest.TestCase):
     SITES = (
         "Dockerfile.picom-ds41f",
         "deepseek-v4.1-flash-1017-picom-tp4-1m.yaml",
-        "deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml",
         "README.md",
     )
 
@@ -479,7 +478,7 @@ exec "$FAKE_REAL_PYTHON" "$@"
             self._assert_unchanged(persist, before)
 
     def test_without_the_failure_every_site_changes(self):
-        """Negative control: the same run, hook removed, pins all four files."""
+        """Negative control: the same run, hook removed, pins all three files."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             persist = self._tree(root)
@@ -492,7 +491,7 @@ exec "$FAKE_REAL_PYTHON" "$@"
             dockerfile = (persist / "Dockerfile.picom-ds41f").read_text()
             self.assertEqual(dockerfile.count(f"ARG PICOM_REF={self.COMMIT}"), 2)
             self.assertIn(f"ds41f-{self.COMMIT[:7]}", dockerfile)
-            for name in self.SITES[1:3]:
+            for name in self.SITES[1:-1]:
                 self.assertIn(f"@sha256:{self.DIGEST}", (persist / name).read_text(), name)
             self.assertIn(f"sha256:{self.DIGEST[:8]}…", (persist / "README.md").read_text())
             self.assertEqual(list(persist.glob(".upgrade-picom.*")), [])
