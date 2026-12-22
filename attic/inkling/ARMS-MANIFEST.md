@@ -34,6 +34,9 @@ The kept non-pi arm is `inkling-2-mini-nvfp4-dflash2-sglang.yaml`: on the shared
 - `attic/inkling/zz-declined-sourcehat-inkling-2-mini-exl3-8.6bpw-abliterated.yaml` — archival tombstone for update finding `0feefecc0d6c` (`SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw-abliterated`, observed sha `a6fb48e75d402028642f17506b325bb6aa933ca1`), declined 2026-12-16; not a runnable arm.
 - `attic/inkling/zz-declined-mkurman-inkling-2-mini-llama-prune-38.yaml` — archival tombstone for update finding `dde2f0427fa2` (`mkurman/Inkling-2-Mini-llama-prune-38`, observed sha `453fce6330f9f45c6ceaa13a898e2381025a80df`), declined 2026-12-18; not a runnable arm.
 - `attic/inkling/zz-declined-inkling-2-mini-llama-prune-38-text.yaml` — archival tombstone for update finding `543194136efa` (`mkurman/Inkling-2-Mini-llama-prune-38-text`, observed sha `0edbb7fc2f107ecfc5125e2649f7464b67b0de62`), declined 2026-12-18; not a runnable arm.
+- `attic/inkling/zz-declined-inkling-2-mini-elvez-nvfp4-gguf.yaml` — archival tombstone for update finding `4922c83a6afc` (`elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf`), declined 2026-12-16; not a runnable arm and never booted.
+- `attic/inkling/zz-declined-hemma-inkling-2-mini-v0.7.yaml` — archival tombstone for update finding `1971d4f062ac` (`naiss-se/hemma-inkling-2-mini-v0.7`), declined 2026-12-16; not a runnable arm.
+- `attic/inkling/zz-declined-palimpsest-inkling-2-mini-nvfp4.yaml` — archival tombstone for update finding `dc5902d9bbc2` (`palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4`), declined 2026-12-16; not a runnable arm.
 
 ## Retirement batch `retire-abac56e6a401` (2026-12-21)
 

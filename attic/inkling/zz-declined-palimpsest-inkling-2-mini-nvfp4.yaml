@@ -1,0 +1,64 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding dc5902d9bbc2 for
+# palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4 (observed revision abc22472).
+# See recipes/inkling/README.md (Declined updates): the repo is a
+# refusal-ablated ('heretic'/'abliteration') derivative of
+# thinkingmachines/Inkling-2-Mini, not a plain NVFP4 quantisation. The official
+# checkpoint already ships mixed NVFP4+MXFP8 and the arm is boot-verified at
+# c9d028302cd0f035fdf8e7e91f089a4ce94d2195; swapping to this derivative would
+# change model behaviour and invalidate the 2026-12-12 measured receipt and A/B
+# pair. The finding carries no resolved 40-character model_revision, so none
+# is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding dc5902d9bbc2:
+  palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4. A refusal-ablated derivative
+  with six directions removed at 48 layer steps, hacking/cybersecurity
+  prioritised, with unreviewed quality regressions (MMLU-Pro ~5 points and
+  AIME ~17 points below base) and no measurements on images, agent/tool use,
+  coding or long context. The official thinkingmachines/Inkling-2-Mini
+  checkpoint already ships mixed NVFP4+MXFP8 and the arm is boot-verified at
+  c9d028302cd0f035fdf8e7e91f089a4ce94d2195 with a 2026-12-12 measured receipt
+  paired to rcpt-0adcfab4e41f; swapping to this derivative would change model
+  behaviour and invalidate the receipt and A/B pair. Not adopted; archival
+  only.
+metadata:
+  model_url: https://huggingface.co/palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: nvfp4
+  kv_dtype: bf16
+  tags: declined, nvfp4, inkling, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}

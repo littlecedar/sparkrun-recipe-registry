@@ -111,6 +111,36 @@
       "ref": "^SC117/Qwen3[.]8-Flash-Next-abliterated-UD-GGUF$",
       "reason": "abliterated 144-tensor derivative of unsloth/Qwen3.8-Flash-Next-GGUF, not a newer quantisation of the same checkpoint; cybersec capability lane, and no matching UD-Q3_K_XL tier (only UD-IQ1_S/IQ2_XS/UD-IQ3_XXS/UD-IQ4_XS)",
       "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed-FP16$",
+      "reason": "MLX/MTPLX Apple-Silicon pack (library_name mtplx; mlx/mac/apple-silicon tags; MLX-packed safetensors), not serveable by sglang on DGX Spark GB10; targets base revision 5703cc20 while the arm pins c9d02830 for A/B parity with the vLLM arm",
+      "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^naiss-se/hemma-inkling-2-mini-v0\\.7$",
+      "reason": "Swedish RLVR/GRPO fine-tune of thinkingmachines/Inkling-2-Mini (LoRA merged into BF16 attention, 176 frozen native NVFP4/MXFP8 expert tensors, vLLM --trust-remote-code); same NVFP4/MXFP8 layout, not a newer quantisation of the boot-verified Inkling-2-Mini pin",
+      "since": "2026-12-16"
+    },
+    {
+      "ref": "palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4",
+      "class": "quant",
+      "since": "2026-12-16",
+      "reason": "Declined finding dc5902d9bbc2 for recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml: palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4@abc22472 is a refusal-ablated ('heretic'/'abliteration') derivative (six directions removed at 48 layer steps, hacking/cybersecurity-prioritised), not a plain NVFP4 quantisation, with unreviewed quality regressions (MMLU-Pro ~5 points and AIME ~17 points below base) and no measurements on images, agent/tool use, coding or long context. The official thinkingmachines/Inkling-2-Mini checkpoint already ships mixed NVFP4+MXFP8 and the arm is boot-verified at c9d028302cd0f035fdf8e7e91f089a4ce94d2195 with a 2026-12-12 measured receipt paired to rcpt-0adcfab4e41f; swapping to this derivative would change model behaviour and invalidate the receipt and A/B pair. Source: https://huggingface.co/palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4"
+    },
+    {
+      "ref": "HelgeKeck/Qwen4-35B-A3B-NVFP4-Nibbler",
+      "class": "quant",
+      "reason": "Nibbler side file (dense-nvfp4.safetensors only, no config/tokenizer/full weights); not a standalone or SGLang-servable model",
+      "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^cglab-org/DeepSeek-V4[.]1-Flash-1214-REAP128-Coding-EXL3-3[.]28bpw$",
+      "reason": "Declined finding 6ce2d300d21f: REAP128-pruned EXL3 3.28bpw derivative (HF sha 65aaf69632135863bac573049e0032d9f227cdb4, quant_method exl3, under-evaluation), not a drop-in newer quantisation of deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522. This lane's flare-glp arm serves the pre-exported littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless@94496e4adea3256a4b9f873fb67c5539b202fe20 core and msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40@6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2 vector with no EXL3 loader; the top-level model/model_revision also key the runtime-cache leaf and are intentionally frozen. Recipe unchanged.",
+      "since": "2026-12-20"
     }
   ],
   "lint_baseline": {

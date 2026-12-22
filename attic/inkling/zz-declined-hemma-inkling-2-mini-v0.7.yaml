@@ -1,0 +1,64 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 1971d4f062ac for
+# naiss-se/hemma-inkling-2-mini-v0.7 (repo sha
+# 291b8aa75c3d5f5f159b8cfaa9b1ba343cbc55bb). See recipes/inkling/README.md
+# (Declined updates): the repo is a Swedish GRPO/RLVR fine-tune of
+# thinkingmachines/Inkling-2-Mini with LoRA adapters (q/k/v/o_proj) merged into
+# BF16 attention and the 176 native NVFP4/MXFP8 MoE expert tensors kept frozen,
+# served with vLLM --trust-remote-code. It keeps the same native NVFP4/MXFP8
+# layout, so it is a fine-tuned derivative rather than a newer quantisation of
+# the boot-verified pin thinkingmachines/Inkling-2-Mini@c9d02830, and it is not
+# compatible with the DFlash2 SGLang arm. The finding carries no resolved
+# 40-character model_revision, so none is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: naiss-se/hemma-inkling-2-mini-v0.7
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 1971d4f062ac:
+  naiss-se/hemma-inkling-2-mini-v0.7. A Swedish RLVR/GRPO fine-tune of
+  thinkingmachines/Inkling-2-Mini: LoRA adapters over q/k/v/o_proj merged into
+  BF16 attention, re-assembled with 176 frozen native NVFP4/MXFP8 MoE expert
+  tensors (1,068 trained BF16 keys), and served with vLLM
+  --trust-remote-code. It has the same native NVFP4/MXFP8 layout, so it is a
+  fine-tuned derivative, not a newer quantisation of the lane's boot-verified
+  thinkingmachines/Inkling-2-Mini pin, and it would change the served model
+  identity while served_model_name stays thinkingmachines/Inkling-2-Mini. Not
+  compatible with the DFlash2 SGLang arm and not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/naiss-se/hemma-inkling-2-mini-v0.7
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: nvfp4+mxfp8
+  kv_dtype: bf16
+  tags: declined, nvfp4, inkling, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: naiss-se/hemma-inkling-2-mini-v0.7
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}
