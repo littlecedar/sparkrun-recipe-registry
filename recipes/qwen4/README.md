@@ -173,7 +173,7 @@ balanced base (pool 112 / cap 24).
 
 | | |
 |:--|:--|
-| Recipe | `qwen3.8-flash-next-nvfp4-solo-vllm-b12x.yaml` (probe sibling `zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml` carries the same mod, defaults, env and command) |
+| Recipe | `qwen3.8-flash-next-nvfp4-solo-vllm-b12x.yaml` |
 | Engine | vLLM — `ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a53…` (**digest-pinned 2026-10-16**; the earlier note here said the b12x build published no digest-pinnable alias — that was wrong: the tag is a single-platform manifest whose digest resolves, verified by `docker manifest inspect <ref>@<digest>` and by matching the manifest's config digest to the container's image ID. The relay-imported image carries no `RepoDigests`, which is why `docker images --digests` showed `<none>` and the digest had to come from `docker buildx imagetools inspect`) |
 | Model | [`local-inference-lab/Qwen3.8-Flash-Next-NVFP4`](https://huggingface.co/local-inference-lab/Qwen3.8-Flash-Next-NVFP4) — same checkpoint as the TP=2 recipe |
 | Checkpoint pin | `model_revision: 6c01ac378d22f6652c9f392c87700496eca8e5dc` — the `main` SHA on 2026-10-18, uploaded 2026-10-06, i.e. the step-5500 QAD hybrid export. Sparkrun downloads by SHA and rebinds `{model}` to `…/snapshots/6c01ac37…` (the launch's `_prepared_model_path`), so nothing resolves through `refs/`; `command:` serves `{served_model_dir}` with `--served-model-name {served_model_name}` and `--revision {model_revision}` |
@@ -216,8 +216,17 @@ The engine's observed ~1k reads/s behaves like depth-1 serialisation even though
 the open suspicion is the Python transaction/RLock plus `_ids_ready.synchronize()` before each
 `ple_reader_run`, not raw pool depth. If node-local staging still misses the prefill bar, instrument
 `DiskRowCache.stats()` and patch/bump the b12x reader while keeping TP=1 + 262k — the chosen
-fallback, not `ram`/`shared` at reduced context. The same mod and command shape apply to the probe
-sibling `zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml`.
+fallback, not `ram`/`shared` at reduced context.
+
+**Engine-bump probe retired (2026-12-22).** The TP=1 A/B probe
+`zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml` (b12x pin `ed000ba6…`, revision `c7905098…`) was
+rejected and archived at
+[`attic/qwen4/arms/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml`](../../attic/qwen4/arms/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml);
+the pin move is not folded. The cited `rcpt-7cd5d9bd4725` (C1 61.13 / C2 94.91 / C5 133.77 / C10
+123.76) is the DFlash2 `qwen4-35b-a3b-nvfp4-dflash2-sglang` receipt (item-16470cc1f0e4), not this
+probe's; the probe's own performance receipt `rcpt-5a2bc046275f` has `measured=false` (`rc=1`,
+`cells=[]`), and `rcpt-e4f09dd90d8b` is boot-only. No ed000ba6 A/B receipt exists, so this shipped
+solo arm stays on `cf5a2a53…` / `6c01ac37…`.
 
 **Couplings.** `max_num_seqs` stays at 8 because with MTP k=4 the GDN mamba state pool binds
 concurrency (the eugr solo cell ships 8 too). `CUTE_DSL_ARCH` is omitted — the platform tier already
@@ -325,7 +334,7 @@ Cite it rather than the lane README for anything historical.
 | [`SELECTION-RANKING.md`](../../attic/qwen4/SELECTION-RANKING.md) | Tracked snapshot of the 2026-10-10 cross-lane selection-ranking draft plus the 2026-10-11 and 2026-10-14 deltas — how the six qwen4 arms ranked and why the cut kept these two. |
 | [`QWEN4-DIAGNOSTICS.md`](../../attic/qwen4/QWEN4-DIAGNOSTICS.md) | The 2026-10-19 root-cause record for the two engine issues the lane had carried as unexplained: the shared-expert `_scale` blocker (`RuntimeError: a Tensor with 51200 elements cannot be converted to Scalar`) and the QSA-prefill CUDA-graph crash — source cites at the image's base commit plus boot evidence, every claim labeled `VERIFIED` or `HYPOTHESIS`. |
 | [`ARMS-MANIFEST.md`](../../attic/qwen4/ARMS-MANIFEST.md) | Provenance table for every archived recipe under `arms/` (parent, one-line delta, why archived), grouped in harvest waves. |
-| [`arms/`](../../attic/qwen4/arms/) | Every non-production qwen4 recipe (30 YAMLs): the other four cut-window arms (`…-highcon-`, `…-longctx-`, the RadixArk `…-nvfp4-sglang` and its `…-nvidia-sglang` sibling, the solo SGLang `…-solo-sglang`), contributor recipes (`eugr-`, `ursuciprian-`), the cross-runtime `…-vllm` recipe, the two TP=4 labquant arms (the shape is closed as a checkpoint limit — `attic/qwen4/AGENTS.md` §10.8/§10.9), and the `zz-*` instrumented/bisect arms. |
+| [`arms/`](../../attic/qwen4/arms/) | Every non-production qwen4 recipe (34 YAMLs): the other four cut-window arms (`…-highcon-`, `…-longctx-`, the RadixArk `…-nvfp4-sglang` and its `…-nvidia-sglang` sibling, the solo SGLang `…-solo-sglang`), contributor recipes (`eugr-`, `ursuciprian-`), the cross-runtime `…-vllm` recipe, the two TP=4 labquant arms (the shape is closed as a checkpoint limit — `attic/qwen4/AGENTS.md` §10.8/§10.9), and the `zz-*` instrumented/bisect arms. |
 | [`status/`](../../attic/qwen4/status/) | Status memos: `W3-QUALITY-EVAL-PLAN.md` / `W3-QUALITY-EVAL-STATUS.md` (the 38-task battery), `W4-GATE-STATUS.md` (#37111 silent-decode-corruption gate), `W8-UPSTREAM-DRAFTS.md` (unposted upstream drafts), `W14-LABQUANT-5500-MOD-PLAN.md` (the re-pin mod verification). |
 | [`profiles/`](../../attic/qwen4/profiles/) | The nine bs / `max_num_seqs` cliff benchmarking profiles archived with the arms on 2026-10-15 (`bs-sweep`, `bs4-only`, `bs8-only`, `bs-order-reverse`, the `bs-cap16`/`cap20`/`cap24` ladders, `bs-cap16-fullcurve`, `lq-bs-sweep-high`) — their per-profile rows are in `ARMS-MANIFEST.md`'s "Benchmarking profiles archived with these arms". |
 | [`mods/`](../../attic/qwen4/mods/) | Archived mod variants: `fix-labquant-expert-input-scale/` (the `input_scale` arm, closed negative), `diag-qwen4-unplaced-scales/` (retired 2026-10-21 after its arm booted diag-free), the unused house copy `fix-qwen3.8-flash-next-vllm/` (an `apply-ple-patch.py` wrapper mounted by no recipe anywhere), and `skip-labquant-vision-tower/` (the obsolete vision-tower bypass, kept with the archived arms that name it). |

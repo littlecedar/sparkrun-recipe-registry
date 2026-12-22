@@ -358,7 +358,6 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `qwen4/qwen4-35b-a3b-q4km-mtp-llamacpp.yaml` | `restated-managed-path` |
   | `qwen4/zz-labq-no-diag.yaml` | `restated-managed-path` |
   | `qwen4/zz-qwen3.8-flash-next-ud-q3k-xl-llamacpp.yaml` | `recipe-metadata` |
-  | `qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml` | `restated-managed-path` |
   | `qwen4/zz-qwen38-next-vllm-tp2-pinned.yaml` | `unpinned-model-revision`, 2× `restated-platform-env` |
   | `rag/qwen3-vl-reranker-2b-vllm-b12x.yaml` | `unpinned-model-revision`, `restated-managed-path` |
   | `rag/qwen3-vl-reranker-8b-vllm-b12x.yaml` | `unpinned-model-revision`, `restated-managed-path` |

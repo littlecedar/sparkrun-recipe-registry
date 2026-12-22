@@ -62,8 +62,8 @@
     "shipped": 0
    },
    "qwen4": {
-    "attic": 39,
-    "shipped": 9
+    "attic": 40,
+    "shipped": 8
    },
    "rag": {
     "attic": 0,
@@ -71,8 +71,8 @@
    }
   },
   "by_status": {
-   "attic": 201,
-   "shipped": 102
+   "attic": 202,
+   "shipped": 101
   }
  },
  "counts": {
@@ -1977,7 +1977,7 @@
    ]
   },
   {
-   "attic": 32,
+   "attic": 33,
    "family": "qwen3.8-flash-next",
    "quants": [
     "nvfp4"
@@ -1987,7 +1987,7 @@
     "vllm",
     "vllm-distributed"
    ],
-   "shipped": 4,
+   "shipped": 3,
    "shipped_path": "recipes/qwen4/qwen3.8-flash-next-nvfp4-labquant-highcon-sglang.yaml",
    "sizes": [
     "125B",
@@ -4946,30 +4946,6 @@
     "reasoning",
     "long_context",
     "gguf"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:ed000ba638169f27676fdfe22860a2b1630d2d2c8f13cf867cafd48318b5542c",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.8-flash-next",
-   "kv_dtype": "fp8",
-   "lane": "qwen4",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "180B",
-   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
-   "path": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "lcg_favorite"
    ]
   },
   {
@@ -10078,6 +10054,30 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:ed000ba638169f27676fdfe22860a2b1630d2d2c8f13cf867cafd48318b5542c",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8-flash-next",
+   "kv_dtype": "fp8",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "180B",
+   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
+   "path": "attic/qwen4/arms/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
+   "status": "attic",
+   "tags": [
+    "lcg_favorite"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
    "draft_model": "",
    "eval_only": false,
@@ -10434,6 +10434,6 @@
    ]
   }
  ],
- "source_commit": "79af913ce6c124ab37bc9934f41f6b7875199d17",
+ "source_commit": "bc0cf3f5e7a563b2209b08e4f87b37cc23c98b21",
  "version": 1
 }

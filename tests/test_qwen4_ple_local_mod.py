@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Travis Wichert
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Guards for `recipes/qwen4/mods/stage-qwen38-ple-local` and its two recipes.
+"""Guards for `recipes/qwen4/mods/stage-qwen38-ple-local` and its shipped recipe.
 
 The mod removes BeeGFS from the TP=1 b12x PLE disk-table read path by copying
 only the 16 PLE table shards into the node-local sparkrun runtime cache and
@@ -36,7 +36,6 @@ BUILD_TREE = MOD_DIR / "build_tree.py"
 README = MOD_DIR / "README.md"
 RECIPES = (
     LANE / "qwen3.8-flash-next-nvfp4-solo-vllm-b12x.yaml",
-    LANE / "zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
 )
 MOD_REF = "mods/stage-qwen38-ple-local"
 SERVED_DIR = "/cache/runtime/qwen38-ple-local"
@@ -97,7 +96,7 @@ def normalized_command(text: str) -> str:
 
 
 def recipe_violations(text: str) -> list[str]:
-    """Every invariant the two TP=1 b12x recipes must satisfy."""
+    """Every invariant the shipped TP=1 b12x recipe must satisfy."""
     clean = strip_comments(text)
     bad: list[str] = []
     if MOD_REF not in mods_list(clean):
@@ -299,19 +298,12 @@ def tree_entries(root: Path) -> list[Path]:
 
 
 class RecipeGuards(unittest.TestCase):
-    def test_both_recipes_mount_the_mod_and_serve_the_local_tree(self) -> None:
+    def test_recipe_mounts_the_mod_and_serve_the_local_tree(self) -> None:
         for recipe in RECIPES:
             with self.subTest(recipe=recipe.name):
                 self.assertEqual(
                     [], recipe_violations(recipe.read_text(encoding="utf-8"))
                 )
-
-    def test_both_recipes_carry_the_same_defaults_env_command_and_mods(self) -> None:
-        texts = [recipe.read_text(encoding="utf-8") for recipe in RECIPES]
-        for extractor in (defaults_keys, env_keys, mods_list, normalized_command):
-            with self.subTest(extractor=extractor.__name__):
-                values = [extractor(strip_comments(text)) for text in texts]
-                self.assertEqual(values[0], values[1])
 
     def test_mod_path_resolves_adjacent_to_the_recipe(self) -> None:
         for recipe in RECIPES:
