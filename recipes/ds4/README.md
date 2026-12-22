@@ -808,6 +808,27 @@ desktop-full host safe default). The plugin renders
 `--embedding-table-cache-size 16GiB`, `--max-concurrency 16`,
 `--memory-limit=-7.9GiB`, and `--kv-cache-limit 8388608`.
 
+**Request logging.** On by default, `flare-glp-proxy` writes plain single-line
+`flare-glp-proxy: request ...` and `flare-glp-proxy: response ...` records to
+stderr, which land in `/tmp/sparkrun_serve.log` and show verbatim through
+`sparkrun logs <recipe>` (`-n` and `-f`). The landing record carries `rid`,
+`rid_source`, `peer`, `client`, `client_source`, `trusted_peer`, sanitized
+`forwarded_headers`, the path-only quoted request line, requested `model`,
+`steered`, `steering_scale`, and `request_bytes`; the completion record carries
+`status`, `outcome`, `streaming`, `reply_bytes`, `duration_ms`, and an optional
+closed `error`. WS `/v1/responses` adds a handshake pair and one pair per
+`response.create` turn with `turn=<n>` and the same `rid`. Bodies, prompts,
+query strings, cookies, `Authorization`, `X-Api-Key`, and other headers are
+never logged; generated request IDs are log-only. Set `request_log: false` in
+recipe defaults to render `--no-request-log` without changing the image. When
+`sparkrun proxy` runs on the control host, the plugin auto-detects it and passes
+the proxy node's source IP in `--trusted-proxies`; otherwise the flag is omitted
+and direct requests are assumed, with untrusted forwarding headers still logged
+sanitized for discrepancy checks. Format, caps, and trusted-proxy precedence
+(`Forwarded` > `X-Real-IP` > `X-Client-IP` > `X-Forwarded-For`) are in
+[`LITTLECEDAR-HYPERFLARE-GLP.md`](LITTLECEDAR-HYPERFLARE-GLP.md#request-logging);
+the same applies to the debloat-safe sibling.
+
 **Measured evidence.**
 - Production boot at the debloat-safe configuration (2026-12-21,
   `head:~/benchmarks/flare-prod-20261221/launch.log`): all four ranks reported

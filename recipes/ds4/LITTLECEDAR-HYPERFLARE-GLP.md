@@ -265,6 +265,8 @@ CLI surface and recipe values:
 | `--max-body-bytes` | `134217728` (128 MiB) | `max_body_bytes` | Encoded and decoded request limit |
 | `--api-key-file` | unset | set when `FLARE_AUTH=1` | Bearer key for startup `/v1/models` probe |
 | `--startup-timeout` | `30s` | `proxy_startup_timeout` = `180s` | Upstream steering-verification bound |
+| `--no-request-log` | unset (logging on) | set when `request_log: false` | Disable plain stderr request and completion log lines |
+| `--trusted-proxies` | empty | auto-detected sparkrun proxy node IP when `sparkrun proxy` runs; otherwise omitted | Comma-separated trusted proxy IPs/CIDRs whose forwarding headers are honored |
 
 Startup and readiness:
 
@@ -334,6 +336,80 @@ Routing and request normalization:
   requests and does not terminate TLS.
 - **Shutdown.** The proxy handles `SIGTERM`/Ctrl-C, stops accepting, and drains
   in-flight connections for up to 10 seconds.
+
+### Request logging
+
+The proxy emits two plain single-line records per request on stderr:
+`flare-glp-proxy: request ...` and `flare-glp-proxy: response ...`. The
+supervisor inherits stderr into `/tmp/sparkrun_serve.log`, so
+`sparkrun logs <recipe>` (`-n` and `-f`) shows the lines verbatim with Flare's
+output. There is no JSONL file, audit file, rotation, or archive; the serve log
+lives in the container's `/tmp` and is discarded with the container. Logging is
+on by default. Set `request_log: false` in recipe defaults to render
+`--no-request-log` and keep the same image; a relaunch is required.
+
+```text
+2026-12-22T12:34:56.789Z flare-glp-proxy: request rid=fgp-4242-7 rid_source=generated peer=192.0.2.20 client=203.0.113.12 client_source=x-real-ip trusted_peer=true forwarded_headers="forwarded: for=203.0.113.12; x-real-ip: 203.0.113.12" "POST /v1/chat/completions HTTP/1.1" model="deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless" steered=true steering_scale=1.0 request_bytes=12345
+2026-12-22T12:34:58.123Z flare-glp-proxy: response rid=fgp-4242-7 rid_source=generated status=200 outcome=streamed streaming=true reply_bytes=5432 duration_ms=2334
+```
+
+The landing line is written after the request body and metadata are read and
+before the upstream send; bodyless and passthrough routes log at entry. Fields
+are fixed order: `rid`, `rid_source`, `peer`, `client`, `client_source`,
+`trusted_peer`, `forwarded_headers`, the quoted request line (path only, query
+stripped), `model` (last top-level requested model), `steered`,
+`steering_scale`, and `request_bytes`. The completion line is written when the
+response body ends, errors, or is dropped, with `status`, `outcome`
+(`completed`, `streamed`, `client_disconnected`, or `upstream_error`),
+`streaming`, `reply_bytes`, `duration_ms`, and an optional closed `error` code.
+`request_bytes` and `reply_bytes` are body byte counts: `0` for a bodyless
+request, `-` for an unbuffered streaming passthrough, and the raw encoded request
+length before decompression. Generated request IDs are log-only
+(`fgp-<pid>-<counter>` tokens are never forwarded upstream or echoed in response
+headers);
+a single incoming `X-Request-Id` matching `[A-Za-z0-9._:-]{1,128}` is logged as
+`rid_source=client`, and existing forwarding of client-supplied
+`x-request-id` is unchanged.
+
+The direct TCP peer is always logged. Forwarding headers are trusted only when
+the direct peer matches `--trusted-proxies`, a comma-separated list of IPs and
+CIDRs (bare IP = `/32` or `/128`, IPv4-mapped IPv6 normalized, `/0` and invalid
+ranges rejected, at most 64 entries). For a trusted peer the literal precedence
+is `Forwarded`, then `X-Real-IP`, then `X-Client-IP`, then `X-Forwarded-For`;
+the first header yielding a valid IP wins, else the peer is used. `Forwarded`
+uses quote-aware comma elements and `for=` parameters with optional
+brackets/ports, walks right to left skipping trusted hops, and rejects
+`unknown`/`_obfuscated` values. `X-Real-IP` and `X-Client-IP` require exactly one
+valid IP. `X-Forwarded-For` walks comma entries right to left, skips trusted
+hops, takes the rightmost untrusted address, and never scans attacker entries
+left of it. Malformed entries at or before the untrusted hop make that header
+unusable. An untrusted peer never changes `client` from `peer`, but all four
+forwarding headers are still logged sanitized in `forwarded_headers` so
+discrepancies and spoofing are visible: control and non-printable characters
+become `?`, quotes and backslashes are escaped, repeated headers comma-join, and
+caps are 256 bytes per header and 512 bytes total.
+
+WS `/v1/responses` logs a handshake request/response pair and one request/
+response pair per `response.create` turn with `turn=<n>` and the same `rid`.
+Turn sizes are frame payload bytes; only top-level `type`, `model`, and
+`core_parameters` are parsed, and WS frame text is never logged.
+
+Privacy: bodies, messages, tools, prompts, query strings, cookies,
+`Authorization`, `X-Api-Key`, other headers, upstream error bodies, and WS frame
+text are never logged. Only the requested model and steering scale (numeric
+`-` when unknown, never the raw caller value), the four forwarding headers above,
+and the path (capped at 256 bytes; model 256 bytes; rid 128 bytes) appear.
+
+When `sparkrun proxy` runs on the control host, the plugin detects the service
+through `GatewaySupervisor().is_running()` (fallback: the proxy `state.yaml`
+profile, PID, and process identity), resolves the control node's source IP
+toward the serving endpoint with `local_ip_for`, and passes that IP list as
+`--trusted-proxies`. If the target is unavailable it falls back to non-loopback
+local IPs; if none resolve it omits the flag with a warning. When the sparkrun
+proxy service is not running, the flag is omitted and the proxy assumes direct
+requests. A proxy running on another host is not visible to this detection, so
+the flag stays unset and the `peer`/`client`/`forwarded_headers` fields expose
+the discrepancy.
 
 ### Runtime plugin and executor
 
@@ -452,6 +528,7 @@ Key settings in
 | `defaults.allow_alpha_override` | `true` | Honors caller-supplied `core_parameters.steering_scale` on steered requests |
 | `defaults.max_body_bytes` | `134217728` | 128 MiB encoded/decoded request limit for large prompts |
 | `defaults.proxy_startup_timeout` | `180s` | Bound on upstream `/v1/models` steering verification; failed boots exit instead of stalling |
+| `defaults.request_log` | unset (default `true`) | Plain stderr request/completion logging into the serve log; `false` passes `--no-request-log` |
 | `env.GLP_REPO` / `GLP_REVISION` / `GLP_FILE` / `GLP_SHA256` | 1214 vector pins | Inputs to `glp-vector-stage` |
 | `env.FLARE_AUTH` | `0` | Keyless smoke-test setting; `1` generates the shared 0600 key |
 | `executor_config.entrypoint` | `""` | The upstream image entrypoint cannot run sleep/bash wrappers; the executor supplies the command |
@@ -526,7 +603,8 @@ build if the GLP loader/hook symbols are absent or if `GLP_SCALE_MAXIMUM != 4.0`
 - **Build gates in the serving Dockerfile.** Asserts the exact 40-hex
   `FLARE_REF`, runs `cargo test --locked --release` for the proxy, probes the
   hidden `flare run --prestaged --help` path and rejects an unknown flag, checks
-  `flare-glp-proxy --help` exposes `--steered-alpha`, checks both binaries
+  `flare-glp-proxy --help` exposes `--steered-alpha`, `--no-request-log`, and
+  `--trusted-proxies`, checks both binaries
   resolve shared libraries, and on arm64 checks `ibv_devinfo -l` and the mlx5
   provider config.
 - **Minimal runtime adaptations.** The runtime image is Debian Trixie slim
@@ -757,6 +835,8 @@ Not independently verified here (open items):
   [`flare-glp-proxy/src/main.rs`](flare-glp-proxy/src/main.rs),
   [`flare-glp-proxy/src/proxy.rs`](flare-glp-proxy/src/proxy.rs),
   [`flare-glp-proxy/src/json_rewrite.rs`](flare-glp-proxy/src/json_rewrite.rs),
+  [`flare-glp-proxy/src/client_ip.rs`](flare-glp-proxy/src/client_ip.rs),
+  [`flare-glp-proxy/src/request_log.rs`](flare-glp-proxy/src/request_log.rs),
   [`flare-glp-proxy/src/ws.rs`](flare-glp-proxy/src/ws.rs)
 - Mods:
   [`mods/flare-glp-launcher/README.md`](mods/flare-glp-launcher/README.md),
