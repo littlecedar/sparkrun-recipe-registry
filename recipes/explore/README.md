@@ -45,8 +45,9 @@ over the LiquidAI LFM3 family, so its digest re-resolution footnote now lives in
 README.
 
 **The Hy arms moved to [`recipes/hy/`](../hy/)** on 2026-12-16: `hy-mt3-30b-a3b-bf16-translation-vllm`,
-the two `zz-hy4-flash-220b` arms and the `zz-llamacpp-cuda135-engine-bump` vehicle now live in the Hy
-lane.
+`hy-mt3-30b-a3b-q4km-llamacpp` and the `zz-hy4-flash-220b-nvfp4-tp2-vllm` probe now live in the Hy
+lane; the BF16 Hy4-flash quartet arm and the `zz-llamacpp-cuda135-engine-bump` vehicle are retired
+under `attic/hy/`.
 
 ## Contents
 
