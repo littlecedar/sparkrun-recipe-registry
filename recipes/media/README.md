@@ -9,8 +9,8 @@ or whose job is to transform text rather than answer — lives here. Everything 
 The lane's recipe count is derived by `tools/doc-census.py` rather than restated here; the arms
 group as measured arms (drama TTS, Kokoro TTS, phonon TTS, Qwen-Image on both routes, LTX-2.5,
 humanizer Q6_K, Kromoss image, and the Unlimited-SVG BF16 image-to-SVG control), probe/draft arms
-(`zz-minimax-h3` in its TP=1 and TP=4 shapes, `zz-qwen-image-…-4step`,
-`zz-inworld-voice-isolator-gpu-script`), the archived pyannote diarizer, and authored-not-booted arms — eval-only
+(`zz-minimax-h3` in its TP=1 shape, `zz-inworld-voice-isolator-gpu-script`),
+the archived pyannote diarizer and the retired Qwen-Image 4-step probe, and authored-not-booted arms — eval-only
 (`idol-1.8b-bf16-3dgs-script`, image to 3D Gaussian splats, 2026-11-08 — see its prerequisites; and
 `viggle-remake-h3-lora-v2v-comfyui-script`, MiniMax-H3 video remake through ComfyUI, 2026-11-16),
 license-clean (`moss-image-sft-5b-bf16-diffusers-script`, the vendor MOSS-Image pair's serving
@@ -49,7 +49,6 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [audio8-realistic-air-0.6b-bf16-transformers-tts](#audio8-realistic-air-06b-bf16-transformers-tts)
 - [idol-1.8b-bf16-3dgs-script](#idol-18b-bf16-3dgs-script)
 - [viggle-remake-h3-lora-v2v-comfyui-script](#viggle-remake-h3-lora-v2v-comfyui-script)
-- [zz-qwen-image-2.1-turbo-4step-diffusers-script](#zz-qwen-image-21-turbo-4step-diffusers-script)
 - [ltx-2.5-22b-nvfp4-t2v-comfyui-script](#ltx-25-22b-nvfp4-t2v-comfyui-script)
 - [LTX-2.5 measured cells (runbook)](#ltx-25-measured-cells-runbook)
 - [zz-minimax-h3-fl2va-t2va-sglang](#zz-minimax-h3-fl2va-t2va-sglang)
@@ -62,6 +61,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [unlimited-svg-3.3b-nvfp4-image-to-svg-vllm](#unlimited-svg-33b-nvfp4-image-to-svg-vllm)
 - [Mods](#mods)
 - [Declined updates](#declined-updates)
+- [Attic index](#attic-index)
 - [Lane notes](#lane-notes)
 
 ## Repin boot results (2026-11-07)
@@ -127,7 +127,7 @@ below are by design, not missing measurements.
 | `humanizer-12b-q6k-llamacpp` | **C1 17.92 ± 0.04 t/s** @ d0 (`/v1/completions`) | 10.03 GB · TTR 10.8 s | 40-rewrite fact-fidelity instrument: **0 genuine fact errors** (bf16 baseline 1) | `~/benchmarks/humanizer-20261022-q6k/` |
 | `zz-minimax-h3-fl2va-t2va-sglang` | **booted 2026-12-02 on 1.0.0** — TTR 675 s (warmup incl.); one t2va clip (1344x768, 4.46 s, 4 steps) **200 s** | 40.1 GB components · **46.6 GiB peak** | overrides loaded for all four components; `completed` job's strict delivery = h264/yuv420p 24 fps + 32 kHz stereo AAC, A/V 4.458/4.450 s | `head:~/benchmarks/minimax-rewrite-20261202/` |
 | `zz-minimax-h3-fl2va-t2va-tp4-sglang` | **measured negative 2026-10-24** — four-rank serve deadlocks in the first video request (denoise exchange; see the arm section) | 13.94 GiB/node resident at TP=4 | walls 1–2 fixed in-recipe; wall 3 is engine-side | `head:~/benchmarks/tp4-window-20261024/H3-TP4-CELL-RESULT.md` |
-| `zz-qwen-image-…-4step-diffusers-script` | 4-step request **6.365 s** on the launcher's native `sigmas` path | same peak as the shipped arm | probe only, not a shipped arm | `head:~/benchmarks/vllm-032-20261022/qwen-image/` |
+| `zz-qwen-image-…-4step-diffusers-script` | 4-step request **6.365 s** on the launcher's native `sigmas` path | same peak as the shipped arm | retired 2026-12-22 (duplicate probe, archived in `attic/media/`) | `head:~/benchmarks/vllm-032-20261022/qwen-image/` |
 | `zz-pyannote-community-1-diarization-cpu` | **TTR 9.56 s**, RTF **0.247** (real two-voice dialogue) / 0.62 (30 s synthetic) on 5 cores, no GPU | 8.1M params, 33.7 MB repo, CPU only | **DER = JER 2.83 %** on `tier-b-two-voice.wav` (real speech, correct 2-speaker count, deterministic); **one speaker** on 2- and 3-voice synthetic tonal files (DER 50.0 / 69.9 %) | `.35:~/benchmarks-pyannote/` |
 | `whistle-asr-cpu` (probe, no recipe yet) | **WER 0.000** on c1/c2/c3/t0/para renders, **0.0118** on the 85-word long render (1 sub: "Rita"→"Reader"); transcripts **byte-identical 11/11** across runs; silence/−60 dBFS noise hard-rejected (exit 1, no hallucination) | 16.9 MB `whistle.cact` + 1.4 MB vendor `linux-arm64` needle binary, CPU only | vendor binary runs unmodified on GB10 aarch64; depth A/B (depth 2 = 2.6× faster, costs accuracy) | `~/benchmarks/tp4-lane-20261024/whistle/` |
 | `phonon-31m-tts-cpu` (probe, no recipe yet) | **RTF ~0.17** (4.56 s audio / 0.755 s wall, q8, CPU); **WER 0.000** through the whistle instrument on all four renders | 64.5 MB q8 gguf + tokenizer, ~1 ptts wheel install | `ptts` aarch64 wheel exists (0.4.1, no source fallback); **not byte-deterministic per invocation** (same seed/text/threads differs in PCM) | `~/benchmarks/tp4-lane-20261024/phonon/` |
@@ -673,7 +673,9 @@ idol SDK (`python -m idol.sample`; no serving engine) + [`recipes/media/mods/ido
   3D-splat quality instrument — the card's 1 × H100 table (6.8 s at 50 steps) is not a GB10
   comparison.
 
-## [zz-qwen-image-2.1-turbo-4step-diffusers-script](zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml)
+## zz-qwen-image-2.1-turbo-4step-diffusers-script — retired 2026-12-22
+
+**Retired to [`attic/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml`](../../attic/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml) on 2026-12-22** ([manifest](../../attic/media/ARMS-MANIFEST.md)) as a duplicate probe: the launcher's native `sigmas` path is now its sole schedule, so a separate 4-step recipe no longer adds a route.
 
 diffusers engine + [`recipes/media/mods/qwen-image-2.1-turbo-launcher`](mods/qwen-image-2.1-turbo-launcher) ·
 **1 node** · **probe recipe, not shipped, no index row**.
@@ -1198,6 +1200,16 @@ An archival tombstone at
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+## Attic index
+
+Retired media arms live in [`attic/media/`](../../attic/media/) with their manifest ([`ARMS-MANIFEST.md`](../../attic/media/ARMS-MANIFEST.md)):
+
+| file | what it holds |
+|---|---|
+| [`zz-minimax-h3-fl2va-t2va-tp4-sglang.yaml`](../../attic/media/zz-minimax-h3-fl2va-t2va-tp4-sglang.yaml) | Retired 2026-11-19 — the four-rank TP=4 video probe; measured negative (deadlock in the first distributed video request) |
+| [`zz-pyannote-community-1-diarization-cpu.yaml`](../../attic/media/zz-pyannote-community-1-diarization-cpu.yaml) | Retired 2026-12-17 — CPU speaker-diarization instrument; ranked conservation retirement |
+| [`zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml`](../../attic/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml) | Retired 2026-12-22 — probe of the shipped Qwen-Image arm's native `sigmas` path; 4-step cell 6.365 s, duplicate/no-longer-relevant |
+
 ## Lane notes
 
 The bring-up notes written while these arms lived in Explore stay in that archive, frozen:
@@ -1240,7 +1252,7 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 * _The **Audio8** row is an **authored arm, not a booted one** (2026-11-22): a 0.6B DualAR TTS with a bundled 44.1 kHz codec, served by the repo's own custom Transformers code under a staged venv — the card's ceiling is `transformers<5`, so it cannot ride the sibling diffusers arms' 5.x venv. 2.39GB is `model.safetensors` 1.20 + `codec.pth` 1.35. Apache-2.0 and ungated, so no `📜`; `🤏` is the 0.6B body. The lane's TTS contract is `POST /v1/audio/speech`, and no RTF, wav round-trip or WER is measured. Lane section [`recipes/media/README.md`](recipes/media/README.md#audio8-realistic-air-06b-bf16-transformers-tts)._
 * _The **Idol** row is an **authored arm, not a booted one** (2026-11-08): the recipe, the SDK-staging mod and the one-shot trial shape exist and `sparkrun recipe validate` clean, but no number in the row is measured — the task-rate and Mem% cells are `—` and `3.08GB` is the repo's five weight files (the two gated encoders add **3.70 GB** on disk: DINOv3 `model.safetensors` 3.36 GB + FLUX.2 `vae/` 336 MB). The card's **7.2 GB peak** and every benchmark cell are its own 1 × H100 measurements — no GB10 row exists. **Not booted for two external reasons:** the two gated encoders are not staged — read on the head 2026-11-08, each pool repo holds only `refs/main` and no `snapshots/` directory, which matches the account probe (`/raw/main/config.json` answers **403** for both) — and the fleet window belongs to the campaign. The idol weights themselves are staged and byte-complete (snapshot `2731c2291f…`, 3.08 GB). The arm is runnable once a node is free: TP=1 by construction. Lane section [`recipes/media/README.md`](recipes/media/README.md#idol-18b-bf16-3dgs-script)._
 * _The **Qwen-Image vLLM-OMNI** row is the Diffusers row's checkpoint (`fc13ba19…`, CFG=1, 8-step) on the engine that ships its own `QwenImage21Pipeline`: **8.610–8.704 s warm** at 1024² against the Diffusers route's 11.3–11.4 s (11.0 s first request of a boot), 10/10 PNGs byte-identical, TTR 251 s cold / 209 s warm — but the step knob is inert there (4/8/12 steps identical) and the OMNI route misses the two-ink prompt (6 hue families where the Diffusers arm renders two). Receipt `~/benchmarks/omni-qwen-image-20261022/`; lane section [`recipes/media/README.md`](recipes/media/README.md#qwen-image-21-turbo-7b-bf16-vllm-omni)._
-* _Not indexed yet: `zz-minimax-h3` (t2va, never booted) and `zz-qwen-image-…-4step` (a probe of the shipped Qwen-Image arm's `sigmas` path). No row is given to an arm with no receipt unless the row carries no measured cell and says why (the Idol row above is that case: authored and registered, not booted)._
+* _Not indexed yet: `zz-minimax-h3` (t2va, booted 2026-12-02; see its lane section). The `zz-qwen-image-…-4step` probe is retired in `attic/media/`. No row is given to an arm with no receipt unless the row carries no measured cell and says why (the Idol row above is that case: authored and registered, not booted)._
 
 **Measured 2026-12-08 on one DGX Spark (receipt `rcpt-e26637b82800`):** the image-to-SVG route with the DeepSeek-OCR patch answered 1/1 task with a format-valid 1,196 B SVG in 18.54 s (0.0539 img/s), TTR 146.5 s, OOM clean. Two earlier runs on the text-to-SVG route were format-rejected (SVG fragments with no `<svg>` root) and are unmeasured. Quality is format validity only; no fidelity score against the source image has been recorded.
 

@@ -2,18 +2,19 @@
 
 Recipes for the **Hy** family from Tencent on NVIDIA DGX Spark (GB10, sm_121): the shipped
 **Hy-MT3-30B-A3B** translation arm, its BF16 vLLM sibling, and the **Hy4-flash** 220B multimodal
-MoE probes. The lane was split out of [`recipes/explore/`](../explore/) on 2026-12-16; hy-mt3's
+MoE NVFP4 probe. The lane was split out of [`recipes/explore/`](../explore/) on 2026-12-16; hy-mt3's
 Q4_K_M arm was its first recipe (2026-12-05), and the Hy-MT3 BF16 route, the two Hy4-flash arms
-and the llama.cpp engine-bump vehicle joined it here.
+and the llama.cpp engine-bump vehicle joined it here. The BF16 Hy4-flash quartet arm was retired to
+[`attic/hy/`](../../attic/hy/) on 2026-12-22.
 
 ## Contents
 
 - [Arms](#arms)
 - [hy-mt3-30b-a3b-q4km-llamacpp](#hy-mt3-30b-a3b-q4km-llamacpp)
 - [hy-mt3-30b-a3b-bf16-translation-vllm](#hy-mt3-30b-a3b-bf16-translation-vllm)
-- [zz-hy4-flash-220b-bf16-thinking-tools-vllm](#zz-hy4-flash-220b-bf16-thinking-tools-vllm)
 - [zz-hy4-flash-220b-nvfp4-tp2-vllm](#zz-hy4-flash-220b-nvfp4-tp2-vllm)
 - [zz-llamacpp-cuda135-engine-bump](#zz-llamacpp-cuda135-engine-bump)
+- [Attic index](#attic-index)
 
 ## Arms
 
@@ -21,7 +22,6 @@ and the llama.cpp engine-bump vehicle joined it here.
 |---|---|---|---|---|---|---|
 | `hy-mt3-30b-a3b-q4km-llamacpp.yaml` | llama.cpp | 1 (TP=1) | shipped, measured 2026-12-05 (`rcpt-47e1556221df`) | 19.50 GB Q4_K_M; unified 32,768 KV | ✨🚀 | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |
 | `hy-mt3-30b-a3b-bf16-translation-vllm.yaml` | vLLM 0.35.0 | 1 (TP=1) | authored, not booted | 30B BF16; 32,768 window, util 0.78 | — | [Model][tencent/Hy-MT3-30B-A3B] |
-| `zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml` | vLLM `hy4-flash` image | 4 (TP=4) | authored 2026-11-20, never booted | 410.29 GiB BF16 | 🧠🔧🚚 | [Model][tencent/Hy4-flash] |
 | `zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml` | vLLM `hy4-flash` image + [`mods/hy4-sm121-patch`](mods/hy4-sm121-patch/README.md) | 2 (TP=2, expert parallel) | boot-verified 2026-11-20; ladder + house 37/37 + needle 3/3 | 153.36 GiB NVFP4 | 🧠🔧🚚 | [Model][atakans/Hy4-flash-NVFP4] |
 | `zz-llamacpp-cuda135-engine-bump.yaml` | llama.cpp | 1 (TP=1) | probe, not shippable — standing engine-bump boot vehicle | 19.50 GB Q4_K_M | — | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |
 
@@ -48,42 +48,9 @@ No measured ladder exists. Served at a 32,768-token window with `max_num_seqs: 1
 the translation model emits no tool call), and the metrics flags every vLLM arm carries. The Q4_K_M
 llama.cpp route above is the measured arm; this is the second engine route, not that arm.
 
-## [zz-hy4-flash-220b-bf16-thinking-tools-vllm](zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml)
+## zz-hy4-flash-220b-bf16-thinking-tools-vllm — retired 2026-12-22
 
-**Authored 2026-11-20, never booted.** Tencent Hunyuan Hy4 Flash, the 2026-11-20 open-weight release:
-220B total / 12B active multimodal MoE — 42 layers (1 dense + 41 LatentMoE, 512 routed experts of which
-16 fire, 1 shared), hybrid attention (12 sparse IndexPool + 30 sliding-window-512 layers, MLA with
-`kv_lora_rank` 512), 63.4B parameters of Engram n-gram tables in layers 1/11/21/31, SigLIP2-So400m
-vision tower (0.43B), a 5-layer DFly draft head (0.85B), 120,832 vocab, 1,048,576 positions,
-`hy_v4_flash` / `HYV4FlashForConditionalGeneration`, bf16, `gated: false`, revision `b2498eba…`.
-
-**Fit — four nodes, and only just.** 148 shards measure **440,521,065,214 B = 410.29 GiB**. At TP=4
-that is 102.57 GiB of weights per rank against a 109.52 GiB budget (0.90 × 121.69 GiB measured
-device); after ~3.05 GiB activation/CUDA-graph overhead and ~1.58 GiB of draft head, **~2.32 GiB
-remains for KV ≈ 51k tokens**. TP=2/TP=1 do not fit; TP=8 is past the six-node fleet and TP must divide
-32 heads, so 4 is the only shape. The card's 1M context (45.09 GiB of KV) is unreachable here. Engram
-host-offload is a null lever on GB10's unified pool. The FP8 sibling (`tencent/Hy4-flash-FP8`,
-267.36 GiB) is the cell that would breathe — not authored.
-
-**Engine — model-specific image.** Upstream vLLM main carries `vllm/models/hy_v4_flash/` and
-`recipes/models/tencent/Hy4-flash.yaml`; SGLang and transformers have no support. The fleet's pinned
-vLLM build is three months too old, so the arm pins `vllm/vllm-openai:hy4-flash@sha256:6b645bfb…`
-(arm64 child `sha256:5e2c1bad…`) with the vendor's shape: `--attention-backend FLASHMLA_SPARSE`,
-`--speculative-config {"num_speculative_tokens":5,"method":"dfly"}`, `--tool-call-parser hy_v4
---reasoning-parser hy_v4`, 8192 context / 4 sequences / one image per prompt. Engine support is
-inferred from upstream main plus the vendor recipe, not read out of the image filesystem — the first
-boot is also the engine test. `instrumented: false`.
-
-**Boot gate.** A quartet means `.31`–`.34`, which carry the production ds4 serve; this arm waits for
-an owner-declared TP4 window with the ring free. Then stage 410.29 GiB in the pool, carry the image to
-all four ranks with the same arm64 child id, and boot. `readiness.inference: false`.
-
-**License — settled (`#86`): the terms do not apply to our use, not a lane decision.** Tencent Hy
-License 1.0: Apache-2.0 plus §10 MaaS terms (§10.2 revenue > US$50M or > 100M MAU → separate written
-license; §10.3 internal-use exemption; §6 trademarks; §4(c) attribution; derivatives include
-quantized/pruned/merged weights). The owner ruled on 2026-11-20 that the license terms do not apply to
-our use case, so the license no longer blocks; the `zz-` prefix stands until a measured boot, not for
-license reasons.
+**Retired to [`attic/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml`](../../attic/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml) on 2026-12-22** ([manifest](../../attic/hy/ARMS-MANIFEST.md)): authored 2026-11-20 and never booted, it was superseded by the boot-verified NVFP4 TP=2 sibling (`zz-hy4-flash-220b-nvfp4-tp2-vllm`: 153.36 GiB, ladder c1 22.6 / c10 38.6 t/s, house 37/37, needle 3/3 at 262k). The BF16 arm's 410.29 GiB weights fit only a TP=4 quartet, with ~2.32 GiB left for ~51k tokens of KV, and a quartet would displace the production ds4 serve. License is Tencent Hy License 1.0, covered by the owner's 2026-11-20 ruling (`#86`) that the terms do not apply to our use; the full fit and engine notes are in the archived recipe and manifest.
 
 ## [zz-hy4-flash-220b-nvfp4-tp2-vllm](zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml)
 
@@ -174,6 +141,15 @@ command as the shipped `hy-mt3-30b-a3b-q4km-llamacpp` arm; only `container:` mov
 engine digest re-pin, not a new arm. The two builds now live in
 `ghcr.io/littlecedar/littlecedar-llamacpp` as `upstream-b80ec40-20261208` (`54a20333…`) and
 `upstream-b80ec40-20261210` (`c6eddf71…`). The `zz-llamacpp-cuda135-engine-bump` recipe is the standing boot vehicle and mirrors the shipped `hy-mt3-30b-a3b-q4km-llamacpp` arm's launch shape; the hy-mt3 row's cells are unchanged. ABBA pair on one node (a1/b1/b2/a2, two legs per side; 2 requests at c1 and 8 at c4, decision-lane d1-Omni-2B instrument): the candidate measured **C1 39.13 / C4 50.93 req/s** against the baseline's **36.71 / 51.55** — C1 **+6.6%** (outside the 5% band, favorable), C4 **−1.2%** (inside), per-cell accuracy **1.0** with 0 failed requests, both boots healthy and `oom_verdict: clean`, candidate TTR **13.3 s** (baseline TTR not captured). A separate candidate leg on another node read 43.72 / 52.51 req/s, consistent in direction but not part of the pair. No eval quality axes apply on this instrument. Receipts `rcpt-dce570310900` (baseline), `rcpt-ebb6af895eed` (paired candidate), `rcpt-7c4c4ce828bc` (second-node leg).
+
+## Attic index
+
+Retired arms live in [`attic/hy/`](../../attic/hy/) with their manifest:
+
+| file | what it holds |
+|---|---|
+| [`ARMS-MANIFEST.md`](../../attic/hy/ARMS-MANIFEST.md) | Manifest for retired Hy-lane arms |
+| [`zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml`](../../attic/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml) | Retired 2026-12-22 — Hy4-flash 220B BF16 TP=4 quartet arm, authored-never-booted, superseded by the NVFP4 TP=2 sibling |
 
 <!-- Links -->
 [tencent/Hy-MT3-30B-A3B-GGUF]: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF

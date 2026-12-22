@@ -176,3 +176,7 @@ It is the #1-ranked `explore` arm on that list (score 48.6).
 | `minicpm5-15b-a2.5b-q4k-mxfp4-q8-llamacpp.yaml` | llama.cpp (`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-e18d1b2-20261216`) | GGUF-only MiniCPM5-15B-A2.5B mixed Q4_K/MXFP4/Q8_0 quant sibling (8.41 GiB, 4.82 bpw); never booted | not measured (authored, unbooted) | — |
 
 *Archived 2026-12-18 under the recipe-conservation gate.*
+
+## Operator drain for retired zz probes (2026-12-22)
+
+- `recipes/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml` — boot-verified 2026-11-20 on `.30` on the reference transformers route (receipt `head:~/benchmarks/tp2-completion-20261120/sensenova-loop-9b/`), one chat completion; no serving measurement path (one request at a time, no batching, no paged KV). llama.cpp registers no `sensenova_loop`, vLLM PR #64832 and SGLang PR #47281 were unmerged. Retired 2026-12-22 to `attic/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml`; model `sensenova/SenseNova-Loop-9B` retained in the archive for provenance.
