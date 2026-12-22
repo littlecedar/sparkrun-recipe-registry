@@ -12,7 +12,7 @@
 # Build on an arm64 GB10 node; the build context is recipes/ds4 so the shared
 # flare-glp-proxy crate is used without copying:
 #   docker build -f recipes/muse/Dockerfile.flare-muse-glimmer \
-#     -t littlecedar-flare:muse-glimmer-1.5-v0.7.9 recipes/ds4
+#     -t littlecedar-flare:muse-glimmer-v0.7.9 recipes/ds4
 #
 # Not in this image: the Muse-Glimmer core, source checkpoint, assistant, and
 # GLP vector. The serving recipe resolves the signed core from the configured

@@ -93,6 +93,18 @@ The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [in
 * _Aneda and OEA cells are the 2026-11-23/24 5-run ladders; the measured builds and runs are in [`recipes/ds4/README.md`](recipes/ds4/README.md). The picom endpoint is keyless by default (`PICOM_AUTH=0`), and `PICOM_MAX_TOKENS=262144` is a reply's default and hard ceiling._
 * _The Flare weightless row's ladder is the 2026-12-19 t28 warm/preheated 1 GiB-cache c10 screen on the unsteered name; the default `-weightless` recipe sets 16 GiB row cache, `kv_cache_limit: 8388608` and `max_num_seqs: 16` for desktop-full hosts, while `-debloat-safe` keeps 20 GiB and `kv_cache_limit: 10485760`; neither has a decode ladder yet. The Size cells are the ~78.7 GiB loaded weights plus the Engram row cache shown in each row; the deterministic profiling evidence is in [`recipes/ds4/FLARE-ENGRAM-CACHE-PROFILE.md`](recipes/ds4/FLARE-ENGRAM-CACHE-PROFILE.md)._
 
+## Muse Glimmer
+
+Lane doc: [`recipes/muse/README.md`](recipes/muse/README.md).
+
+The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [install and enable it](recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md).
+
+| Recipe                                          | Flags  | C1 t/s | C2 t/s | C5 t/s | C10 t/s | Size | Mem% | TP | Model Cards                                     |
+|:------------------------------------------------|:-------|-------:|-------:|-------:|--------:|------|-----:|---:|:------------------------------------------------|
+| muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless | 🚚👀🧠🦾🔧📜 |      — |      — |      — |       — |    — |    — | 1  | [Model][meta-models/Muse-Glimmer-1.5-30B-NVFP4] |
+
+* _The Muse Glimmer arm publishes the signed TP=1 GLP core and digest-pinned serving image; a GB10 dual-name boot, protocol checks, and decode/quality measurements have not been run yet. The speed, size, and memory cells are therefore `—`. `📜` marks the gated GLP vector repository and private core access._
+
 ## Ornith 1.5
 
 Lane doc: [`recipes/ornith/README.md`](recipes/ornith/README.md).
@@ -365,6 +377,7 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [unsloth/flint-GGUF]: https://huggingface.co/unsloth/flint-GGUF
 [JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF]: https://huggingface.co/JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF
 [meta-models/Muse-Glimmer-30B-GGUF]: https://huggingface.co/meta-models/Muse-Glimmer-30B-GGUF
+[meta-models/Muse-Glimmer-1.5-30B-NVFP4]: https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4
 [jialinyyzz/humanizer-GGUF]: https://huggingface.co/jialinyyzz/humanizer-GGUF
 [fishaudio/drama-3]: https://huggingface.co/fishaudio/drama-3
 [hexgrad/Kokoro-82M]: https://huggingface.co/hexgrad/Kokoro-82M

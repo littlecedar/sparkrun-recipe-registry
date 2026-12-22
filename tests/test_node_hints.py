@@ -41,7 +41,6 @@ EXEMPT = {
     # launch, so a rank hint would misdescribe it.
     "recipes/media/drama-3-35b-a3b-fp8-vllm-omni-tts.yaml": "vllm-omni stage pipeline",
     "recipes/media/qwen-image-2.1-turbo-7b-bf16-vllm-omni.yaml": "vllm-omni stage pipeline",
-    "recipes/media/zz-minimax-h3-fl2va-t2va-sglang.yaml": "sglang diffusion stages",
     # Picom: the engine runs TP=4 itself and the vllm runtime reads the key as
     # a torch contract; setting it appends --nnodes/--node-rank and makes the
     # native path wait on a rendezvous port the engine never binds.

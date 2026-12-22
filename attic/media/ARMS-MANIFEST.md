@@ -36,6 +36,22 @@ arm on that list.
 
 *Archived 2026-12-17 under the recipe-conservation gate.*
 
+## Ranked retirement for the Muse-Glimmer Flare arm (2026-12-22)
+
+Ranked list `tools/retire-select.py --json --now 2026-12-22T22:58:24Z --base fa39dfb1`
+(base `fa39dfb160cea441617c8f0b090b6cda4c0b7f39`, list digest
+`2884d1830a2dee923c1271df02c5e1edc2b6ec76232d3b5b5d093d6cfc0d8d6b`), retired as
+the paired conservation retirement for the new Muse-Glimmer 1.5 30B NVFP4 TP=1 arm.
+It is the top-ranked arm overall on that list: **#1** · score **51.9** · evidence
+`2026-12-11T16:17:19.822845Z` · verdict **failed** (`measured=False`, autofactory
+receipt `item-00317e6a65e0/run-306bfadf2d07`) · model GB `0.0` · family MiniMax-H3.
+
+| file | runtime | what it is | measured cell | receipt |
+|---|---|---|---|---|
+| `zz-minimax-h3-fl2va-t2va-sglang.yaml` | SGLang 1.0.0-cu130 (`lmsysorg/sglang:v1.0.0-cu130`) | MiniMax-H3 single-node t2va/fl2va video+audio arm (territorial licence, non-US deployment only): AdaLN-pruned FP8 DiT + NVFP4-AWQ Qwen3-VL-32B text encoder + fp16 visual / fp32 audio VAE | booted 2026-12-02: TTR 675 s (warmup incl.), one t2va clip (1344×768, 4.46 s, 4 steps) in **200 s** at **46.6 GiB peak** | `head:~/benchmarks/minimax-rewrite-20261202/` |
+
+*Archived 2026-12-22 under the recipe-conservation gate.*
+
 ## Operator drain for retired zz probes (2026-12-22)
 
 - `recipes/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml` — probe of the shipped Qwen-Image arm's native `sigmas` path (same image and checkpoint as `qwen-image-2.1-turbo-7b-bf16-diffusers-script.yaml`; 4-step cell **6.365 s** on the launcher's native schedule, receipt `head:~/benchmarks/vllm-032-20261022/qwen-image/`). Retired 2026-12-22 as a duplicate/no-longer-relevant probe once the native path became the launcher's sole schedule; model `Qwen/Qwen-Image-2.1-Turbo` stays cited by the shipped arm.

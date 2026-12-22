@@ -127,7 +127,7 @@ not a silent skip (`src/engine/model/glp.h:345-357`).
 The shipped vector is GLP-27: 27 directions over layers 11-37, spec 3, file alpha 3.5,
 served at alpha 2.0. The older GLP-39 vector (39 directions, layers 1-39, alpha 0.75) is
 what the `glp-vector-stage` README's first paragraph still describes; `run.sh` pins GLP-27
-and is the truth (`recipes/ds4/mods/glp-vector-stage/run.sh:42-45`).
+and is the truth (`mods/glp-vector-stage/run.sh:42-45`).
 
 ### 2.3 Protocol v2
 
@@ -177,7 +177,7 @@ Any failure is a `glp.refused` record and an exit 2 before the serve starts
 (`src/engine/server/main.cpp:661-675`). The engine never serves the stock model under the
 steered name. The staging mod adds the file-level half: it resolves the vector in the hub
 cache, verifies its sha256, and fails the launch naming both digests when the bytes differ
-(`recipes/ds4/mods/glp-vector-stage/run.sh:40-47`).
+(`mods/glp-vector-stage/run.sh:40-47`).
 
 The per-request refusal chain is ordered: boot refuses an unreadable or inexact file; the
 protocol version refuses an old engine or front-end; a submit with `steer = 1` on an engine
@@ -677,7 +677,7 @@ The shipped vector is GLP-27, derived against the checkpoint revision the recipe
 is in section 2.5; the two-name contract, the steering math and the protocol are in
 `recipes/ds4/README.md:3060-3116`. The vector is staged by `mods/glp-vector-stage`, which
 verifies the published sha256 and fails the launch rather than serve unsteered
-(`recipes/ds4/mods/glp-vector-stage/README.md:32-37`). The 2026-11-29 60-prompt polarity set
+(`mods/glp-vector-stage/README.md:32-37`). The 2026-11-29 60-prompt polarity set
 at alpha 2.0 read 8 refused stock, 0 steered, the same 8 ids moved; upstream's weaponize32
 ladder reads 20/32 stock and 8/32 at alpha 2.0 (`recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml:69-71`).
 
@@ -719,7 +719,7 @@ from what one side adds.
 | Structured logging | `event=` records on the engine, front, vision, launcher and mods | `src/engine/common/log.h:77-95`; `aneda-structured-logging.patch` |
 | Tree rename | `ds41f-4xgx10-switchless/` to `src/`, build root `/aneda` | `Dockerfile.aneda-ds41f:41-51`, `:115-133` |
 | Toolchain | CUDA 13.5.0, tokio 1.53.3, Rust 1.90.0 | `Dockerfile.aneda-ds41f:35-37`, `:55` |
-| Vector staging | `glp-vector-stage` resolves, verifies and stages the GGUF | `recipes/ds4/mods/glp-vector-stage/run.sh` |
+| Vector staging | `glp-vector-stage` resolves, verifies and stages the GGUF | `mods/glp-vector-stage/run.sh` |
 | Weightless alias | the second served name and its projection | `recipes/ds4/README.md:3078-3116` |
 | Launcher extras | `logprefix.py`, `staging_record.py`, `stallprobe.py` | `recipes/ds4/mods/aneda-launcher/` |
 
@@ -836,7 +836,7 @@ and this 1017 pair stays the shipped production arm.
   contract, the steering math, the GLP-27 boot, the OEA twin and the ratchet).
 - Launcher: `recipes/ds4/mods/aneda-launcher/README.md` (the tail exchange, artifacts, knobs,
   log records, the RDMA gate and the dead-serve postmortem).
-- Vector staging: `recipes/ds4/mods/glp-vector-stage/README.md` and `run.sh` (GLP-27 at
+- Vector staging: `mods/glp-vector-stage/README.md` and `run.sh` (GLP-27 at
   `b16335ab`, sha256 `24e97d41...442e`).
 - Engine source at `ef5a3a3`: `src/engine/server/main.cpp` (parser and post-parse defaults),
   `src/engine/model/glp.h` (the reader, the arithmetic and the refusals),

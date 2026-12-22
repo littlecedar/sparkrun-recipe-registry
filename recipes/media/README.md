@@ -9,8 +9,8 @@ or whose job is to transform text rather than answer — lives here. Everything 
 The lane's recipe count is derived by `tools/doc-census.py` rather than restated here; the arms
 group as measured arms (drama TTS, Kokoro TTS, phonon TTS, Qwen-Image on both routes, LTX-2.5,
 humanizer Q6_K, Kromoss image, and the Unlimited-SVG BF16 image-to-SVG control), probe/draft arms
-(`zz-minimax-h3` in its TP=1 shape, `zz-inworld-voice-isolator-gpu-script`),
-the archived pyannote diarizer and the retired Qwen-Image 4-step probe, and authored-not-booted arms — eval-only
+(`zz-inworld-voice-isolator-gpu-script`), the archived `zz-minimax-h3` TP=1/TP=4 probes,
+the archived pyannote diarizer, the retired Qwen-Image 4-step probe, and authored-not-booted arms — eval-only
 (`idol-1.8b-bf16-3dgs-script`, image to 3D Gaussian splats, 2026-11-08 — see its prerequisites; and
 `viggle-remake-h3-lora-v2v-comfyui-script`, MiniMax-H3 video remake through ComfyUI, 2026-11-16),
 license-clean (`moss-image-sft-5b-bf16-diffusers-script`, the vendor MOSS-Image pair's serving
@@ -771,7 +771,9 @@ fps unless noted. Receipt `~/benchmarks/ltx25-20261018/REPORT.md`.
   sampler step 12 s, cold tiled VAE decode 82.7 s vs 43.5 s warm). It decodes to the same frame hash
   as the resident-model seed-42 rep — content is seed-deterministic, the h264 mux is not.
 
-## [zz-minimax-h3-fl2va-t2va-sglang](zz-minimax-h3-fl2va-t2va-sglang.yaml)
+## [zz-minimax-h3-fl2va-t2va-sglang](../../attic/media/zz-minimax-h3-fl2va-t2va-sglang.yaml)
+
+**Retired to [`attic/media/`](../../attic/media/ARMS-MANIFEST.md) 2026-12-22** as the #1 ranked conservation retirement for the Muse-Glimmer 1.5 30B NVFP4 TP=1 arm; the measurement below stays as provenance.
 
 SGLang diffusion · **1 node** · **booted 2026-12-02 on `lmsysorg/sglang:v1.0.0-cu130`** — TTR 675 s
 (warmup included), one t2va request `completed` in 200 s. Not a cell: 4 denoise steps, one seed.
@@ -1207,6 +1209,7 @@ Retired media arms live in [`attic/media/`](../../attic/media/) with their manif
 | file | what it holds |
 |---|---|
 | [`zz-minimax-h3-fl2va-t2va-tp4-sglang.yaml`](../../attic/media/zz-minimax-h3-fl2va-t2va-tp4-sglang.yaml) | Retired 2026-11-19 — the four-rank TP=4 video probe; measured negative (deadlock in the first distributed video request) |
+| [`zz-minimax-h3-fl2va-t2va-sglang.yaml`](../../attic/media/zz-minimax-h3-fl2va-t2va-sglang.yaml) | Retired 2026-12-22 — top-ranked conservation retirement for the Muse-Glimmer TP=1 arm; single-node t2va/fl2va video+audio arm, booted 2026-12-02 at 46.6 GiB peak |
 | [`zz-pyannote-community-1-diarization-cpu.yaml`](../../attic/media/zz-pyannote-community-1-diarization-cpu.yaml) | Retired 2026-12-17 — CPU speaker-diarization instrument; ranked conservation retirement |
 | [`zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml`](../../attic/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml) | Retired 2026-12-22 — probe of the shipped Qwen-Image arm's native `sigmas` path; 4-step cell 6.365 s, duplicate/no-longer-relevant |
 
@@ -1252,7 +1255,7 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 * _The **Audio8** row is an **authored arm, not a booted one** (2026-11-22): a 0.6B DualAR TTS with a bundled 44.1 kHz codec, served by the repo's own custom Transformers code under a staged venv — the card's ceiling is `transformers<5`, so it cannot ride the sibling diffusers arms' 5.x venv. 2.39GB is `model.safetensors` 1.20 + `codec.pth` 1.35. Apache-2.0 and ungated, so no `📜`; `🤏` is the 0.6B body. The lane's TTS contract is `POST /v1/audio/speech`, and no RTF, wav round-trip or WER is measured. Lane section [`recipes/media/README.md`](recipes/media/README.md#audio8-realistic-air-06b-bf16-transformers-tts)._
 * _The **Idol** row is an **authored arm, not a booted one** (2026-11-08): the recipe, the SDK-staging mod and the one-shot trial shape exist and `sparkrun recipe validate` clean, but no number in the row is measured — the task-rate and Mem% cells are `—` and `3.08GB` is the repo's five weight files (the two gated encoders add **3.70 GB** on disk: DINOv3 `model.safetensors` 3.36 GB + FLUX.2 `vae/` 336 MB). The card's **7.2 GB peak** and every benchmark cell are its own 1 × H100 measurements — no GB10 row exists. **Not booted for two external reasons:** the two gated encoders are not staged — read on the head 2026-11-08, each pool repo holds only `refs/main` and no `snapshots/` directory, which matches the account probe (`/raw/main/config.json` answers **403** for both) — and the fleet window belongs to the campaign. The idol weights themselves are staged and byte-complete (snapshot `2731c2291f…`, 3.08 GB). The arm is runnable once a node is free: TP=1 by construction. Lane section [`recipes/media/README.md`](recipes/media/README.md#idol-18b-bf16-3dgs-script)._
 * _The **Qwen-Image vLLM-OMNI** row is the Diffusers row's checkpoint (`fc13ba19…`, CFG=1, 8-step) on the engine that ships its own `QwenImage21Pipeline`: **8.610–8.704 s warm** at 1024² against the Diffusers route's 11.3–11.4 s (11.0 s first request of a boot), 10/10 PNGs byte-identical, TTR 251 s cold / 209 s warm — but the step knob is inert there (4/8/12 steps identical) and the OMNI route misses the two-ink prompt (6 hue families where the Diffusers arm renders two). Receipt `~/benchmarks/omni-qwen-image-20261022/`; lane section [`recipes/media/README.md`](recipes/media/README.md#qwen-image-21-turbo-7b-bf16-vllm-omni)._
-* _Not indexed yet: `zz-minimax-h3` (t2va, booted 2026-12-02; see its lane section). The `zz-qwen-image-…-4step` probe is retired in `attic/media/`. No row is given to an arm with no receipt unless the row carries no measured cell and says why (the Idol row above is that case: authored and registered, not booted)._
+* _No unindexed probe remains: both the archived `zz-minimax-h3` record and the retired `zz-qwen-image-…-4step` probe are under `attic/media/`. No row is given to an arm with no receipt unless the row carries no measured cell and says why (the Idol row above is that case: authored and registered, not booted)._
 
 **Measured 2026-12-08 on one DGX Spark (receipt `rcpt-e26637b82800`):** the image-to-SVG route with the DeepSeek-OCR patch answered 1/1 task with a format-valid 1,196 B SVG in 18.54 s (0.0539 img/s), TTR 146.5 s, OOM clean. Two earlier runs on the text-to-SVG route were format-rejected (SVG fragments with no `<svg>` root) and are unmeasured. Quality is format validity only; no fidelity score against the source image has been recorded.
 

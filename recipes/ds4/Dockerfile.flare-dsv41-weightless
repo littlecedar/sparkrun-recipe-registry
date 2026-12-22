@@ -19,7 +19,7 @@
 # directory core tree there, and serves its model.safetensors directly
 # (production trust under /cache/runtime/flare/trust); the GLP vector is staged
 # under /cache/runtime/glp/.
-# See recipes/ds4/mods/flare-glp-launcher/README.md for Ignition export and join
+# See mods/flare-glp-launcher/README.md for Ignition export and join
 # commands.
 # ===========================================================================
 
