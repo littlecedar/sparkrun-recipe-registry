@@ -486,10 +486,17 @@ def clear_orphan_lease(db: Any, finding: Finding, snapshot: dict[str, Any]) -> R
         return _refuse("clear_orphan_lease", f"lease {lease_id} is not held")
     if str(lease.get("purpose") or "") == "fence":
         return _refuse("clear_orphan_lease", f"lease {lease_id} is a fence; never cleared")
-    if reason == "expired_held" and str(lease.get("workload") or "").strip():
-        return _refuse(
-            "clear_orphan_lease", f"lease {lease_id} carries workload {lease.get('workload')!r}"
-        )
+    if reason == "expired_held":
+        workload = str(lease.get("workload") or "").strip()
+        if workload:
+            return _refuse(
+                "clear_orphan_lease", f"lease {lease_id} carries workload {workload!r}"
+            )
+        if lease.get("launch_meta"):
+            return _refuse(
+                "clear_orphan_lease",
+                f"lease {lease_id} carries launch identity; use the verified reaper",
+            )
     db.release_lease(
         lease_id,
         actor="watch",

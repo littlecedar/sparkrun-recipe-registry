@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 import logging
 from pathlib import Path
 import re
+import threading
 import time
 import traceback
 from typing import Any, Callable, Mapping
@@ -86,6 +87,70 @@ from autofactory.ssh import SSHTransport
 
 
 LOGGER = logging.getLogger(__name__)
+
+_LEASE_HEARTBEAT_MAX_S = 60.0
+
+
+class _LeaseKeepalive:
+    """Renew a held lease in the background while one benchmark leg runs.
+
+    A multi-leg ABBA benchmark can outlive the lease TTL. Without renewal the
+    supervisor/watch reapers release the lease mid-stage, and the next leg's
+    launch record raises ConflictError against the already-released lease.
+    """
+
+    def __init__(
+        self,
+        db: FactoryDB,
+        lease_manager: LeaseManager,
+        lease: Lease,
+        *,
+        ttl_s: float,
+    ) -> None:
+        self._db = db
+        self._lease_manager = lease_manager
+        self._lease = lease
+        self._ttl_s = float(ttl_s)
+        self._holder = str(getattr(lease, "holder", "") or "") or None
+        self._interval_s = max(0.01, min(_LEASE_HEARTBEAT_MAX_S, self._ttl_s / 3.0))
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self) -> "_LeaseKeepalive":
+        if self._ttl_s <= 0.0:
+            return self
+        thread = threading.Thread(
+            target=self._run,
+            name=f"lease-heartbeat-{self._lease.id}",
+            daemon=True,
+        )
+        thread.start()
+        self._thread = thread
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=5.0)
+
+    def _run(self) -> None:
+        try:
+            while not self._stop.wait(self._interval_s):
+                try:
+                    self._lease_manager.heartbeat(
+                        self._lease.id,
+                        ttl_s=self._ttl_s,
+                        expected_holder=self._holder,
+                    )
+                except ConflictError as exc:
+                    LOGGER.info("lease %s heartbeat stopped: %s", self._lease.id, exc)
+                    return
+                except Exception as exc:  # noqa: BLE001 - transient DB errors retry next tick
+                    LOGGER.warning("lease %s heartbeat failed: %s", self._lease.id, exc)
+        finally:
+            self._db.close_thread_connection()
+
 
 LANE_KIND_MAP: dict[str, str] = {
     "embed": "pooling",
@@ -750,7 +815,8 @@ def run_perf_stage(
             on_teardown=lambda: db.set_stage_run_finalizing(run.id, True, actor=actor),
             logs_url=logs_url,
         )
-        return executor.execute(req), tp, ql
+        with _LeaseKeepalive(db, lease_manager, lease, ttl_s=lease_ttl_s):
+            return executor.execute(req), tp, ql
 
     # A re-pin's ship card needs a baseline measured in the SAME window as the new
     # pin: one host, one lease, four boots in ABBA order. Anything else (a prior

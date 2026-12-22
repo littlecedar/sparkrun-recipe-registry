@@ -270,6 +270,9 @@ class DetectorFixtures(unittest.TestCase):
         # Mutation: expiry alone is not an orphan while a workload is recorded.
         expired = dict(lease, expires_at=NOW - 60, workload="sparkrun task 123")
         self.assertEqual(orphan_lease(snapshot(items=[item()], leases=[expired])), [])
+        # Nor while a launch identity is recorded: only the verified reaper may release it.
+        launched = dict(lease, expires_at=NOW - 60, launch_meta={"sparkrun_task_id": "live"})
+        self.assertEqual(orphan_lease(snapshot(items=[item()], leases=[launched])), [])
 
     def test_stray_pause(self):
         self.assertEqual(stray_pause(snapshot()), [])
@@ -1903,6 +1906,22 @@ class RepairTests(_DBTestCase):
         self.assertFalse(refused.applied)
         self.assertIn("workload", refused.refusal)
         self.assertEqual(self.db.list_leases()[0].released_at, "")
+        launched = self.db.create_lease(
+            lease_id="lease-launched", item_id=item.id, holder="worker",
+            purpose=LeasePurpose.BENCHMARK, node_ids=["node-32"],
+            expires_at=time.time() + 600,
+            launch_meta={"sparkrun_task_id": "live"},
+        )
+        launched_finding = self._finding(
+            "orphan_lease",
+            {"lease_id": launched.id, "reason": "expired_held"},
+        )
+        launched_refused = repairs.clear_orphan_lease(
+            self.db, launched_finding, self._snapshot()
+        )
+        self.assertFalse(launched_refused.applied)
+        self.assertIn("launch identity", launched_refused.refusal)
+        self.assertEqual(self.db.get_lease(launched.id).released_at, "")
         # A terminal item is provable orphan evidence.
         self.db.reassess_item(
             item.id, stage=Stage.DONE, status=ItemStatus.DONE, actor="test",

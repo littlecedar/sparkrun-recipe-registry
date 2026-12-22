@@ -65,6 +65,7 @@ from autofactory.pipeline.merge import (
     repair_batch_members,
     repair_class,
     repair_effectiveness,
+    seed_repair_head,
     repair_member_numbers,
     repair_supersession,
     run_merge_stage,
@@ -2903,6 +2904,10 @@ def _apply_verifying(
                         detail=_repair_supersession_detail(superseded),
                         exec_status="superseded",
                     )
+                # Cards created while the PR was armed in the merge queue
+                # recorded the baseline as merge.armed_head; backfill it from
+                # the linked merge card before judging the repair.
+                item = seed_repair_head(db, item, actor=actor)
                 # Checks can finish while the verifying turn runs; re-probe
                 # once at apply time so the guard judges live PR state, not
                 # the dispatch-time snapshot. A missing probe fails closed.
