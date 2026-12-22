@@ -2989,6 +2989,29 @@ def receipt_card(receipt: dict[str, Any], *, item_title: str = "") -> dict[str, 
             "text": f"{state}: boot {receipt.get('boot_verdict') or 'unknown'}, OOM {receipt.get('oom_verdict') or 'unknown'}.",
         }
     ]
+    throughput = receipt.get("throughput") if isinstance(receipt.get("throughput"), dict) else {}
+    if throughput and (
+        throughput.get("timed_out")
+        or throughput.get("terminal")
+        or throughput.get("remote_cleanup_state")
+        or throughput.get("transport_error")
+    ):
+        timeout_parts = [
+            "Benchmark timed out"
+            if throughput.get("timed_out")
+            else "Benchmark terminal failure"
+        ]
+        if throughput.get("transport_error"):
+            timeout_parts.append(str(throughput["transport_error"]))
+        if throughput.get("remote_cleanup_state"):
+            timeout_parts.append(f"remote cleanup {throughput['remote_cleanup_state']}")
+        if throughput.get("remote_cleanup_detail"):
+            timeout_parts.append(str(throughput["remote_cleanup_detail"]))
+        if throughput.get("detail"):
+            timeout_parts.append(str(throughput["detail"]))
+        timeout_text = "; ".join(timeout_parts)
+        fields.append(field("Timeout", timeout_text))
+        summary.append({"label": "Timeout", "text": timeout_text})
     evidence = []
     receipt_id = str(receipt.get("id") or "")
     if receipt.get("receipt_dir"):

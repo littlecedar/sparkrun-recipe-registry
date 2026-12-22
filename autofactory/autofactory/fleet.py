@@ -18,7 +18,13 @@ from typing import Any
 from .config import FleetConfig, NodeConfig
 from .db import FactoryDB
 from .models import AutofactoryError, utc_now_iso
-from .ssh import SSHResult, SSHTransport
+from .ssh import (
+    CONFIRMED_CLEANUP_STATES,
+    SSHResult,
+    SSHTransport,
+    build_stop_pgid_script as _ssh_build_stop_pgid_script,
+    parse_pgid_stop_output,
+)
 
 CONTAINER_NAME_RE = re.compile(
     r"^sparkrun_(?P<task>[A-Za-z0-9][A-Za-z0-9_.-]*)_(?:solo|node_\d+)$"
@@ -1403,108 +1409,35 @@ def build_stop_pgid_script(
     start_file: str = "launch.start",
     term_wait_steps: int = 25,
     kill_wait_steps: int = 15,
+    missing_state: str = "no_stage_dir",
+    remove_marker_dir: bool = False,
 ) -> str:
-    """Build a POSIX shell script to TERM -> KILL an isolated process group and verify exit."""
-    dir_q = shlex.quote(remote_dir)
-    pgid_q = shlex.quote(pgid_file)
-    pid_q = shlex.quote(pid_fallback_file)
-    boot_q = shlex.quote(boot_file)
-    start_q = shlex.quote(start_file)
-    return (
-        f"d={dir_q}\n"
-        'if [ ! -d "$d" ]; then echo "STATE=no_stage_dir"; exit 0; fi\n'
-        f'pgid=$(cat "$d"/{pgid_q} 2>/dev/null || cat "$d"/{pid_q} 2>/dev/null || true)\n'
-        'case "$pgid" in ""|*[!0-9]*|0) echo "STATE=no_pid"; exit 0 ;; esac\n'
-        'echo "PGID=$pgid"\n'
-        f'saved_boot=$(cat "$d"/{boot_q} 2>/dev/null || true)\n'
-        'cur_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)\n'
-        'if [ -n "$saved_boot" ] && [ -n "$cur_boot" ] && [ "$saved_boot" != "$cur_boot" ]; then\n'
-        '  echo "STATE=boot_mismatch"\n'
-        "  exit 0\n"
-        "fi\n"
-        f'saved_start=$(cat "$d"/{start_q} 2>/dev/null || true)\n'
-        'if [ -n "$saved_start" ] && [ -r "/proc/$pgid/stat" ]; then\n'
-        '  cur_start=$(awk \'{sub(/^.*\\) /, ""); print $20}\' "/proc/$pgid/stat" 2>/dev/null || true)\n'
-        '  if [ -n "$cur_start" ] && [ "$cur_start" != "$saved_start" ]; then\n'
-        '    echo "STATE=pid_reused"\n'
-        "    exit 0\n"
-        "  fi\n"
-        "fi\n"
-        'if ! kill -0 -"$pgid" 2>/dev/null; then\n'
-        '  echo "STATE=already_gone"\n'
-        "  exit 0\n"
-        "fi\n"
-        'kill -TERM -"$pgid" 2>/dev/null || true\n'
-        "i=0\n"
-        f'while [ "$i" -lt {int(term_wait_steps)} ]; do\n'
-        '  if ! kill -0 -"$pgid" 2>/dev/null; then\n'
-        '    echo "STATE=terminated"\n'
-        "    exit 0\n"
-        "  fi\n"
-        "  sleep 0.2\n"
-        "  i=$((i + 1))\n"
-        "done\n"
-        'kill -KILL -"$pgid" 2>/dev/null || true\n'
-        "i=0\n"
-        f'while [ "$i" -lt {int(kill_wait_steps)} ]; do\n'
-        '  if ! kill -0 -"$pgid" 2>/dev/null; then\n'
-        '    echo "STATE=killed"\n'
-        "    exit 0\n"
-        "  fi\n"
-        "  sleep 0.2\n"
-        "  i=$((i + 1))\n"
-        "done\n"
-        'if ! kill -0 -"$pgid" 2>/dev/null; then\n'
-        '  echo "STATE=killed"\n'
-        "  exit 0\n"
-        "fi\n"
-        'echo "STATE=alive"\n'
-        "exit 1\n"
+    """Thin wrapper over :func:`autofactory.ssh.build_stop_pgid_script`."""
+    return _ssh_build_stop_pgid_script(
+        remote_dir,
+        pgid_file=pgid_file,
+        pid_fallback_file=pid_fallback_file,
+        boot_file=boot_file,
+        start_file=start_file,
+        term_wait_steps=term_wait_steps,
+        kill_wait_steps=kill_wait_steps,
+        missing_state=missing_state,
+        remove_marker_dir=remove_marker_dir,
     )
 
 
 def parse_launcher_stop_output(res: SSHResult) -> LauncherStopResult:
     """Parse stdout/exit of :func:`build_stop_pgid_script` fail-closed."""
-    if res.no_probe:
-        return LauncherStopResult(
-            stopped=False,
-            state="no_probe",
-            detail=res.transport_error or "ssh no_probe stopping launcher",
-        )
-    state = ""
-    pgid: int | None = None
-    for raw in res.stdout.splitlines():
-        line = raw.strip()
-        if line.startswith("STATE="):
-            state = line[len("STATE=") :].strip()
-        elif line.startswith("PGID="):
-            raw_pgid = line[len("PGID=") :].strip()
-            if raw_pgid.isdigit():
-                pgid = int(raw_pgid)
-    ok_states = {
-        "already_gone",
-        "terminated",
-        "killed",
-        "no_pid",
-        "no_stage_dir",
-        "boot_mismatch",
-        "pid_reused",
-    }
-    if state in ok_states and res.returncode == 0:
-        return LauncherStopResult(stopped=True, state=state, pgid=pgid)
-    if state == "alive":
-        return LauncherStopResult(
-            stopped=False,
-            state="alive",
-            pgid=pgid,
-            detail=f"launcher process group {pgid} survived TERM and KILL",
-        )
-    detail = (res.stderr or res.stdout).strip()[:200] or f"rc={res.returncode}"
+    parsed = parse_pgid_stop_output(
+        res,
+        label="launcher",
+        ok_states=CONFIRMED_CLEANUP_STATES | {"no_stage_dir"},
+    )
     return LauncherStopResult(
-        stopped=False,
-        state=state or "unverified",
-        pgid=pgid,
-        detail=f"launcher stop unverified (state={state or 'missing'}): {detail}",
+        stopped=parsed.stopped,
+        state=parsed.state,
+        pgid=parsed.pgid,
+        detail=parsed.detail,
     )
 
 

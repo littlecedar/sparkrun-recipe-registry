@@ -19,7 +19,7 @@ import subprocess
 import tarfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterator, Protocol, runtime_checkable
 
@@ -50,6 +50,8 @@ class SSHResult:
     transport_error: str = ""
     timed_out: bool = False
     duration_s: float = 0.0
+    remote_cleanup_state: str = ""
+    remote_cleanup_detail: str = ""
 
     @property
     def no_probe(self) -> bool:
@@ -60,6 +62,255 @@ class SSHResult:
     def ok(self) -> bool:
         """True only when transport succeeded and the remote command exited 0."""
         return not self.no_probe and self.returncode == 0
+
+
+# PGID stop states that prove no owned process in the recorded group can still
+# be running. ``alive``, an empty state, and any transport failure are
+# unconfirmed: callers must fail closed instead of assuming cleanup.
+CONFIRMED_CLEANUP_STATES = frozenset(
+    {
+        "already_gone",
+        "no_pid",
+        "no_marker",
+        "terminated",
+        "killed",
+        "boot_mismatch",
+        "pid_reused",
+    }
+)
+
+
+def cleanup_confirmed(state: str) -> bool:
+    """True only for a stop state that proves the recorded process group is gone."""
+    return str(state or "").strip() in CONFIRMED_CLEANUP_STATES
+
+
+@dataclass(frozen=True)
+class PgidStopResult:
+    """Outcome of TERM -> KILL verification for a recorded process group."""
+
+    stopped: bool
+    state: str
+    pgid: int | None = None
+    detail: str = ""
+
+
+def _confirmed_stop_state(state: str) -> str:
+    return (
+        f'echo "STATE={state}"\n'
+        'if [ "$clean" = 1 ]; then rm -rf -- "$d"; fi\n'
+        "exit 0\n"
+    )
+
+
+def build_stop_pgid_script(
+    remote_dir: str,
+    *,
+    pgid_file: str = "launch.pgid",
+    pid_fallback_file: str = "launch.pid",
+    boot_file: str = "launch.boot",
+    start_file: str = "launch.start",
+    term_wait_steps: int = 25,
+    kill_wait_steps: int = 15,
+    missing_state: str = "no_stage_dir",
+    remove_marker_dir: bool = False,
+) -> str:
+    """Build a POSIX shell script to TERM -> KILL an isolated process group and verify exit.
+
+    The script validates the recorded boot id and process starttime before
+    signalling anything, so a recycled PID or a rebooted host is reported as
+    ``pid_reused``/``boot_mismatch`` instead of killing an unrelated process.
+    """
+    dir_q = shlex.quote(remote_dir)
+    pgid_q = shlex.quote(pgid_file)
+    pid_q = shlex.quote(pid_fallback_file)
+    boot_q = shlex.quote(boot_file)
+    start_q = shlex.quote(start_file)
+    clean = "1" if remove_marker_dir else "0"
+    return (
+        f"d={dir_q}\n"
+        f"clean={clean}\n"
+        'if [ ! -d "$d" ]; then '
+        f"# legacy STATE=no_stage_dir spells the same absent marker directory\n"
+        f"{_confirmed_stop_state(missing_state)}"
+        "fi\n"
+        f'pgid=$(cat "$d"/{pgid_q} 2>/dev/null || cat "$d"/{pid_q} 2>/dev/null || true)\n'
+        'case "$pgid" in ""|*[!0-9]*|0) '
+        f"{_confirmed_stop_state('no_pid')}"
+        ";; esac\n"
+        'echo "PGID=$pgid"\n'
+        f'saved_boot=$(cat "$d"/{boot_q} 2>/dev/null || true)\n'
+        'cur_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)\n'
+        'if [ -n "$saved_boot" ] && [ -n "$cur_boot" ] && [ "$saved_boot" != "$cur_boot" ]; then\n'
+        f"  {_confirmed_stop_state('boot_mismatch')}"
+        "fi\n"
+        f'saved_start=$(cat "$d"/{start_q} 2>/dev/null || true)\n'
+        'if [ -n "$saved_start" ] && [ -r "/proc/$pgid/stat" ]; then\n'
+        '  cur_start=$(awk \'{sub(/^.*\\) /, ""); print $20}\' "/proc/$pgid/stat" 2>/dev/null || true)\n'
+        '  if [ -n "$cur_start" ] && [ "$cur_start" != "$saved_start" ]; then\n'
+        f"    {_confirmed_stop_state('pid_reused')}"
+        "  fi\n"
+        "fi\n"
+        'if ! kill -0 -"$pgid" 2>/dev/null; then\n'
+        f"  {_confirmed_stop_state('already_gone')}"
+        "fi\n"
+        'kill -TERM -"$pgid" 2>/dev/null || true\n'
+        "i=0\n"
+        f'while [ "$i" -lt {int(term_wait_steps)} ]; do\n'
+        '  if ! kill -0 -"$pgid" 2>/dev/null; then\n'
+        f"    {_confirmed_stop_state('terminated')}"
+        "  fi\n"
+        "  sleep 0.2\n"
+        "  i=$((i + 1))\n"
+        "done\n"
+        'kill -KILL -"$pgid" 2>/dev/null || true\n'
+        "i=0\n"
+        f'while [ "$i" -lt {int(kill_wait_steps)} ]; do\n'
+        '  if ! kill -0 -"$pgid" 2>/dev/null; then\n'
+        f"    {_confirmed_stop_state('killed')}"
+        "  fi\n"
+        "  sleep 0.2\n"
+        "  i=$((i + 1))\n"
+        "done\n"
+        'if ! kill -0 -"$pgid" 2>/dev/null; then\n'
+        f"  {_confirmed_stop_state('killed')}"
+        "fi\n"
+        'echo "STATE=alive"\n'
+        "exit 1\n"
+    )
+
+
+def parse_pgid_stop_output(
+    res: SSHResult,
+    *,
+    label: str = "process group",
+    ok_states: frozenset[str] = CONFIRMED_CLEANUP_STATES,
+) -> PgidStopResult:
+    """Parse stdout/exit of :func:`build_stop_pgid_script` fail-closed."""
+    if res.no_probe:
+        return PgidStopResult(
+            stopped=False,
+            state="no_probe",
+            detail=res.transport_error or f"ssh no_probe stopping {label}",
+        )
+    state = ""
+    pgid: int | None = None
+    for raw in res.stdout.splitlines():
+        line = raw.strip()
+        if line.startswith("STATE="):
+            state = line[len("STATE=") :].strip()
+        elif line.startswith("PGID="):
+            raw_pgid = line[len("PGID=") :].strip()
+            if raw_pgid.isdigit():
+                pgid = int(raw_pgid)
+    if state in ok_states and res.returncode == 0:
+        return PgidStopResult(stopped=True, state=state, pgid=pgid)
+    if state == "alive":
+        return PgidStopResult(
+            stopped=False,
+            state="alive",
+            pgid=pgid,
+            detail=f"{label} process group {pgid} survived TERM and KILL",
+        )
+    detail = (res.stderr or res.stdout).strip()[:200] or f"rc={res.returncode}"
+    return PgidStopResult(
+        stopped=False,
+        state=state or "unverified",
+        pgid=pgid,
+        detail=f"{label} stop unverified (state={state or 'missing'}): {detail}",
+    )
+
+
+def build_owned_run_script(command: str, marker_dir: str) -> str:
+    """Wrap ``command`` in a foreground session whose PGID/identity markers are recorded.
+
+    The command inherits stdin/stdout/stderr and its exit code so callers see
+    normal output. A normal exit records ``launch.rc`` and removes the identity
+    markers; a killed/timed-out run leaves them for a later verified PGID stop.
+    """
+    marker_q = shlex.quote(marker_dir)
+    cmd_q = shlex.quote(command)
+    inner_body = (
+        'd="$1"; cmd="$2"\n'
+        "pgid=$$\n"
+        'boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)\n'
+        'start=$(awk \'{sub(/^.*\\) /, ""); print $20}\' "/proc/$pgid/stat" 2>/dev/null || true)\n'
+        'printf "%s\\n" "$pgid" > "$d/launch.pgid"\n'
+        '[ -n "$boot" ] && printf "%s\\n" "$boot" > "$d/launch.boot" || true\n'
+        '[ -n "$start" ] && printf "%s\\n" "$start" > "$d/launch.start" || true\n'
+        'bash -c "$cmd"\n'
+        "rc=$?\n"
+        'printf "%s\\n" "$rc" > "$d/launch.rc"\n'
+        'rm -f "$d/launch.pgid" "$d/launch.boot" "$d/launch.start"\n'
+        'exit "$rc"\n'
+    )
+    return (
+        f"d={marker_q}\n"
+        'mkdir -p -- "$d" || exit 1\n'
+        'rm -f "$d/launch.pgid" "$d/launch.boot" "$d/launch.start" "$d/launch.rc"\n'
+        "if ! setsid --wait true 2>/dev/null; then\n"
+        '  echo "owned run requires setsid --wait; refusing to detach silently" >&2\n'
+        "  exit 127\n"
+        "fi\n"
+        f"setsid --wait bash -c {shlex.quote(inner_body)} _ \"$d\" {cmd_q}\n"
+        "rc=$?\n"
+        'exit "$rc"\n'
+    )
+
+
+def run_head_owned(
+    transport: SSHTransport,
+    command: str,
+    *,
+    timeout: float,
+    marker_dir: str,
+    cleanup_timeout: float = 20.0,
+) -> SSHResult:
+    """Run ``command`` on the head under a recorded owned process group.
+
+    A transport failure, timeout, or missing return code is treated as possibly
+    leaving the remote process group alive. One bounded stop call TERM -> KILLs
+    only the verified recorded group and records ``remote_cleanup_state``/
+    ``remote_cleanup_detail`` on the returned :class:`SSHResult`, preserving the
+    original timeout/transport fields.
+    """
+    wrapped = build_owned_run_script(command, marker_dir)
+    res = transport.run_head(wrapped, timeout=timeout)
+    if not (res.timed_out or res.returncode is None or res.no_probe):
+        return res
+    stop_script = build_stop_pgid_script(
+        marker_dir,
+        missing_state="no_marker",
+        remove_marker_dir=True,
+    )
+    try:
+        stop_res = transport.run_head(stop_script, timeout=cleanup_timeout)
+    except Exception as exc:  # noqa: BLE001 - cleanup failure is unconfirmed, never success
+        stop_res = SSHResult(
+            host=res.host,
+            command=stop_script,
+            returncode=None,
+            stdout="",
+            stderr="",
+            transport_error=f"{type(exc).__name__}: {exc}",
+            timed_out=False,
+        )
+    parsed = parse_pgid_stop_output(stop_res, label="owned benchmark process group")
+    cleanup_state = parsed.state
+    if not parsed.stopped and cleanup_confirmed(cleanup_state):
+        # A confirmed label with a non-zero exit is still unverified evidence.
+        cleanup_state = "unverified"
+    detail_parts: list[str] = []
+    if parsed.pgid is not None:
+        detail_parts.append(f"pgid={parsed.pgid}")
+    if parsed.detail:
+        detail_parts.append(parsed.detail)
+    detail = "; ".join(detail_parts)
+    return replace(
+        res,
+        remote_cleanup_state=cleanup_state,
+        remote_cleanup_detail=detail,
+    )
 
 
 @dataclass(frozen=True)

@@ -49,6 +49,8 @@ from autofactory.benchmarks.working_conditions import (
     make_preheat_record,
     run_preheat,
     run_two_pass,
+    terminal_failure_block,
+    terminal_failure_reason,
 )
 from autofactory.config import FleetConfig, NodeConfig
 from autofactory import gates, repin, security, storage
@@ -83,7 +85,7 @@ from autofactory.models import (
     RunnerKind,
     Stage,
 )
-from autofactory.ssh import SSHTransport
+from autofactory.ssh import SSHTransport, cleanup_confirmed
 
 
 LOGGER = logging.getLogger(__name__)
@@ -279,6 +281,39 @@ class PerfStageResult:
     error: str = ""
     detail: str = ""
     exec_status: str = ""
+
+
+def _terminal_throughput_evidence(payload: Any) -> dict[str, Any] | None:
+    """Return terminal timeout/cleanup evidence from a throughput payload or its models."""
+    block = terminal_failure_block(payload)
+    if block is not None:
+        return block
+    if isinstance(payload, dict):
+        by_model = payload.get("by_model")
+        if isinstance(by_model, dict):
+            for entry in by_model.values():
+                found = _terminal_throughput_evidence(entry)
+                if found is not None:
+                    return found
+    return None
+
+
+def _terminal_evidence_detail(info: dict[str, Any]) -> str:
+    """One compact line naming timeout, transport error, cleanup state, marker and pgid."""
+    detail = terminal_failure_reason({"terminal": True, "terminal_failure": info})
+    return detail or "benchmark terminal failure"
+
+
+def _terminal_pid_pgid(info: dict[str, Any]) -> tuple[int | None, int | None]:
+    text = " ".join(
+        str(info.get(key) or "")
+        for key in ("remote_cleanup_detail", "detail", "marker_dir")
+    )
+    pgid_match = re.search(r"\bpgid[=: ]+(\d+)", text, re.IGNORECASE)
+    pid_match = re.search(r"\bpid[=: ]+(\d+)", text, re.IGNORECASE)
+    pgid = int(pgid_match.group(1)) if pgid_match else None
+    pid = int(pid_match.group(1)) if pid_match else pgid
+    return pid, pgid
 
 
 def _run_chat_throughput_two_pass(
@@ -513,6 +548,32 @@ def _default_benchmark_runner(
         # that), so a quality suite would spend hours scoring an arm whose
         # receipt carries the lane's exemption instead.
         return tp_payload, {}
+    terminal_info = _terminal_throughput_evidence(tp_payload)
+    if terminal_info is not None:
+        skipped_quality: dict[str, Any] = {
+            "ok": False,
+            "skipped": "throughput ladder terminal transport failure",
+            "timed_out": bool(terminal_info.get("timed_out")),
+            "transport_error": str(terminal_info.get("transport_error") or ""),
+            "remote_cleanup_state": str(terminal_info.get("remote_cleanup_state") or ""),
+            "remote_cleanup_detail": str(terminal_info.get("remote_cleanup_detail") or ""),
+            "marker_dir": str(terminal_info.get("marker_dir") or ""),
+            "detail": str(terminal_info.get("detail") or ""),
+        }
+        if dual_models is not None:
+            quality = dict(skipped_quality)
+            quality["by_model"] = {
+                model: dict(skipped_quality) for model in dual_models
+            }
+            quality["refusal_by_model"] = {
+                model: {
+                    "ok": False,
+                    "skipped": "throughput ladder terminal transport failure",
+                }
+                for model in dual_models
+            }
+            return tp_payload, quality
+        return tp_payload, skipped_quality
     decode_tps = measured_decode_tps(tp_payload) or prior_decode_tps
     if dual_models is not None:
         rates = [
@@ -1269,13 +1330,32 @@ def run_perf_stage(
         )
 
     # Not measured -> retry up to cap, then return structured failure for troubleshooting.
+    terminal_info = _terminal_throughput_evidence(candidate_tp)
+    if terminal_info is None:
+        for _label, _res, leg_tp, _ql in legs:
+            terminal_info = _terminal_throughput_evidence(leg_tp)
+            if terminal_info is not None:
+                break
+    if terminal_info is None:
+        terminal_info = _terminal_throughput_evidence(
+            getattr(receipt, "throughput", None)
+        )
+    cleanup_state = str(
+        (terminal_info or {}).get("remote_cleanup_state") or ""
+    )
+    terminal_detail = _terminal_evidence_detail(terminal_info) if terminal_info else ""
     detail = "; ".join(
-        part for part in (exec_res.detail, "; ".join(verdict.reasons)) if part
+        part
+        for part in (exec_res.detail, "; ".join(verdict.reasons), terminal_detail)
+        if part
     ) or f"perf status={exec_res.status}"
     stall_class = (
         failure_class if failure_class in {"engine_stall", "progress_stall"} else ""
     )
-    err_class = stall_class or exec_res.status
+    if terminal_info is not None:
+        err_class = "benchmark_timeout"
+    else:
+        err_class = stall_class or exec_res.status
     err_sig = f"perf:{err_class}:{exec_res.oom_verdict}"
     db.finish_stage_run(
         run.id,
@@ -1285,6 +1365,8 @@ def run_perf_stage(
             "measured": False,
             "failure_class": failure_class,
             "reasons": list(verdict.reasons),
+            "terminal_failure": terminal_info or {},
+            "cleanup_state": cleanup_state,
             "stall_snapshot": str(receipt_dir / "stall-diagnostics.json")
             if stall_evidence["present"]
             else "",
@@ -1295,6 +1377,62 @@ def run_perf_stage(
         error_detail=tail_capped(detail),
         actor=actor,
     )
+    if terminal_info is not None and not cleanup_confirmed(cleanup_state):
+        debug_text = " ".join(
+            str(terminal_info.get(key) or "")
+            for key in ("remote_cleanup_detail", "detail", "marker_dir")
+        )
+        pid, pgid = _terminal_pid_pgid(terminal_info)
+        marker_dir = str(terminal_info.get("marker_dir") or "")
+        if not marker_dir:
+            match = re.search(r"marker dir:\s*(\S+)", debug_text)
+            marker_dir = match.group(1) if match else ""
+        db.update_item(
+            item.id,
+            expected_version=item.version,
+            last_error_sig=err_sig,
+            actor=actor,
+        )
+        gate_item = db.get_item(item.id) or item
+        gate = gates.open_technical_gate(
+            db,
+            gate_item,
+            GateType.FAILURE_TRIAGE,
+            "benchmark_timeout: benchmark timeout with unconfirmed remote cleanup "
+            f"{cleanup_state or 'unverified'} for {item.recipe_path} "
+            f"(receipt {receipt.id})",
+            details={
+                "stage": Stage.PERFORMANCE_ASSESSMENT.value,
+                "error_class": "benchmark_timeout",
+                "err_sig": err_sig,
+                "receipt_id": receipt.id,
+                "stage_run_id": run.id,
+                "cleanup_state": cleanup_state or "unverified",
+                "remote_cleanup_state": cleanup_state or "unverified",
+                "cleanup_detail": str(terminal_info.get("remote_cleanup_detail") or ""),
+                "marker_dir": marker_dir,
+                "pid": pid,
+                "pgid": pgid,
+                "timed_out": bool(terminal_info.get("timed_out")),
+                "transport_error": str(terminal_info.get("transport_error") or ""),
+                "reasons": list(verdict.reasons),
+                "receipt_reasons": list(verdict.reasons),
+                "detail": detail,
+            },
+            actor=actor,
+        )
+        return PerfStageResult(
+            ok=False,
+            item=db.get_item(item.id) or gate_item,
+            measured=False,
+            gate=gate,
+            receipt=receipt,
+            verdict=verdict,
+            execution=exec_res,
+            error=detail,
+            detail=detail,
+            exec_status=exec_res.status,
+        )
     new_retries = item.retry_count + 1
     if new_retries >= max_retries:
         db.update_item(

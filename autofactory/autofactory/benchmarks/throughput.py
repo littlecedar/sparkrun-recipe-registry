@@ -17,10 +17,11 @@ import re
 import shlex
 import statistics
 from typing import Any
+import uuid
 
 from autofactory.executor import ReadyContext, assert_no_head_repo_reference
 from autofactory.fleet import pinned_sparkrun_env_prefix
-from autofactory.ssh import SSHTransport
+from autofactory.ssh import SSHResult, SSHTransport, cleanup_confirmed, run_head_owned
 
 
 class ThroughputError(Exception):
@@ -126,6 +127,12 @@ class ThroughputResult:
     artifact_sha256: dict[str, str] = field(default_factory=dict)
     local_output_dir: str = ""
     detail: str = ""
+    timed_out: bool = False
+    transport_error: str = ""
+    remote_cleanup_state: str = ""
+    remote_cleanup_detail: str = ""
+    terminal: bool = False
+    marker_dir: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -139,7 +146,32 @@ class ThroughputResult:
             "artifact_sha256": dict(self.artifact_sha256),
             "local_output_dir": self.local_output_dir,
             "detail": self.detail,
+            "timed_out": self.timed_out,
+            "transport_error": self.transport_error,
+            "remote_cleanup_state": self.remote_cleanup_state,
+            "remote_cleanup_detail": self.remote_cleanup_detail,
+            "terminal": self.terminal,
+            "marker_dir": self.marker_dir,
         }
+
+
+def _ssh_failure_detail(res: SSHResult, *, limit: int = 1000) -> str:
+    """Join transport error first, exit code, and bounded stderr/stdout tail.
+
+    Never use ``stderr or transport_error``: a non-empty progress stderr must
+    not hide the SSH timeout that ended the run.
+    """
+    parts: list[str] = []
+    if res.transport_error.strip():
+        parts.append(res.transport_error.strip())
+    if res.returncode is not None:
+        parts.append(f"rc={res.returncode}")
+    tail = "\n".join(
+        part for part in (res.stderr.strip(), res.stdout.strip()) if part
+    )
+    if tail:
+        parts.append(tail[-limit:])
+    return "; ".join(parts) or "no output"
 
 
 def sha256_file(path: Path) -> str:
@@ -543,7 +575,12 @@ def measured_decode_tps(payload: dict[str, Any]) -> float | None:
 
 
 def _harvest_benchmark_logs(
-    transport: SSHTransport, stdout: str, stderr: str, log_dir: Path
+    transport: SSHTransport,
+    stdout: str,
+    stderr: str,
+    log_dir: Path,
+    *,
+    download_runs: bool = True,
 ) -> tuple[Path | None, dict[str, str], str]:
     """Persist the benchmark console and llama-benchy per-task logs beside the receipt.
 
@@ -559,7 +596,7 @@ def _harvest_benchmark_logs(
     runs_dir: Path | None = None
     harvest_detail = ""
     state_match = re.search(r"^State directory:\s*(\S+)\s*$", stdout, re.MULTILINE)
-    if state_match:
+    if state_match and download_runs:
         target = log_dir / "runs"
         downloaded = transport.download_dir(
             state_match.group(1).rstrip("/") + "/runs", target, timeout=120.0
@@ -569,8 +606,13 @@ def _harvest_benchmark_logs(
         else:
             harvest_detail = (
                 "failed to harvest benchmark task logs: "
-                f"{downloaded.transport_error or downloaded.stderr.strip()}"
+                f"{_ssh_failure_detail(downloaded)}"
             )
+    elif state_match:
+        harvest_detail = (
+            "skipped per-task llama-benchy log download: "
+            "benchmark process may still be running"
+        )
     else:
         harvest_detail = (
             "sparkrun did not report its benchmark state directory; "
@@ -719,18 +761,20 @@ def run_throughput_benchmark(
             profile_path=ctx.bundle.remote_profile_path,
             command=cmd,
             returncode=mk.returncode,
+            transport_error=mk.transport_error,
             detail="; ".join(
                 part
                 for part in (
                     slot_detail,
-                    f"failed to create remote throughput dir: "
-                    f"{mk.transport_error or mk.stderr.strip()}",
+                    corpus_detail,
+                    f"failed to create remote throughput dir: {_ssh_failure_detail(mk)}",
                 )
                 if part
             ),
         )
 
-    res = transport.run_head(cmd, timeout=timeout)
+    marker_dir = f"{remote_out_dir}/.owned-run-{uuid.uuid4().hex}"
+    res = run_head_owned(transport, cmd, timeout=timeout, marker_dir=marker_dir)
     local_dir = ctx.local_receipt_dir / "throughput" / pass_name if pass_name else ctx.local_receipt_dir / "throughput"
     local_dir.mkdir(parents=True, exist_ok=True)
     log_dir = (
@@ -738,13 +782,22 @@ def run_throughput_benchmark(
         if pass_name
         else ctx.local_receipt_dir / "throughput-logs"
     )
+    terminal = bool(res.timed_out or res.returncode is None or res.no_probe)
     task_runs_dir, log_hashes, harvest_detail = _harvest_benchmark_logs(
-        transport, res.stdout, res.stderr, log_dir
+        transport,
+        res.stdout,
+        res.stderr,
+        log_dir,
+        download_runs=not terminal,
     )
     console_path = log_dir / "benchmark-console.log"
 
-    if not res.ok:
-        tail = (res.stderr.strip() or res.stdout.strip() or res.transport_error or "")[-1000:]
+    if terminal:
+        cleanup_state = res.remote_cleanup_state or "unverified"
+        cleanup_label = "confirmed" if cleanup_confirmed(cleanup_state) else "unconfirmed"
+        cleanup_text = f"remote cleanup {cleanup_state} ({cleanup_label})"
+        if res.remote_cleanup_detail:
+            cleanup_text += f": {res.remote_cleanup_detail}"
         return ThroughputResult(
             ok=False,
             profile_path=ctx.bundle.remote_profile_path,
@@ -757,13 +810,44 @@ def run_throughput_benchmark(
                 for part in (
                     slot_detail,
                     corpus_detail,
-                    f"sparkrun benchmark performance failed (rc={res.returncode}): "
-                    f"{tail or 'no output'}",
+                    "benchmark timeout: sparkrun benchmark performance did not exit "
+                    f"normally ({_ssh_failure_detail(res)})",
+                    cleanup_text,
+                    f"marker dir: {marker_dir}",
                     harvest_detail,
                     f"console log: {console_path}",
                 )
                 if part
             ),
+            timed_out=res.timed_out,
+            transport_error=res.transport_error,
+            remote_cleanup_state=res.remote_cleanup_state,
+            remote_cleanup_detail=res.remote_cleanup_detail,
+            terminal=True,
+            marker_dir=marker_dir,
+        )
+
+    if not res.ok:
+        return ThroughputResult(
+            ok=False,
+            profile_path=ctx.bundle.remote_profile_path,
+            command=cmd,
+            returncode=res.returncode,
+            artifact_sha256=dict(log_hashes),
+            local_output_dir=str(local_dir),
+            detail="; ".join(
+                part
+                for part in (
+                    slot_detail,
+                    corpus_detail,
+                    f"sparkrun benchmark performance failed: {_ssh_failure_detail(res)}",
+                    harvest_detail,
+                    f"console log: {console_path}",
+                )
+                if part
+            ),
+            transport_error=res.transport_error,
+            marker_dir=marker_dir,
         )
 
     dl = transport.download_dir(remote_out_dir, local_dir, timeout=120.0)
@@ -779,11 +863,13 @@ def run_throughput_benchmark(
                 part
                 for part in (
                     slot_detail,
-                    f"failed to download throughput artifacts: "
-                    f"{dl.transport_error or dl.stderr.strip()}",
+                    corpus_detail,
+                    f"failed to download throughput artifacts: {_ssh_failure_detail(dl)}",
                 )
                 if part
             ),
+            transport_error=dl.transport_error,
+            marker_dir=marker_dir,
         )
 
     parsed = parse_throughput_dir(local_dir, task_runs_dir=task_runs_dir, slot_cap=slot_cap)
@@ -801,4 +887,5 @@ def run_throughput_benchmark(
         artifact_sha256={**parsed.artifact_sha256, **log_hashes},
         local_output_dir=str(local_dir),
         detail=detail,
+        marker_dir=marker_dir,
     )

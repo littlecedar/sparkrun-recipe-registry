@@ -16,7 +16,7 @@ from unittest import mock
 
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult
-from autofactory.models import ItemKind, ItemStatus, Stage
+from autofactory.models import GateType, ItemKind, ItemStatus, Stage
 from autofactory.pipeline.perf import infer_lane_kind, run_perf_stage
 from autofactory.ssh import SSHResult
 from tests.support import FakeSSHTransport, make_test_fleet_config, with_working_conditions
@@ -353,7 +353,10 @@ class PerfStallGuardTests(unittest.TestCase):
 
         return _Exec()
 
-    def _run(self, serve_text: str, progress_text: str = ""):
+    def _run(self, serve_text: str, progress_text: str = "", *, runner=None):
+        bench_runner = runner or (
+            lambda *_args: (_valid_chat_tp(), _valid_chat_quality())
+        )
         return run_perf_stage(
             self.db,
             self.fleet,
@@ -363,9 +366,96 @@ class PerfStallGuardTests(unittest.TestCase):
             self.item,
             repo_dir=self.root,
             receipts_root=self.root / "receipts",
-            benchmark_runner=lambda *_args: (_valid_chat_tp(), _valid_chat_quality()),
+            benchmark_runner=bench_runner,
             port_prober=lambda _nodes, _port: [],
         )
+
+    def _terminal_tp(self, cleanup_state: str) -> dict:
+        detail = (
+            "benchmark timeout: ssh command timed out after 4800.0s; "
+            f"remote cleanup {cleanup_state} (unconfirmed)"
+        )
+        return {
+            "ok": False,
+            "profile_path": "/staged/profile.yaml",
+            "command": "sparkrun benchmark performance",
+            "returncode": None,
+            "cells": [],
+            "detail": detail,
+            "timed_out": True,
+            "transport_error": "ssh command timed out after 4800.0s",
+            "remote_cleanup_state": cleanup_state,
+            "remote_cleanup_detail": (
+                "pgid=4242 survived TERM and KILL"
+                if cleanup_state == "alive"
+                else "pgid=4242"
+            ),
+            "terminal": True,
+            "marker_dir": "/home/op/.local/share/autofactory-stage/run-1/outputs/throughput/.owned-run-abc",
+        }
+
+    def test_unconfirmed_cleanup_opens_triage_gate_without_requeue(self) -> None:
+        terminal = self._terminal_tp("alive")
+        res = self._run(
+            HEALTHY_SERVE_LOG,
+            runner=lambda *_args: (
+                terminal,
+                {"ok": False, "skipped": "throughput ladder terminal transport failure"},
+            ),
+        )
+        self.assertFalse(res.ok)
+        self.assertFalse(res.measured)
+        self.assertIsNotNone(res.gate)
+        assert res.gate is not None
+        self.assertEqual(res.gate.gate_type, GateType.FAILURE_TRIAGE)
+        self.assertIn("benchmark_timeout", res.gate.summary)
+        self.assertIn("remote cleanup alive", res.gate.summary)
+        details = res.gate.details
+        self.assertEqual(details["cleanup_state"], "alive")
+        self.assertEqual(details["receipt_id"], res.receipt.id)
+        self.assertEqual(details["marker_dir"], terminal["marker_dir"])
+        self.assertEqual(details["pgid"], 4242)
+        self.assertEqual(details["pid"], 4242)
+        self.assertEqual(details["error_class"], "benchmark_timeout")
+        self.assertIn("ssh command timed out after 4800.0s", details["transport_error"])
+        item = self.db.get_item(self.item.id)
+        assert item is not None
+        self.assertNotEqual(item.status, ItemStatus.QUEUED)
+        self.assertEqual(item.retry_count, 0)
+        self.assertIn("benchmark_timeout", item.last_error_sig)
+        run = self.db.get_stage_run(self.db.latest_stage_run_id(self.item.id))
+        assert run is not None
+        self.assertEqual(run.status, "failed")
+        self.assertEqual(run.error_class, "benchmark_timeout")
+        self.assertIn("remote cleanup alive", run.error_detail)
+        self.assertIn(terminal["marker_dir"], run.error_detail)
+        receipt = json.loads((Path(run.log_path).parent / "receipt.json").read_text(encoding="utf-8"))
+        self.assertFalse(receipt["measured"])
+        self.assertTrue(receipt["throughput"]["timed_out"])
+        self.assertEqual(receipt["throughput"]["remote_cleanup_state"], "alive")
+        self.assertIn("ssh command timed out after 4800.0s", receipt["throughput"]["transport_error"])
+
+    def test_confirmed_cleanup_retries_normally_without_gate(self) -> None:
+        terminal = self._terminal_tp("terminated")
+        res = self._run(
+            HEALTHY_SERVE_LOG,
+            runner=lambda *_args: (
+                terminal,
+                {"ok": False, "skipped": "throughput ladder terminal transport failure"},
+            ),
+        )
+        self.assertFalse(res.ok)
+        self.assertFalse(res.measured)
+        self.assertIsNone(res.gate)
+        item = self.db.get_item(self.item.id)
+        assert item is not None
+        self.assertIs(item.status, ItemStatus.QUEUED)
+        self.assertEqual(item.retry_count, 1)
+        self.assertIn("benchmark_timeout", item.last_error_sig)
+        run = self.db.get_stage_run(self.db.latest_stage_run_id(self.item.id))
+        assert run is not None
+        self.assertEqual(run.status, "failed")
+        self.assertEqual(run.error_class, "benchmark_timeout")
 
     def test_healthy_slow_load_measures_and_writes_no_stall_snapshot(self) -> None:
         res = self._run(HEALTHY_SERVE_LOG)

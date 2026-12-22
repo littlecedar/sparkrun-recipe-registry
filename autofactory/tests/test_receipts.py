@@ -696,6 +696,105 @@ class ReceiptVerificationTests(unittest.TestCase):
             self.assertTrue(any("vllm" in r for r in vllm_disk["verdict_reasons"]))
         db.close()
 
+    def test_terminal_timeout_receipt_preserves_cleanup_and_transport_details(self) -> None:
+        db = FactoryDB(":memory:")
+        db.initialize()
+        item = db.create_item(kind=ItemKind.MODEL, title="Timeout model")
+        throughput = {
+            "ok": False,
+            "profile_path": "/staged/profile.yaml",
+            "command": "sparkrun benchmark performance",
+            "returncode": None,
+            "cells": [],
+            "detail": "benchmark timeout; ssh command timed out after 4800.0s; "
+            "remote cleanup alive (unconfirmed)",
+            "timed_out": True,
+            "transport_error": "ssh command timed out after 4800.0s",
+            "remote_cleanup_state": "alive",
+            "remote_cleanup_detail": "pgid=4242 survived TERM and KILL",
+            "terminal": True,
+            "marker_dir": "/remote/.owned-run-abc",
+            "preheat": {"ok": False, "skipped": "cold pass terminal failure"},
+            "warm": {"ok": False, "skipped": "cold pass terminal failure"},
+            "terminal_failure": {
+                "pass": "cold",
+                "timed_out": True,
+                "transport_error": "ssh command timed out after 4800.0s",
+                "remote_cleanup_state": "alive",
+                "marker_dir": "/remote/.owned-run-abc",
+            },
+            "working_conditions": {
+                "methodology": "two_pass_preheat_v1",
+                "primary": "warm",
+                "order": ["cold", "preheat", "warm"],
+                "cold": {
+                    "ok": False,
+                    "timed_out": True,
+                    "terminal": True,
+                    "transport_error": "ssh command timed out after 4800.0s",
+                    "remote_cleanup_state": "alive",
+                    "marker_dir": "/remote/.owned-run-abc",
+                },
+                "preheat": {"ok": False, "skipped": "cold pass terminal failure"},
+                "warm": {"ok": False, "skipped": "cold pass terminal failure"},
+                "terminal_failure": {
+                    "pass": "cold",
+                    "timed_out": True,
+                    "transport_error": "ssh command timed out after 4800.0s",
+                    "remote_cleanup_state": "alive",
+                    "marker_dir": "/remote/.owned-run-abc",
+                },
+                "context": {
+                    "warmup": "fixed_explicit_preheat",
+                    "order": ["cold", "preheat", "warm"],
+                    "cache": {},
+                    "row_cache": {},
+                    "telemetry": {},
+                },
+            },
+        }
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                receipt_dir = Path(td) / "rcpt-timeout"
+                receipt, verdict, json_path = record_verified_receipt(
+                    db,
+                    item_id=item.id,
+                    lane_kind="chat",
+                    recipe_path="recipes/qwen4/timeout.yaml",
+                    hosts=("node-31",),
+                    boot_verdict="healthy",
+                    oom_verdict="clean",
+                    receipt_dir=receipt_dir,
+                    throughput=throughput,
+                    quality={
+                        "ok": False,
+                        "skipped": "throughput ladder terminal transport failure",
+                    },
+                )
+                disk = json.loads(json_path.read_text(encoding="utf-8"))
+                stored = db.get_receipt(receipt.id)
+            self.assertFalse(verdict.measured)
+            self.assertFalse(receipt.measured)
+            self.assertFalse(disk["measured"])
+            self.assertTrue(
+                any(
+                    "ssh command timed out after 4800.0s" in reason
+                    and "remote cleanup alive" in reason
+                    for reason in verdict.reasons
+                ),
+                verdict.reasons,
+            )
+            self.assertTrue(disk["throughput"]["timed_out"])
+            self.assertEqual(disk["throughput"]["transport_error"], "ssh command timed out after 4800.0s")
+            self.assertEqual(disk["throughput"]["remote_cleanup_state"], "alive")
+            self.assertEqual(disk["throughput"]["remote_cleanup_detail"], "pgid=4242 survived TERM and KILL")
+            self.assertEqual(disk["throughput"]["marker_dir"], "/remote/.owned-run-abc")
+            self.assertIsNotNone(stored)
+            self.assertFalse(stored.measured)
+            self.assertTrue(stored.throughput["timed_out"])
+        finally:
+            db.close()
+
 
 class StallReceiptGuardTests(unittest.TestCase):
     ENGINE_STALL = {

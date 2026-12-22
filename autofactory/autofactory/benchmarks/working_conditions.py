@@ -352,6 +352,78 @@ def _as_payload(value: Any) -> dict[str, Any]:
     raise TypeError(f"benchmark pass must return a dict or to_dict() object, got {type(value).__name__}")
 
 
+TERMINAL_COLD_SKIP = "cold pass terminal failure"
+
+
+def terminal_failure_block(payload: Any) -> dict[str, Any] | None:
+    """Return normalized terminal-failure evidence for a terminal throughput payload."""
+    if not isinstance(payload, dict):
+        return None
+    wc = payload.get("working_conditions")
+    tf = payload.get("terminal_failure")
+    if not isinstance(tf, dict) and isinstance(wc, dict):
+        tf = wc.get("terminal_failure")
+    terminal = (
+        payload.get("terminal") is True
+        or payload.get("timed_out") is True
+        or isinstance(tf, dict)
+    )
+    if not terminal:
+        return None
+    source = tf if isinstance(tf, dict) else {}
+    cold = (
+        wc.get("cold")
+        if isinstance(wc, dict) and isinstance(wc.get("cold"), dict)
+        else {}
+    )
+
+    def pick(key: str, default: Any = "") -> Any:
+        for container in (source, payload, cold):
+            value = container.get(key)
+            if value is not None and value != "" and value is not False:
+                return value
+        return default
+
+    block = {
+        "pass": str(pick("pass", "cold")),
+        "timed_out": bool(
+            source.get("timed_out")
+            or payload.get("timed_out")
+            or cold.get("timed_out")
+            or False
+        ),
+        "transport_error": str(pick("transport_error")),
+        "remote_cleanup_state": str(pick("remote_cleanup_state")),
+        "remote_cleanup_detail": str(pick("remote_cleanup_detail")),
+        "marker_dir": str(pick("marker_dir")),
+        "returncode": pick("returncode", None),
+        "detail": str(pick("detail")),
+    }
+    return block
+
+
+def terminal_failure_reason(payload: Any) -> str:
+    """One receipt/validation reason naming timeout, transport error and cleanup state."""
+    block = terminal_failure_block(payload)
+    if block is None:
+        return ""
+    prefix = "benchmark terminal failure"
+    if block["timed_out"]:
+        prefix += " (timed out)"
+    parts: list[str] = []
+    if block["transport_error"]:
+        parts.append(f"transport_error={block['transport_error']}")
+    if block["detail"] and block["detail"] not in parts:
+        parts.append(block["detail"])
+    if block["remote_cleanup_state"]:
+        parts.append(f"remote cleanup {block['remote_cleanup_state']}")
+    if block["remote_cleanup_detail"]:
+        parts.append(f"cleanup detail: {block['remote_cleanup_detail']}")
+    if block["marker_dir"]:
+        parts.append(f"marker dir: {block['marker_dir']}")
+    return f"{prefix}: " + "; ".join(parts) if parts else prefix
+
+
 def combine_working_conditions(
     *,
     lane_kind: str,
@@ -422,6 +494,53 @@ def run_two_pass(
     cold = _as_payload(run_pass("cold"))
     cold_elapsed = time.monotonic() - cold_started
 
+    terminal = terminal_failure_block(cold)
+    if terminal is not None:
+        skipped = {"ok": False, "skipped": TERMINAL_COLD_SKIP}
+        terminal_failure = dict(terminal)
+        if not terminal_failure.get("detail"):
+            terminal_failure["detail"] = terminal_failure_reason(cold)
+        payload = dict(cold)
+        payload["ok"] = False
+        payload["terminal"] = True
+        payload["terminal_failure"] = terminal_failure
+        payload["preheat"] = dict(skipped)
+        payload["warm"] = dict(skipped)
+        if not payload.get("detail"):
+            payload["detail"] = terminal_failure["detail"]
+        payload["working_conditions"] = {
+            "methodology": METHODOLOGY,
+            "primary": "warm",
+            "order": list(PASS_ORDER),
+            "cold": cold,
+            "preheat": dict(skipped),
+            "warm": dict(skipped),
+            "terminal_failure": terminal_failure,
+            "context": {
+                "warmup": PREHEAT_POLICY,
+                "order": list(PASS_ORDER),
+                "same_boot": True,
+                "cache": {
+                    "reset_between_passes": False,
+                    "cold": "booted_engine_before_preheat",
+                    "warm": "skipped_terminal_cold_failure",
+                },
+                "row_cache": {
+                    "reset_between_passes": False,
+                    "cold": "not_preheated_at_boot",
+                    "warm": "skipped_terminal_cold_failure",
+                },
+                "telemetry": {
+                    "lane_kind": lane_kind,
+                    "cold_elapsed_s": round(float(cold_elapsed), 4),
+                    "preheat_elapsed_s": None,
+                    "warm_elapsed_s": None,
+                    "preheat": {},
+                },
+            },
+        }
+        return payload
+
     preheat_started = time.monotonic()
     preheat_record = preheat(cold)
     if not isinstance(preheat_record, dict):
@@ -445,11 +564,15 @@ def run_two_pass(
 def working_conditions_problems(payload: dict[str, Any]) -> list[str]:
     """Structural problems with a receipt's ``working_conditions`` block."""
     reasons: list[str] = []
+    terminal_reason = terminal_failure_reason(payload)
+    if terminal_reason:
+        reasons.append(terminal_reason)
     wc = payload.get("working_conditions") if isinstance(payload, dict) else None
     if not isinstance(wc, dict):
-        return [
+        reasons.append(
             "working_conditions missing: two-pass cold+preheat+warm evidence required"
-        ]
+        )
+        return reasons
     if wc.get("methodology") != METHODOLOGY:
         reasons.append(
             f"working_conditions.methodology must be {METHODOLOGY!r}, got {wc.get('methodology')!r}"

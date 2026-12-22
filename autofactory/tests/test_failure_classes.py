@@ -14,6 +14,7 @@ class ClassifyTests(unittest.TestCase):
             "stale_pr_head": "stale PR head expected aaa but got bbb",
             "sqlite_write_lock": "sqlite3.OperationalError: database is locked",
             "benchmark_instrument_mismatch": "benchmark instrument mismatch for the recipe",
+            "benchmark_timeout": "ssh command timed out after 4800.0s",
             "quality_transport_error": "quality.axes.bfcl had 2 transport/HTTP error(s)",
             "bad_stored_ref": "bad stored ref: org/model@main",
             "rebase_conflict": "rebase conflict while applying the patch",
@@ -49,6 +50,33 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(cls.name, "quality_transport_error")
         self.assertIn("--enable-auto-tool-choice", cls.instruction)
         self.assertIn("--tool-call-parser", cls.instruction)
+
+    def test_benchmark_timeout_matches_specific_timeout_and_unconfirmed_cleanup_text(self) -> None:
+        for text in (
+            "ssh command timed out after 4800.0s",
+            "ssh transfer timed out after 120.0s",
+            "benchmark timeout: did not exit normally",
+            "remote cleanup alive (unconfirmed)",
+            "remote cleanup unverified",
+            "remote cleanup no_probe",
+            "benchmark_timeout",
+        ):
+            with self.subTest(text=text):
+                cls = failure_classes.classify(text)
+                self.assertIsNotNone(cls)
+                self.assertEqual(cls.name, "benchmark_timeout")
+                self.assertIn("cleanup", cls.instruction.lower())
+
+    def test_benchmark_timeout_negative_control_ordinary_stderr(self) -> None:
+        for text in (
+            "Error: Benchmark incomplete; schedule did not complete",
+            "progress line: 42 tok/s",
+            "connection refused to the endpoint",
+            "the widget turned blue",
+        ):
+            with self.subTest(text=text):
+                cls = failure_classes.classify(text)
+                self.assertTrue(cls is None or cls.name != "benchmark_timeout", cls)
 
     def test_state_edits_match_the_class(self) -> None:
         truncated = failure_classes.by_name("truncated_finish_payload")
