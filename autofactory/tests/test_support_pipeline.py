@@ -1449,6 +1449,28 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(report["resolved"], [])
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
 
+    def test_download_requirement_with_daemon_prose_is_not_deploy(self) -> None:
+        """Concrete asset/failure/money kinds are never relabelled as deploy."""
+        download = {
+            "kind": "download",
+            "summary": "hf download org/model on the daemon head",
+        }
+        self.assertFalse(support_mod._is_deploy_requirement(download))
+        self.assertFalse(
+            support_mod._is_deploy_escalation(
+                {
+                    "kind": "spend",
+                    "question": "The daemon head still lacks the checkpoint; download?",
+                    "requirements": [download],
+                }
+            )
+        )
+        self.assertTrue(
+            support_mod._is_deploy_escalation(
+                {"kind": "deploy", "question": "restart autofactory", "requirements": []}
+            )
+        )
+
     def test_deploy_requirement_waits_for_the_daemon_without_an_owner_card(self) -> None:
         """A deploy prerequisite is recorded and waited on, never a second card or retirement."""
         bare, src = _init_bare_and_source(self.tmp)

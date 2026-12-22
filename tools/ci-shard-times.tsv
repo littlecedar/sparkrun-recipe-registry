@@ -264,6 +264,7 @@ ms	tests	kind	unit
 2030	23	module	tests.test_gc
 736	6	module	tests.test_gc_branch_prune
 113	1	module	tests.test_graph_visualization
+237	3	module	tests.test_health_anomalies
 1095	10	module	tests.test_health_cache
 775	29	module	tests.test_intake
 1051	12	module	tests.test_item_budget_gate

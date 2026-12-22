@@ -863,6 +863,15 @@ def _open_owner_card(
 # A deploy prerequisite (the daemon must run the authored code) is operational,
 # never a spend boundary: record it and let the item wait for the next daemon start.
 DEPLOY_REQUIREMENT_KINDS: frozenset[str] = frozenset({"deploy", "operational"})
+# A concrete asset, failure or money kind must not be relabelled as deploy just
+# because its prose happens to mention the daemon.
+_EXPLICIT_NON_DEPLOY_KINDS: frozenset[str] = frozenset(
+    (
+        *gates.ASSET_REQUIREMENT_KINDS,
+        *gates.FAILURE_REQUIREMENT_KINDS,
+        *gates.MONEY_REQUIREMENT_KINDS,
+    )
+)
 DEPLOY_HINTS: tuple[str, ...] = (
     "daemon",
     "autofactory.service",
@@ -876,6 +885,8 @@ def _is_deploy_requirement(requirement: dict[str, Any]) -> bool:
     kind = str(requirement.get("kind") or "").strip().lower()
     if kind in DEPLOY_REQUIREMENT_KINDS:
         return True
+    if kind in _EXPLICIT_NON_DEPLOY_KINDS:
+        return False
     text = str(requirement.get("summary") or "").lower()
     return any(hint in text for hint in DEPLOY_HINTS)
 
@@ -884,6 +895,15 @@ def _is_deploy_escalation(escalation: dict[str, Any]) -> bool:
     kind = str(escalation.get("kind") or "").strip().lower()
     if kind in DEPLOY_REQUIREMENT_KINDS:
         return True
+    requirements = [
+        req
+        for req in list(escalation.get("requirements") or [])
+        if isinstance(req, Mapping)
+    ]
+    if requirements:
+        return all(_is_deploy_requirement(req) for req in requirements)
+    if kind in _EXPLICIT_NON_DEPLOY_KINDS:
+        return False
     text = str(escalation.get("question") or "").lower()
     return any(hint in text for hint in DEPLOY_HINTS)
 
