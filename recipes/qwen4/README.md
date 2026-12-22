@@ -339,6 +339,27 @@ tombstone at [`attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `6c02910b87c0` — `williamliao/Qwen4-35B-A3B-NVFP4-MTP-GGUF` (declined 2026-12-22)
+
+The `D:newer-quantisation` finding proposes replacing the shipped NVFP4 arm's upstream
+checkpoint with `williamliao/Qwen4-35B-A3B-NVFP4-MTP-GGUF`
+(HF revision `13fc0a5379e1ba9c01ed966989102661914cb8c0`). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| checkpoint format | the Hugging Face API reports license Apache-2.0, `library_name: gguf`, tags `gguf`/`llama.cpp`, and `base_model: nvidia/Qwen4-35B-A3B-NVFP4` (quantized); its tree contains only `.gitattributes`, `README.md`, `Qwen4-35B-A3B-Dflash2-Q8_0.gguf`, and `Qwen4-35B-A3B-NVFP4-FP8.gguf`. There is no `config.json`, tokenizer, processor/preprocessor file, or safetensors. It is an unofficial community llama.cpp conversion. |
+| target engine | it is a llama.cpp GGUF export; the shipped arm is served by SGLang (`lmsysorg/sglang:qwen4@sha256:a574b8c4…`), which loads the vendor ModelOpt NVFP4 safetensors snapshot and its config/tokenizer/processor files. |
+| runtime support | the pinned SGLang image has no GGUF load path for this checkpoint, and no sparkrun runtime or plugin turns these files into the NVIDIA snapshot layout the recipe's `pre_exec` hook references (`models--nvidia--Qwen4-35B-A3B-NVFP4`). |
+| shipped arm | `recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml` serves `nvidia/Qwen4-35B-A3B-NVFP4` with its snapshot pre-exec hook and NEXTN MTP; the proposed repo carries none of the required files, so repinning would make the arm unservable. |
+| revision pin | the finding carries no resolved 40-character `model_revision`. |
+| quantization | the proposal replaces the vendor NVFP4 ModelOpt target on an `nvfp4` SGLang recipe with an unofficial llama.cpp GGUF conversion (mixed Q8_0/FP8 GGUF files). |
+
+`recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml` is unchanged, staying pinned to
+`nvidia/Qwen4-35B-A3B-NVFP4` @ `8e5a3e908c39c939720386f56dccabdcc4da79d1`. An archival
+tombstone at [`attic/qwen4/zz-declined-williamliao-qwen4-35b-a3b-nvfp4-mtp-gguf.yaml`](../../attic/qwen4/zz-declined-williamliao-qwen4-35b-a3b-nvfp4-mtp-gguf.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Attic index
 
 Everything below is under [`../../attic/qwen4/`](../../attic/qwen4/) and is the lane's evidence
