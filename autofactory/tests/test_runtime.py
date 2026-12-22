@@ -2081,6 +2081,38 @@ class RuntimeTests(unittest.TestCase):
         gates = self.db.list_gates(item_id=item.id)
         self.assertEqual(gates[0].details["origin"], "bounds")
 
+    def test_resolver_deploy_restarts_the_troubleshooting_episode(self) -> None:
+        item = self._running()
+        for n in range(3):
+            self.db.append_event(
+                "item",
+                item.id,
+                "troubleshooting.started",
+                actor="triage-agent",
+                payload={"attempt": n + 1},
+            )
+        self.db.append_event(
+            "item",
+            item.id,
+            "resolver.gate_cleared",
+            actor="resolver",
+            payload={"case_item_id": "item-resolver-test", "gates": []},
+        )
+        payload = {"action": "retry", "reason": "fresh failure", "confidence": "high"}
+        expired = SimpleNamespace(
+            max_attempts=3, max_reassessments=2, episode_deadline_s=0, actor="triage-agent"
+        )
+        with mock.patch.object(
+            self.rt, "_troubleshooting_config", return_value=expired
+        ), mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(ok=True, payload=payload),
+        ) as turn:
+            self.rt._run_guarded(lambda _it: SimpleNamespace(ok=False, error="boom"), item)
+        turn.assert_called_once()
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
     def _interrupted_launch_lease(self, item) -> object:
         return self.db.create_lease(
             holder=f"perf:{item.id}",
