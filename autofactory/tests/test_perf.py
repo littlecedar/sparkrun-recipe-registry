@@ -476,7 +476,7 @@ class PerfLeaseLifetimeTests(unittest.TestCase):
         )
 
     def test_lease_ttl_covers_budget_hours(self) -> None:
-        res = self._run(_RecordingExecutor(), lease_ttl_s=7200.0)
+        res = self._run(_RecordingExecutor())
         self.assertNotEqual(res.error, "lease_expired")
         leases = self.db.list_leases(include_released=True)
         self.assertEqual(len(leases), 1)

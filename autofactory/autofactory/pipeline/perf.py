@@ -170,7 +170,17 @@ class PerfLeaseExpiredError(RuntimeError):
 
 
 def perf_lease_ttl_s(item: Item, requested: float | None = None) -> float:
-    """Lease TTL covering the item's wall-clock budget, never below the 2 h floor."""
+    """Lease TTL covering the item's wall-clock budget, never below the 2 h floor.
+
+    An explicit ``requested`` TTL (tests, or an operator override) wins; otherwise
+    the TTL is derived from ``budget.allowed_h`` so a multi-leg ladder cannot
+    outlive its lease.
+    """
+    if requested is not None:
+        try:
+            return float(requested)
+        except (TypeError, ValueError):
+            pass
     spec = item.spec if isinstance(item.spec, Mapping) else {}
     budget = spec.get("budget") if isinstance(spec.get("budget"), Mapping) else {}
     allowed_h = budget.get("allowed_h")
@@ -180,13 +190,7 @@ def perf_lease_ttl_s(item: Item, requested: float | None = None) -> float:
             budget_ttl = max(0.0, float(allowed_h) * 3600.0)
     except (TypeError, ValueError):
         budget_ttl = 0.0
-    floor = DEFAULT_PERF_LEASE_TTL_S
-    if requested is not None:
-        try:
-            floor = max(floor, float(requested))
-        except (TypeError, ValueError):
-            pass
-    return max(floor, budget_ttl)
+    return max(DEFAULT_PERF_LEASE_TTL_S, budget_ttl)
 
 
 def is_weightless_recipe(recipe_path: str) -> bool:
@@ -824,7 +828,12 @@ def run_perf_stage(
             try:
                 # Renew and validate the lease right before recording the launch:
                 # an expired or watchdog-released lease must abort the leg cleanly.
-                lease_manager.heartbeat(lease.id, ttl_s=effective_lease_ttl_s)
+                lease_holder = str(getattr(lease, "holder", "") or "") or None
+                lease_manager.heartbeat(
+                    lease.id,
+                    ttl_s=effective_lease_ttl_s,
+                    expected_holder=lease_holder,
+                )
                 lease_manager.record_launch(lease.id, meta, actor=actor)
             except ConflictError as exc:
                 raise PerfLeaseExpiredError(
@@ -852,7 +861,7 @@ def run_perf_stage(
             on_teardown=lambda: db.set_stage_run_finalizing(run.id, True, actor=actor),
             logs_url=logs_url,
         )
-        with _LeaseKeepalive(db, lease_manager, lease, ttl_s=lease_ttl_s):
+        with _LeaseKeepalive(db, lease_manager, lease, ttl_s=effective_lease_ttl_s):
             return executor.execute(req), tp, ql
 
     # A re-pin's ship card needs a baseline measured in the SAME window as the new
