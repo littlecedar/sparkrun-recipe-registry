@@ -5,14 +5,18 @@ runtime: vllm
 container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8
 min_nodes: 1
 max_nodes: 1
+runtime_cache: true
 
 description: >-
   Qwen3.8-Flash-Next-NVFP4 on ONE DGX Spark (TP=1) — the solo lane the TP=2 recipes
-  said was impossible. It is possible because the ~47.7 GiB FP8 PLE n-gram table is
-  the checkpoint component that does not fit alongside weights + KV in one node's
-  128 GB unified pool: VLLM_PLE_TABLE_MEMORY=disk keeps that table OFF the device
-  (mmap/pread per step) and the rest of the server config is the TP=2 shape at
-  --tp 1. Ported 2026-10-10 from the eugr registry's solo recipe (the
+  said was impossible. It is possible because the 28.8 GB NVFP4 PLE n-gram table
+  (16 safetensors shards) is the checkpoint component that does not fit alongside
+  weights + KV in one node's 128 GB unified pool: VLLM_PLE_TABLE_MEMORY=disk keeps
+  that table OFF the device (mmap/pread per step) and the rest of the server config
+  is the TP=2 shape at --tp 1. The stage-qwen38-ple-local mod copies only those
+  table shards to the node-local /cache/runtime/qwen38-ple-local tree and serves a
+  symlink farm over the snapshot, so disk mode reads local NVMe rather than BeeGFS.
+  Ported 2026-10-10 from the eugr registry's solo recipe (the
   sparkrun-native form of the single-Spark cells the SGLang cookbook ships for the
   RadixArk and NVIDIA exports). BOOT-VERIFIED 2026-10-10: /health 200, chat
   completion answered correctly (17*23=391), W3 battery 38/38 n=1 (saturated —
@@ -25,6 +29,9 @@ metadata:
   model_dtype: nvfp4
   kv_dtype: fp8
   tags: lcg_favorite
+
+mods:
+  - mods/stage-qwen38-ple-local
 
 defaults:
   port: 8000
@@ -39,10 +46,15 @@ defaults:
   max_num_batched_tokens: 4096
   num_speculative_tokens: 4
   gpu_memory_utilization: 0.8
+  served_model_dir: /cache/runtime/qwen38-ple-local
+  # Never {model}: sparkrun rebinds it to the prepared snapshot path (BeeGFS), so the served id
+  # would be that path. This literal + --revision {model_revision} are the identity tokens.
+  served_model_name: local-inference-lab/Qwen3.8-Flash-Next-NVFP4
 
 env:
-  # Load-bearing for TP=1: VLLM_PLE_TABLE_MEMORY=disk keeps the ~47.7 GiB FP8 PLE n-gram table off
-  # the device (mmap/pread per step); the rest of the server config is the TP=2 shape at --tp 1.
+  # Load-bearing for TP=1: VLLM_PLE_TABLE_MEMORY=disk keeps the 28.8 GB PLE n-gram table
+  # off the device (mmap/pread per step from the mod-staged node-local tree, not the
+  # BeeGFS snapshot); the rest of the server config is the TP=2 shape at --tp 1.
   VLLM_PLE_TABLE_MEMORY: "disk"
   SAFETENSORS_FAST_GPU: "1"
   VLLM_WORKER_MULTIPROC_METHOD: "spawn"
@@ -55,7 +67,9 @@ env:
   VLLM_B12X_MOE_FP4_LAYER_MAX_INPUT_SCALE: "w13"
 
 command: >
-  vllm serve {model}
+  vllm serve {served_model_dir}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
   --host {host}
   --port {port}
   --tensor-parallel-size {tensor_parallel}
