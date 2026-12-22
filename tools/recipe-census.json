@@ -46,8 +46,8 @@
     "shipped": 8
    },
    "media": {
-    "attic": 4,
-    "shipped": 20
+    "attic": 5,
+    "shipped": 19
    },
    "ornith": {
     "attic": 14,
@@ -67,8 +67,8 @@
    }
   },
   "by_status": {
-   "attic": 197,
-   "shipped": 104
+   "attic": 198,
+   "shipped": 103
   }
  },
  "counts": {
@@ -1502,7 +1502,7 @@
    ]
   },
   {
-   "attic": 1,
+   "attic": 2,
    "family": "minimax-h3",
    "quants": [
     "fp8"
@@ -1510,8 +1510,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/media/zz-minimax-h3-fl2va-t2va-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "33.1B"
    ]
@@ -4628,33 +4628,6 @@
     "denoising",
     "streaming",
     "draft"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "minimax-h3",
-   "kv_dtype": "",
-   "lane": "media",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "MiniMaxAI/MiniMax-H3",
-   "model_dtype": "fp8",
-   "model_params": "33.1B",
-   "model_revision": "0919fb684102ef115126612f3fbb84d1027e7317",
-   "path": "recipes/media/zz-minimax-h3-fl2va-t2va-sglang.yaml",
-   "quant": "fp8",
-   "runtime": "sglang",
-   "served": "MiniMaxAI/MiniMax-H3",
-   "status": "shipped",
-   "tags": [
-    "media",
-    "video",
-    "audio",
-    "single_user"
    ]
   },
   {
@@ -8728,6 +8701,33 @@
   },
   {
    "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "minimax-h3",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "MiniMaxAI/MiniMax-H3",
+   "model_dtype": "fp8",
+   "model_params": "33.1B",
+   "model_revision": "0919fb684102ef115126612f3fbb84d1027e7317",
+   "path": "attic/media/zz-minimax-h3-fl2va-t2va-sglang.yaml",
+   "quant": "fp8",
+   "runtime": "sglang",
+   "served": "MiniMaxAI/MiniMax-H3",
+   "status": "attic",
+   "tags": [
+    "media",
+    "video",
+    "audio",
+    "single_user"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:v0.5.22-cu130@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae",
    "draft_model": "",
    "eval_only": false,
@@ -10352,6 +10352,6 @@
    ]
   }
  ],
- "source_commit": "13297b247617db71fe4b0961a571917a41aa4e47",
+ "source_commit": "5fd021c1eb0ade1241a245fbb1f6afd40bb9c20f",
  "version": 1
 }

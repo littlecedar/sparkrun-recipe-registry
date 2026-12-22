@@ -347,7 +347,6 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `media/qwen-image-2.1-turbo-7b-bf16-diffusers-script.yaml` | `restated-managed-path` |
   | `media/viggle-remake-h3-lora-v2v-comfyui-script.yaml` | `restated-managed-path` |
   | `media/zz-inworld-voice-isolator-gpu-script.yaml` | `restated-managed-path` |
-  | `media/zz-minimax-h3-fl2va-t2va-sglang.yaml` | 3× `restated-managed-path` |
   | `ornith/ornith-1.5-35b-a3b-nvfp4-dflash2-sglang.yaml` | 2× `restated-managed-path` |
   | `ornith/ornith-1.5-35b-a3b-nvfp4-yarn-1m-sglang.yaml` | `restated-managed-path` |
   | `ornith/zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml` | `restated-managed-path` |
