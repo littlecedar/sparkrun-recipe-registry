@@ -12,11 +12,13 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage
 from autofactory.pipeline import merge as merge_mod
+from autofactory.pipeline import merge_blockers as mb
 from autofactory.pipeline.merge import (
     MergeError,
     linked_pr_number,
@@ -25,6 +27,8 @@ from autofactory.pipeline.merge import (
     repair_supersession,
 )
 from autofactory.scheduler import (
+    MAX_AUTO_MERGE_RETRIES,
+    MAX_FLAKE_RETRIES,
     FactoryScheduler,
     auto_queue_merge_jobs,
     auto_retry_blocked_merges,
@@ -416,6 +420,85 @@ class RetryTests(unittest.TestCase):
     def _job(self, pr: int):
         return self.db.get_item(f"item-merge-pr-{pr}")
 
+    def _v2_block(
+        self,
+        pr: int,
+        *,
+        reason: str = "local gate is red: tests failed",
+        block_seq: int = 1,
+        blocker: dict | None = None,
+        retries: int = 0,
+        wait_started_at: str = "",
+    ) -> str:
+        job_id = self._block_job(pr, reason=reason, retries=retries)
+        job = self.db.get_item(job_id)
+        spec = dict(job.spec)
+        merge = dict(spec["merge"])
+        merge.update(
+            {
+                "block_seq": block_seq,
+                "blocked_at": "2026-12-20T00:00:00Z",
+                "wait_started_at": wait_started_at or "2026-12-20T00:00:00Z",
+            }
+        )
+        if blocker is not None:
+            merge["blocker"] = blocker
+        self.db.update_item(job_id, actor="test", spec={**spec, "merge": merge})
+        return job_id
+
+    def _scoped_repair(
+        self,
+        pr: int,
+        branch: str,
+        *,
+        block_seq: int = 1,
+        head: str = "a" * 40,
+        item_id: str = "",
+        done: bool = True,
+    ):
+        item = _repair(self.db, pr, branch)
+        if item_id:
+            item = self.db.create_item(
+                kind="maintenance",
+                title=f"Fix PR #{pr}",
+                item_id=item_id,
+                track="support",
+                stage="verifying",
+                status="running",
+                pr_branch=branch,
+                pr_url=f"https://github.com/example/repo/pull/{pr}",
+                spec={
+                    "merge_fix": {
+                        "pr_number": pr,
+                        "head_branch": branch,
+                        "head_sha": head,
+                    }
+                },
+                actor="test",
+            )
+        spec = dict(item.spec)
+        fix = dict(spec.get("merge_fix") or {})
+        fix.update(
+            {
+                "pr_number": pr,
+                "head_branch": branch,
+                "head_sha": head,
+                "block_seq": block_seq,
+            }
+        )
+        item = self.db.update_item(
+            item.id, actor="test", spec={**spec, "merge_fix": fix}
+        )
+        if done:
+            item = self.db.transition_item(
+                item.id,
+                to_stage=Stage.DONE,
+                to_status=ItemStatus.DONE,
+                expected_status=ItemStatus.RUNNING,
+                actor="test",
+            )
+        return item
+
     def _retried_events(self, pr: int) -> list:
         return self.db.list_recent_events(
             entity_type="pr", entity_id=str(pr), event_type="pr.auto_merge_retried", limit=50
@@ -727,6 +810,259 @@ class RetryTests(unittest.TestCase):
         again = auto_retry_blocked_merges(self.db, views=views)
         self.assertEqual([row["reason"] for row in again["skipped"]], ["retry_repair_active"])
         self.assertEqual(self._job(26).status, ItemStatus.BLOCKED)
+
+    def test_old_done_card_is_not_reused_for_a_new_block(self) -> None:
+        owner = _owner(self.db, 40)
+        conflict = mb.make_blocker(
+            cls="conflict",
+            source="rebase",
+            reason="rebase conflicted; paths: recipes/x.yaml",
+            paths=["recipes/x.yaml"],
+            head_sha="a" * 40,
+            base_sha="b" * 40,
+        )
+        self._v2_block(
+            40,
+            reason="rebase conflicted; paths: recipes/x.yaml",
+            block_seq=1,
+            blocker=conflict,
+        )
+        old = self._scoped_repair(40, owner.pr_branch, block_seq=0)
+        report = auto_retry_blocked_merges(
+            self.db, views=[_view(40, owner.pr_branch, mergeable="MERGEABLE")]
+        )
+        self.assertEqual(report["retried"], [])
+        self.assertEqual(report["skipped"][0]["reason"], "retry_repair_created")
+        active = self.db.get_item("item-merge-fix-pr-40-b1")
+        self.assertIsNotNone(active)
+        self.assertNotEqual(active.id, old.id)
+        self.assertEqual(active.spec["merge_fix"]["block_seq"], 1)
+        self.assertEqual(
+            self._job(40).spec["merge"]["fix_item_id"], "item-merge-fix-pr-40-b1"
+        )
+
+    def test_current_block_card_is_not_duplicated(self) -> None:
+        owner = _owner(self.db, 41)
+        blocker = mb.make_blocker(
+            cls="conflict",
+            source="rebase",
+            reason="rebase conflicted; paths: recipes/x.yaml",
+            paths=["recipes/x.yaml"],
+            head_sha="a" * 40,
+            base_sha="b" * 40,
+        )
+        self._v2_block(
+            41,
+            reason="rebase conflicted; paths: recipes/x.yaml",
+            block_seq=1,
+            blocker=blocker,
+        )
+        first = auto_retry_blocked_merges(
+            self.db, views=[_view(41, owner.pr_branch)]
+        )
+        self.assertEqual([row["reason"] for row in first["skipped"]], ["retry_repair_created"])
+        second = auto_retry_blocked_merges(
+            self.db, views=[_view(41, owner.pr_branch)]
+        )
+        self.assertEqual([row["reason"] for row in second["skipped"]], ["retry_repair_active"])
+        cards = [
+            item
+            for item in self.db.list_items()
+            if isinstance((item.spec or {}).get("merge_fix"), dict)
+            and int(item.spec["merge_fix"].get("pr_number") or 0) == 41
+        ]
+        self.assertEqual(len(cards), 1)
+
+    def test_legacy_head_unknown_card_is_recreated(self) -> None:
+        owner = _owner(self.db, 42)
+        self._v2_block(
+            42,
+            reason="CI is not green: tests failed",
+            block_seq=1,
+            blocker=mb.make_blocker(
+                cls="code_red", source="ci", reason="CI is not green", head_sha="a" * 40
+            ),
+        )
+        done = self._scoped_repair(42, owner.pr_branch, block_seq=1)
+        spec = dict(done.spec)
+        fix = dict(spec["merge_fix"])
+        fix.pop("head_sha", None)
+        self.db.update_item(done.id, actor="test", spec={**spec, "merge_fix": fix})
+        report = auto_retry_blocked_merges(
+            self.db, views=[_view(42, owner.pr_branch)]
+        )
+        self.assertEqual(report["retried"], [])
+        self.assertEqual(report["skipped"][0]["reason"], "retry_repair_recreated")
+        fresh_id = report["skipped"][0]["fix_item_id"]
+        self.assertNotEqual(fresh_id, done.id)
+        self.assertIsNotNone(self.db.get_item(fresh_id))
+        self.assertEqual(self._job(42).status, ItemStatus.BLOCKED)
+
+    def test_unknown_mergeable_probe_retries_only_when_it_resolves(self) -> None:
+        owner = _owner(self.db, 43)
+        flake = mb.make_blocker(
+            cls="flake", source="ci", reason="check cancelled", head_sha="a" * 40
+        )
+        self._v2_block(43, reason="check cancelled", block_seq=1, blocker=flake)
+        unknown_view = _view(43, owner.pr_branch, mergeable="UNKNOWN")
+        with mock.patch.object(
+            merge_mod, "probe_pr_merge_view", return_value=unknown_view
+        ):
+            report = auto_retry_blocked_merges(
+                self.db, views=[unknown_view], repo_dir=Path("/tmp")
+            )
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]],
+            ["retry_pr_mergeable_unknown"],
+        )
+        self.assertEqual(self._job(43).status, ItemStatus.BLOCKED)
+        resolved = _view(43, owner.pr_branch, mergeable="MERGEABLE")
+        with mock.patch.object(
+            merge_mod, "probe_pr_merge_view", return_value=resolved
+        ):
+            retried = auto_retry_blocked_merges(
+                self.db, views=[unknown_view], repo_dir=Path("/tmp")
+            )
+        self.assertEqual([row["pr_number"] for row in retried["retried"]], [43])
+        self.assertEqual(retried["retried"][0]["basis"], "transient_cleared")
+
+    def test_flake_and_infra_same_head_green_rearm_without_a_card(self) -> None:
+        for number, klass in ((44, "flake"), (45, "infra")):
+            with self.subTest(klass=klass):
+                owner = _owner(self.db, number)
+                reason = (
+                    "check cancelled"
+                    if klass == "flake"
+                    else "No space left on device"
+                )
+                blocker = mb.make_blocker(
+                    cls=klass, source="ci", reason=reason, head_sha="a" * 40
+                )
+                self._v2_block(
+                    number, reason=reason, block_seq=1, blocker=blocker
+                )
+                report = auto_retry_blocked_merges(
+                    self.db,
+                    views=[
+                        _view(
+                            number,
+                            owner.pr_branch,
+                            headRefOid="a" * 40,
+                            statusCheckRollup=[
+                                {
+                                    "name": "gate",
+                                    "status": "COMPLETED",
+                                    "conclusion": "SUCCESS",
+                                }
+                            ],
+                        )
+                    ],
+                )
+                self.assertEqual([row["pr_number"] for row in report["retried"]], [number])
+                event = report["retried"][0]
+                self.assertEqual(event["basis"], "transient_cleared")
+                self.assertEqual(event["repair_item_id"], "")
+                cards = [
+                    item
+                    for item in self.db.list_items()
+                    if isinstance((item.spec or {}).get("merge_fix"), dict)
+                    and int(item.spec["merge_fix"].get("pr_number") or 0) == number
+                ]
+                self.assertEqual(cards, [])
+                self.assertEqual(self._job(number).status, ItemStatus.QUEUED)
+
+    def test_transient_budget_is_bounded_per_block_and_head(self) -> None:
+        owner = _owner(self.db, 46)
+        blocker = mb.make_blocker(
+            cls="flake", source="ci", reason="check cancelled", head_sha="a" * 40
+        )
+        self._v2_block(46, reason="check cancelled", block_seq=1, blocker=blocker)
+        job = self._job(46)
+        spec = dict(job.spec)
+        merge = dict(spec["merge"])
+        merge["flake_retries"] = {f"1:{'a' * 40}": MAX_FLAKE_RETRIES}
+        self.db.update_item(job.id, actor="test", spec={**spec, "merge": merge})
+        view = _view(46, owner.pr_branch, headRefOid="a" * 40)
+        bounded = auto_retry_blocked_merges(self.db, views=[view])
+        self.assertEqual(bounded["retried"], [])
+        self.assertEqual(bounded["skipped"][0]["reason"], "retry_flake_limit")
+        # A new block has its own budget key, so the same head can retry once.
+        job = self._job(46)
+        spec = dict(job.spec)
+        merge = dict(spec["merge"])
+        merge["block_seq"] = 2
+        self.db.update_item(job.id, actor="test", spec={**spec, "merge": merge})
+        next_block = auto_retry_blocked_merges(self.db, views=[view])
+        self.assertEqual([row["pr_number"] for row in next_block["retried"]], [46])
+        self.assertEqual(next_block["retried"][0]["retry"], 1)
+
+    def test_skip_audit_is_deduplicated_per_block(self) -> None:
+        owner = _owner(self.db, 47)
+        self._v2_block(
+            47,
+            reason="CI is not green: tests failed",
+            block_seq=1,
+            blocker=mb.make_blocker(
+                cls="code_red", source="ci", reason="CI is not green", head_sha="a" * 40
+            ),
+        )
+        view = _view(47, owner.pr_branch, mergeable="MERGEABLE")
+        auto_retry_blocked_merges(self.db, views=[view])
+        self._scoped_repair(47, owner.pr_branch, block_seq=1)
+        auto_retry_blocked_merges(self.db, views=[view])
+        events = self._retried_events(47)
+        skipped = self.db.list_recent_events(
+            entity_type="pr",
+            entity_id="47",
+            event_type="pr.auto_merge_skipped",
+            limit=50,
+        )
+        self.assertEqual(events, [])
+        # One skip for the created card, one for its active state per block.
+        reasons = [event.payload["reason"] for event in skipped]
+        self.assertIn("retry_repair_created", reasons)
+        self.assertEqual(reasons.count("retry_repair_active"), 1)
+        job = self._job(47)
+        spec = dict(job.spec)
+        merge = dict(spec["merge"])
+        merge["block_seq"] = 2
+        merge["blocked_at"] = "2026-12-21T00:00:00Z"
+        self.db.update_item(job.id, actor="test", spec={**spec, "merge": merge})
+        repair_card = self.db.get_item("item-merge-fix-pr-47")
+        fix_spec = dict(repair_card.spec)
+        fix = dict(fix_spec["merge_fix"])
+        fix["block_seq"] = 2
+        self.db.update_item(
+            repair_card.id, actor="test", spec={**fix_spec, "merge_fix": fix}
+        )
+        auto_retry_blocked_merges(self.db, views=[view])
+        skipped2 = self.db.list_recent_events(
+            entity_type="pr",
+            entity_id="47",
+            event_type="pr.auto_merge_skipped",
+            limit=50,
+        )
+        reasons2 = [event.payload["reason"] for event in skipped2]
+        self.assertEqual(reasons2.count("retry_repair_created"), 2)
+        self.assertTrue(
+            any(
+                event.payload.get("reason") == "retry_repair_created"
+                and event.payload.get("block_seq") == 2
+                for event in skipped2
+            )
+        )
+
+    def test_active_owner_pauses_and_resets_wait_clock(self) -> None:
+        _owner(self.db, 48, stage="verifying", status="queued")
+        self._v2_block(48, reason="local gate is red", block_seq=1)
+        self._scoped_repair(48, "autofactory/owner-48", block_seq=1)
+        report = auto_retry_blocked_merges(
+            self.db, views=[_view(48, "autofactory/owner-48")]
+        )
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["owning_item_active"])
+        merge = self._job(48).spec["merge"]
+        self.assertNotEqual(merge["wait_started_at"], "2026-12-20T00:00:00Z")
+        self.assertEqual(merge["block_seq"], 1)
 
 
 class RetrySwitchTests(unittest.TestCase):

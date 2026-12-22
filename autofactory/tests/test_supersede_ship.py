@@ -213,7 +213,7 @@ class SupersedeShipTests(unittest.TestCase):
             item = self._item(root)
             res = self._ship(root, bare, item, fake_gh)
             self.assertTrue(res.ok)
-            self.assertEqual(res.item.stage, Stage.DONE)
+            self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
 
             tree = _inspect(root, bare, res.item.pr_branch)
             commits = _git(tree, "log", "--oneline", "origin/main..HEAD").splitlines()

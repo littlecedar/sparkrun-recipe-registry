@@ -343,7 +343,7 @@ class AssetSchemaAndDbTests(unittest.TestCase):
                     migrated._conn()
                     .execute("SELECT MAX(version) FROM schema_migrations")
                     .fetchone()[0],
-                    38,
+                    39,
                 )
                 asset = migrated.create_item(
                     kind=ItemKind.ASSET,

@@ -1475,9 +1475,11 @@ class FactoryDB:
         *,
         item_budget_defaults: Mapping[str, Any] | None = None,
         item_budget_provider: Any = None,
+        read_only: bool = False,
     ) -> None:
         self._raw_path = str(db_path)
         self._is_memory = self._raw_path == ":memory:"
+        self._read_only = bool(read_only) and not self._is_memory
         self.db_path = Path(self._raw_path) if not self._is_memory else Path(":memory:")
         self.item_budget_defaults = normalize_item_budget(fallback=item_budget_defaults)
         # Read live so a Budget-tab edit applies to the next item creation.
@@ -1528,6 +1530,20 @@ class FactoryDB:
         return dict(self.item_budget_defaults), "factory"
 
     def _open_connection(self) -> sqlite3.Connection:
+        if self._read_only:
+            conn = sqlite3.connect(
+                f"file:{self._raw_path}?mode=ro",
+                uri=True,
+                timeout=5.0,
+                isolation_level=None,
+                check_same_thread=True,
+            )
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only = ON")
+            conn.execute("PRAGMA busy_timeout = 5000")
+            with self._conn_lock:
+                self._connections.add(conn)
+            return conn
         if not self._is_memory:
             parent = self.db_path.parent
             parent.mkdir(parents=True, exist_ok=True)

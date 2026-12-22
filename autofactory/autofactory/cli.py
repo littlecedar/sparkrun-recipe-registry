@@ -1967,7 +1967,10 @@ def _run_merge_recovery(args: Any) -> int:
     db_path = app.paths.db_path
     if not Path(db_path).exists():
         raise CLIError(f"factory database not found: {db_path}")
-    db = FactoryDB(db_path)
+    read_only = args.mr_cmd == "audit" or (
+        args.mr_cmd == "recover" and bool(getattr(args, "dry_run", False))
+    )
+    db = FactoryDB(db_path, read_only=read_only)
     try:
         if args.mr_cmd == "audit":
             audit = audit_closed_merges(

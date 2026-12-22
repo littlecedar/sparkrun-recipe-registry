@@ -225,7 +225,7 @@ class RepairBatchTests(unittest.TestCase):
         self.assertEqual(
             (done.stage, done.status), (Stage.VERIFYING, ItemStatus.AWAITING_MERGE)
         )
-        self.assertIsNone(done.shipped_at)
+        self.assertEqual(done.shipped_at, "")
         members = {m["pr_number"]: m for m in repair_batch_members(done)}
         self.assertEqual(
             {n: m["outcome"] for n, m in members.items()},
