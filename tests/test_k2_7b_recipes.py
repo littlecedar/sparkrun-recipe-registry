@@ -8,11 +8,11 @@ PyYAML: the repo declares jinja2 + netifaces and the offline cache has no PyYAML
 so a test that imports it cannot run on a head node, in a container, or on a
 laptop. See AGENTS.md, "tools/ and tests/ are stdlib-only, on purpose".
 
-Where the recipes live. The lane now ships ONE 7B recipe -- the Uno arm at
+Where the recipes live. The lane ships ONE 7B recipe -- the Uno arm at
 recipes/ifm/k2-horizon-7b-fp8-uno-sglang.yaml. The plain and NGRAM arms were
 retired to attic/ifm/arms/ (see attic/ifm/ARMS-MANIFEST.md for the retire
-rationale); they are still guarded here, read by explicit path from ATTIC_DIR,
-so their pins and measured numbers stay honest without re-shipping them.
+rationale); their frozen guards live beside them in
+attic/ifm/test_k2_7b_archived_recipes.py.
 
 Why these exist. The failure modes here are quiet ones: a recipe that boots,
 serves, and returns HTTP 200 while being silently 2x slower than intended, or one
@@ -56,41 +56,27 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RECIPE_DIR = REPO_ROOT / "recipes" / "ifm"
 IFM_MODS_DIR = REPO_ROOT / "recipes" / "ifm" / "mods"
-ATTIC_DIR = REPO_ROOT / "attic" / "ifm" / "arms"
 
-# Only the Uno arm ships. The other two are archived (attic/ifm/arms/) and still
-# guarded, so their pins and measured numbers stay verifiable at their new paths.
-BASE = ATTIC_DIR / "k2-horizon-7b-fp8-sglang.yaml"
-NGRAM = ATTIC_DIR / "k2-horizon-7b-fp8-ngram-sglang.yaml"
+# Only the Uno arm ships.
 UNO = RECIPE_DIR / "k2-horizon-7b-fp8-uno-sglang.yaml"
 
-ALL = [BASE, NGRAM, UNO]
+ALL = [UNO]
 
 # VERIFIED from the HF API. A recipe drifting from its own pin is serving a
 # different checkpoint than the one the analysis was done against. The shipped
-# Uno arm was re-pinned 2026-12-12 (the delta was non-weight files only); the two attic
-# arms keep the 2026-09-20 SHA their measurements were taken at.
+# Uno arm was re-pinned 2026-12-12 (the delta was non-weight files only).
 MODEL = "IFM/K2-Horizon-7B-FP8"
 MODEL_REVISION = "bda5c07d84764ecccaac4af0315bd20ac6ebbeda"          # shipped UNO, 2026-12-12
-ATTIC_MODEL_REVISION = "59d473210f0b9ee3ea559a867fc23e7059473944"    # as archived
-EXPECTED_PINS = {BASE: ATTIC_MODEL_REVISION,
-                 NGRAM: ATTIC_MODEL_REVISION,
-                 UNO: MODEL_REVISION}
+EXPECTED_PINS = {UNO: MODEL_REVISION}
 # v0.5.20 is the first release containing models/xllm.py (PR #37654).
 MIN_SGLANG_TAG = "v0.5.20"
 MIN_SGLANG = tuple(int(x) for x in MIN_SGLANG_TAG.lstrip("v").split("."))
 CONTAINER_DIGEST = (
     "sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97"
 )
-# The archived arms are frozen at the build they were measured on (2026-10-08) and
-# keep that pin; only the shipped arm follows the lane's engine bump (v0.5.22 ->
-# v1.0.0, the fleet pin that closes CVE-2026-111391/127222 and the Pillow criticals).
-ARCHIVED_CONTAINER_DIGEST = (
-    "sha256:06e4f2ed21afde4ff513cda65070124e727ba23ccaeff7712b8c40e1097d611f"
-)
-EXPECTED_CONTAINER_DIGEST = {BASE: ARCHIVED_CONTAINER_DIGEST,
-                             NGRAM: ARCHIVED_CONTAINER_DIGEST,
-                             UNO: CONTAINER_DIGEST}
+# The shipped arm follows the lane's engine bump (v0.5.22 -> v1.0.0, the fleet
+# pin that closes CVE-2026-111391/127222 and the Pillow criticals).
+EXPECTED_CONTAINER_DIGEST = {UNO: CONTAINER_DIGEST}
 
 # Flags sglang does not accept at all.
 BANNED_ALWAYS = [
@@ -190,19 +176,6 @@ class RecipeExistence(unittest.TestCase):
         for p in ALL:
             self.assertTrue(p.is_file(), "missing recipe %s" % p)
 
-    def test_shipped_set_is_exactly_uno_with_siblings_archived(self):
-        """Catch an orphaned or un-retired 7B-FP8 file before it forks the lineage."""
-        found = sorted(p.name for p in RECIPE_DIR.glob("*7b-fp8*.yaml"))
-        self.assertEqual(
-            found,
-            ["k2-horizon-7b-fp8-uno-sglang.yaml"],
-            "recipes/ifm/ ships the Uno arm only",
-        )
-        # Hard existence check on the archived siblings, NOT a glob equality:
-        # attic/ifm/arms/ already holds the 36B arms, so name the 7B ones directly.
-        for p in (BASE, NGRAM):
-            self.assertTrue(p.is_file(), "archived recipe missing %s" % p)
-
 
 class ContainerPin(unittest.TestCase):
     def test_tag_is_new_enough_for_xllm(self):
@@ -286,27 +259,12 @@ class AttentionBackend(unittest.TestCase):
                                 "%s: fa3 cannot be constructed on GB10" % p.name)
             self.assertNotIn("--attention-backend fa3", command(t))
 
-    def test_baseline_and_ngram_use_flashinfer(self):
-        for p in (BASE, NGRAM):
-            self.assertEqual(knobs(strip_comments(read(p)))["attention_backend"],
-                             "flashinfer")
-
     def test_uno_uses_fa4_and_mounts_both_mods(self):
         t = strip_comments(read(UNO))
         self.assertEqual(knobs(t).get("attention_backend"), "fa4",
                          "the Uno probe is only meaningful with fa4")
         self.assertIn("probe-uno-fa4-sm121", t)
         self.assertIn("provide-uno-lora-k2-horizon-7b", t)
-
-
-class Fp8GemmBackend(unittest.TestCase):
-    def test_cutlass_pinned(self):
-        for p in (BASE, NGRAM):
-            t = strip_comments(read(p))
-            self.assertEqual(knobs(t).get("fp8_gemm_backend"), "cutlass",
-                             "%s: `auto` prefers DeepGEMM, whose scale layout "
-                             "excludes SM121" % p.name)
-            self.assertIn("--fp8-gemm-backend {fp8_gemm_backend}", command(t))
 
 
 class NoRedundantQuantization(unittest.TestCase):
@@ -364,43 +322,6 @@ class BannedFlags(unittest.TestCase):
                       "the correction cites the tree_mode gate; keep it")
         self.assertIn("NO second backend", t,
                       "the correction should state the linear-mode fact")
-
-    def test_ngram_needs_no_draft_weights(self):
-        """No trained draft exists for this family; naming one 404s at sync time
-        on every node, after the distribution has already succeeded."""
-        t = strip_comments(read(NGRAM))
-        self.assertNotIn("--speculative-draft-model-path", command(t))
-        self.assertEqual(knobs(t).get("speculative_algorithm"), "NGRAM")
-        self.assertIn("--speculative-num-draft-tokens", command(t))
-
-    def test_ngram_drives_breadth_not_eagle_topk(self):
-        """NGRAM must set breadth via --speculative-ngram-max-bfs-breadth.
-
-        _handle_ngram declares, unconditionally (no `is None` guard):
-            speculative_eagle_topk = cfg.speculative_ngram_max_bfs_breadth
-        and resolution_result() (arg_groups/overrides.py:248-272 at v0.5.20)
-        consults the declaration stash BEFORE _raw_input -- i.e. before whatever
-        the operator typed. So `--speculative-eagle-topk 4` on an NGRAM launch is
-        at best redundant and at worst silently replaced by the breadth default
-        (10). A recipe that "sets" breadth that way benchmarks a different width
-        than it advertises, and the log will not say so.
-
-        num-draft-tokens is NOT affected: _handle_ngram declares it only when it
-        is None, so passing it is honoured. That asymmetry is the whole trap.
-        """
-        t = strip_comments(read(NGRAM))
-        self.assertNotIn("--speculative-eagle-topk", command(t),
-                         "NGRAM breadth must be set via --speculative-ngram-max-bfs-breadth; "
-                         "eagle_topk is overwritten by _handle_ngram")
-        self.assertIn("--speculative-ngram-max-bfs-breadth", command(t))
-        breadth = knobs(t).get("speculative_ngram_max_bfs_breadth")
-        self.assertIsNotNone(breadth, "breadth must be an explicit knob")
-        self.assertLessEqual(int(breadth), 10, "breadth is the sglang ceiling")
-        # num_steps is derived as draft_tokens // topk, so a breadth that does
-        # not divide the verify width silently floors the derivation to 1.
-        self.assertEqual(int(knobs(t)["speculative_num_draft_tokens"]) % int(breadth), 0,
-                         "num_draft_tokens must be a multiple of breadth")
-
 
 class KnobsAreConsumed(unittest.TestCase):
     def test_every_knob_reaches_command(self):
@@ -925,47 +846,10 @@ class NegativeControls(unittest.TestCase):
         t = read(UNO) + "\n# --enable-lora is rejected by _handle_uno, so absent\n"
         self.assertNotIn("--enable-lora", command(strip_comments(t)))
 
-    def test_fa3_would_be_detected(self):
-        mutated = read(BASE).replace("attention_backend: flashinfer",
-                                     "attention_backend: fa3")
-        self.assertEqual(knobs(strip_comments(mutated))["attention_backend"], "fa3")
-
     def test_drifted_revision_would_be_detected(self):
         mutated = read(UNO).replace(MODEL_REVISION, "main")
         self.assertNotEqual(knobs(strip_comments(mutated))["model_revision"],
                             EXPECTED_PINS[UNO])
-
-    def test_attic_pin_is_checked_against_its_own_value(self):
-        """The two attic arms are frozen at the SHA they were measured at, so a
-        single shared pin constant would have to be wrong for one of the three
-        files. Prove the per-file expectation is what actually compares."""
-        self.assertNotEqual(EXPECTED_PINS[BASE], EXPECTED_PINS[UNO])
-        mutated = read(BASE).replace(ATTIC_MODEL_REVISION, MODEL_REVISION)
-        self.assertNotEqual(knobs(strip_comments(mutated))["model_revision"],
-                            EXPECTED_PINS[BASE])
-
-    def test_old_image_would_be_detected(self):
-        mutated = read(BASE).replace(MIN_SGLANG_TAG, "v0.5.19")
-        self.assertNotIn(MIN_SGLANG_TAG, strip_comments(mutated))
-
-    def test_auto_dtype_would_be_detected(self):
-        mutated = read(BASE).replace("dtype: bfloat16", "dtype: auto")
-        self.assertNotEqual(knobs(strip_comments(mutated))["dtype"], "bfloat16")
-
-    def test_oversized_context_would_be_rejected(self):
-        """512K of bf16 KV is 72 GiB. The guard must refuse it at 0.85."""
-        mutated = read(BASE).replace("max_model_len: 131072", "max_model_len: 524288")
-        d = knobs(strip_comments(mutated))
-        pool = DEVICE_BYTES * float(d["gpu_memory_utilization"]) - WEIGHT_BYTES
-        self.assertLess(pool / (int(d["max_model_len"]) * KV_BYTES_PER_TOKEN),
-                        MIN_CONCURRENT_FULL_CTX)
-
-    def test_orphaned_knob_would_be_detected(self):
-        mutated = read(BASE).replace("  page_size: 1",
-                                     "  page_size: 1\n  temperature: 1.0")
-        t = strip_comments(mutated)
-        self.assertIn("temperature", knobs(t))
-        self.assertNotIn("temperature", placeholders(t))
 
     def test_draft_model_path_would_be_detected(self):
         mutated = command(strip_comments(read(UNO))) + " --speculative-draft-model-path x"

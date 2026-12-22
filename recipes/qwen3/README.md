@@ -133,7 +133,7 @@ not tidy or re-edit them.
 
 What is no longer in `recipes/qwen3/`: the lane's measurement histories, boot receipts, A/B receipts,
 quality-battery tables, and per-knob campaign notes — all of that is in the archived `AGENTS.md` and
-the docs above. Guard: [`tests/test_qwen3_recipes.py`](../../tests/test_qwen3_recipes.py) covers the
+the docs above. Guard: [`attic/qwen3/test_qwen3_recipes.py`](../../attic/qwen3/test_qwen3_recipes.py) covers the
 TensorFold arm; the lane's SGLang arms are covered by
 [`tests/test_recipe_placeholder_resolution.py`](../../tests/test_recipe_placeholder_resolution.py);
 the moved VL recipes are covered by

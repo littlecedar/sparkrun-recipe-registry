@@ -1,7 +1,9 @@
 """Guards for the `bound-engram-cache` mod.
 
-Run:
-    python3 -m unittest discover -s tests -v
+Run (archived: this file lives in `attic/ds4/`, so `unittest discover -s tests`
+no longer picks it up -- run it by path instead):
+    python3 -m unittest attic.ds4.test_bound_engram_cache -v
+    python3 attic/ds4/test_bound_engram_cache.py
 
 Stdlib-only, deliberate (AGENTS.md: "tools/ and tests/ are stdlib-only, on
 purpose") -- this must run on a head node, in a container, and on a laptop.
@@ -32,7 +34,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 MOD_DIR = REPO_ROOT / "attic" / "ds4" / "mods" / "bound-engram-cache"
 RUN_SH = MOD_DIR / "run.sh"
 PATCHER = MOD_DIR / "patch_engram_fadvise.py"

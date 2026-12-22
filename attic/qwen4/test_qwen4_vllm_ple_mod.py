@@ -1,7 +1,9 @@
 """Guards for the house `fix-qwen3.8-flash-next-vllm` mod and its two consumers.
 
-Run:
-    python3 -B -m unittest discover -s tests -v
+Run (archived: this file lives in `attic/qwen4/`, so `unittest discover -s tests`
+no longer picks it up -- run it by path instead):
+    python3 -B -m unittest attic.qwen4.test_qwen4_vllm_ple_mod -v
+    python3 attic/qwen4/test_qwen4_vllm_ple_mod.py
 
 Why these exist. The mod was deleted on 2026-10-11 on the assumption that the eugr registry carried
 the same patch; by 2026-10-22 the mirror (`spark-arena/eugr-recipes@0bdc9c9`, 26 mods) did not, and
@@ -24,11 +26,8 @@ import re
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 MOD_DIR = REPO_ROOT / "attic" / "qwen4" / "mods" / "fix-qwen3.8-flash-next-vllm"
-# One copy per lane: the archived arms resolve `../mods`, and the lane keeps its own copy.
-# Duplication is the repo's lane-locality rule, so parity is asserted instead of assumed.
-MOD_DIR_LANE = REPO_ROOT / "recipes" / "qwen4" / "mods" / "fix-qwen3.8-flash-next-vllm"
 MOD_NAME = "fix-qwen3.8-flash-next-vllm"
 ARMS = (
     REPO_ROOT / "attic" / "qwen4" / "arms" / "qwen3.8-flash-next-nvfp4-vllm.yaml",
@@ -87,16 +86,9 @@ class PatchBehaviour(unittest.TestCase):
 
 class ConsumersResolveTheMod(unittest.TestCase):
     def test_mod_ships_with_its_readme(self):
-        for directory in (MOD_DIR, MOD_DIR_LANE):
-            for name in ("run.sh", "apply-ple-patch.py", "README.md"):
-                self.assertTrue((directory / name).is_file(), f"{directory}/{name}")
-
-    def test_the_two_lane_copies_are_byte_identical(self):
         for name in ("run.sh", "apply-ple-patch.py", "README.md"):
-            self.assertEqual(
-                (MOD_DIR / name).read_bytes(), (MOD_DIR_LANE / name).read_bytes(),
-                f"the lane copies of {name} have drifted",
-            )
+            self.assertTrue((MOD_DIR / name).is_file(), f"{MOD_DIR}/{name}")
+
     def test_no_arm_asks_the_registry_for_it(self):
         for arm in ARMS:
             self.assertNotIn(f"@eugr/mods/{MOD_NAME}", arm.read_text(encoding="utf-8"), arm.name)

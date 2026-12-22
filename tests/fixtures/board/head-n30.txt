@@ -1,6 +1,0 @@
-head|ts=2026-11-22T01:12:36Z
-unit|beegfs-mgmtd|active,success,0
-unit|beegfs-meta|activating,exit-code,36536
-unit|beegfs-storage|active,success,0
-register_sha|55ea2a142b868f08444f2141cae6721ea972541a40d1ac527f41f955f6c2d74c
-window_lock|absent

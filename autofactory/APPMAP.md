@@ -62,7 +62,6 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `gc status` | — | read |
 | `graph` | — | read |
 | `health` | — | read |
-| `import-legacy` | `--queue-json QUEUE_JSON` `--db DB!` `--dry-run` | write |
 | `logs-daemon` | `--config-dir CONFIG_DIR` `--host HOST` `--port PORT` | write |
 | `logs` | `sub` `target` `--lines LINES` `--follow` `--since SINCE` `--run-id RUN_ID` `--format LOG_FORMAT` | read |
 | `pr reconcile` | `--apply` | write |

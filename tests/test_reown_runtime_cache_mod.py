@@ -95,11 +95,9 @@ class FailsClosedOnStuckRepair(unittest.TestCase):
 class RecipesOrderTheModAfterTheWriter(unittest.TestCase):
     MODS = (
         REPO_ROOT / "recipes" / "explore" / "ernie-5.5-flash-base-tp4-flashinfer-sparse-sglang.yaml",
-        REPO_ROOT / "attic" / "ds4" / "zz-ds4-1017-sm121-arm5-fi073.yaml",
     )
     WRITER = {
         MODS[0]: "ernie55-flashinfer-sparse-sglang",
-        MODS[1]: "dsv41-sglang-overlay",
     }
 
     def test_each_recipe_lists_reown_after_the_hook_that_writes_the_cache(self) -> None:

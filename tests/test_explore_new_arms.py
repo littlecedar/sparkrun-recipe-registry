@@ -52,7 +52,6 @@ from tests.test_ornith_recipes import parse_text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPLORE = REPO_ROOT / "recipes" / "explore"
-ATTIC_EXPLORE = REPO_ROOT / "attic" / "explore"
 
 ARMS = (
     "kolibri-1-apex-24bpw-llamacpp.yaml",
@@ -388,7 +387,23 @@ class NegativeControls(unittest.TestCase):
     def test_local_tag_without_distribution_disabled_fails_the_guard(self):
         # The local-only exemption is the explicit block, not the tag shape:
         # drop the block and the same local tag becomes a violation.
-        raw = (ATTIC_EXPLORE / RIPPLE_BF16).read_text(encoding="utf-8")
+        raw = (
+            'recipe_version: "2"\n'
+            "model: example/Ripple-65B-Preview\n"
+            "model_revision: " + "a" * 40 + "\n"
+            "container: oci-relay/pinned:" + "b" * 64 + "\n"
+            "runtime: vllm\n"
+            "min_nodes: 2\n"
+            "max_nodes: 2\n"
+            "defaults:\n"
+            "  port: 8000\n"
+            "  tensor_parallel: 2\n"
+            "distribution_config:\n"
+            "  containers:\n"
+            "    enabled: false\n"
+            "command: >\n"
+            "  vllm serve {model} --port {port}\n"
+        )
         raw = mutate(raw, "distribution_config:", "distribution_disabled:")
         self.assertTrue(digest_violations(parse_text(raw)))
 

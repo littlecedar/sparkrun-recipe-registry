@@ -1,7 +1,9 @@
 """Guards for the qwen4 lane's TP=4 arm (the W6 workstream).
 
-Run:
-    python3 -m unittest discover -s tests -v
+Run (archived: this file lives in `attic/qwen4/`, so `unittest discover -s tests`
+no longer picks it up -- run it by path instead):
+    python3 -m unittest attic.qwen4.test_qwen4_recipes -v
+    python3 attic/qwen4/test_qwen4_recipes.py
 
 Stdlib-only; recipes parsed as TEXT with regex, like the rest of tests/ (see
 AGENTS.md: tests/ never gains a dependency).
@@ -37,7 +39,7 @@ import re
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 TP4 = REPO_ROOT / "attic" / "qwen4" / "arms" / "qwen3.8-flash-next-labquant-tp4-sglang.yaml"
 TP2 = REPO_ROOT / "recipes" / "qwen4" / "qwen3.8-flash-next-nvfp4-labquant-sglang.yaml"
 

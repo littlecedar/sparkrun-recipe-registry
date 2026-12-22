@@ -948,7 +948,7 @@ by an in-image test suite before a boot is allowed.
   no longer hold — but it is not a runtime component.
 - **Chat-template staging** sits beside the adapter set but is not part of it: the 1017 refresh ships
   no `chat_template.jinja` on purpose, and both the overlay launcher (symlink farm,
-  `launcher.py:106-111`) and the stock-tree mod (`recipes/ds4/mods/dsv41-chat-template-stage/run.sh:11-19`)
+  `launcher.py:106-111`) and the stock-tree mod (`attic/ds4/mods/dsv41-chat-template-stage/run.sh:11-19`)
   stage the same file; without it a templateless checkpoint serves under SGLang's default template,
   which is the wrong output shape (`run.sh:13-15`). **Verdict: load-bearing correctness on any tree**
   — which is why the stock-tree S0 arm carries the staging mod even with no adapter at all.
@@ -962,7 +962,7 @@ by an in-image test suite before a boot is allowed.
 2026-10-26.** The S0 control boot of `attic/ds4/zz-ds4-1017-main-tree-sglang.yaml` (the stock
 main tree `6563312` with the staging mod and no knapcio overlay —
 `attic/ds4/zz-ds4-1017-main-tree-sglang.yaml:11-12,34-35`;
-`recipes/ds4/mods/dsv41-chat-template-stage/run.sh:12`; the knapcio `boot.py` is not in that image,
+`attic/ds4/mods/dsv41-chat-template-stage/run.sh:12`; the knapcio `boot.py` is not in that image,
 which is why the overlay launcher exits rc=2 there) FAILED at engine init on rank 0:
 `ValueError: Mxfp4FlashinferCutlassMoEMethod requires hidden_size and
 intermediate_size_per_partition to be multiples of 128 (got hidden=5120, intermediate=576)` →
@@ -1240,7 +1240,7 @@ The five transformer shards are `IQ2_XXS/…-0000i-of-00006.gguf`, i = 1..5; the
 sixth shard but lives at the repo root, so llama.cpp's shard discovery (it opens 2..6 beside `-m`'s
 directory) needs
 `IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00006-of-00006.gguf` to exist.
-[`mods/dsv41-engram-shard-link`](mods/dsv41-engram-shard-link) creates it pre-exec: idempotent
+[`attic/ds4/mods/dsv41-engram-shard-link`](../../attic/ds4/mods/dsv41-engram-shard-link) creates it pre-exec: idempotent
 `ln -sfn`, fail-closed if no Engram file is on the node, `chown -h` back to the cache owner, no
 network. It also searches the pool for the identical unpruned-release copy so the common case does
 not re-download 110.60 GB.
