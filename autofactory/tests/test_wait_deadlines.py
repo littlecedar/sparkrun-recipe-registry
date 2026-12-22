@@ -375,6 +375,8 @@ class WaitDeadlineTests(unittest.TestCase):
             report = waits.sweep(self.db, T0, "test", repo_dir=Path("/tmp"))
         self.assertEqual((len(report["resolved"]), closed), (1, [41]))
         saved = self.db.get_item(job.id)
+        self.assertIs(saved.stage, Stage.RETIRED)
+        self.assertIs(saved.status, ItemStatus.RETIRED)
         self.assertTrue(saved.spec["merge"]["conflict_verdict"])
         self.assertEqual(
             self.db.pull_request("example/repo", 41)["state"], "closed"
@@ -390,6 +392,8 @@ class WaitDeadlineTests(unittest.TestCase):
         ]
         self.assertEqual(len(verdicts), 1)
         self.assertEqual(self.db.list_gates(item_id=job.id), [])
+        again = waits.sweep(self.db, T0 + 60, "test")
+        self.assertEqual(again["resolved"], [])
         for number, state, status in (
             (47, "blocked", ItemStatus.BLOCKED),
             (48, "armed", ItemStatus.QUEUED),
@@ -419,6 +423,90 @@ class WaitDeadlineTests(unittest.TestCase):
         self.assertEqual(sorted(closed), [47, 49, 52])
         self.assertEqual(self.db.pull_request("example/repo", 51)["state"], "green")
         self.assertEqual(self.db.pull_request("example/repo", 52)["state"], "closed")
+
+    def test_blocked_merge_job_without_checkout_still_retires(self) -> None:
+        job = self.db.create_item(
+            kind=ItemKind.MERGE_PR,
+            title="Merge PR #43",
+            item_id="item-merge-pr-43",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            pr_url="https://github.com/example/repo/pull/43",
+            pr_branch="autofactory/owner-43",
+            spec={
+                "merge": {
+                    "pr_number": 43,
+                    "pr_url": "https://github.com/example/repo/pull/43",
+                    "source_item_id": "owner-43",
+                    "blocked_reason": "local gate is red",
+                    "conflict_signature": "c" * 40,
+                }
+            },
+        )
+        blocked = self.db.transition_item(
+            job.id,
+            to_status=ItemStatus.BLOCKED,
+            actor="test",
+        )
+        self._stamp(blocked.id, 5 * 3600)
+        with mock.patch(
+            "autofactory.scheduler._close_pull_request",
+            side_effect=RuntimeError("no repository checkout"),
+        ):
+            report = waits.sweep(self.db, T0, "test")
+        self.assertEqual(len(report["resolved"]), 1)
+        saved = self.db.get_item(job.id)
+        self.assertIs(saved.stage, Stage.RETIRED)
+        self.assertIs(saved.status, ItemStatus.RETIRED)
+        self.assertTrue(saved.spec["merge"]["conflict_verdict"])
+        verdicts = [
+            row
+            for row in self.db.list_events(entity_type="pr", entity_id="43", limit=50)
+            if row.event_type == "pr.conflict_verdict"
+        ]
+        self.assertEqual(len(verdicts), 1)
+
+    def test_blocked_merge_job_already_carrying_verdict_still_retires(self) -> None:
+        job = self.db.create_item(
+            kind=ItemKind.MERGE_PR,
+            title="Merge PR #42",
+            item_id="item-merge-pr-42",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            pr_url="https://github.com/example/repo/pull/42",
+            pr_branch="autofactory/owner-42",
+            spec={
+                "merge": {
+                    "pr_number": 42,
+                    "pr_url": "https://github.com/example/repo/pull/42",
+                    "source_item_id": "owner-42",
+                    "blocked_reason": "conflict on recipes/x.yaml",
+                    "conflict_signature": "f" * 40,
+                    "conflict_verdict": True,
+                    "head_sha": "a" * 40,
+                    "base_sha": "b" * 40,
+                }
+            },
+        )
+        blocked = self.db.transition_item(
+            job.id,
+            to_status=ItemStatus.BLOCKED,
+            actor="test",
+        )
+        self._stamp(blocked.id, 5 * 3600)
+        report = waits.sweep(self.db, T0, "test")
+        self.assertEqual(len(report["resolved"]), 1)
+        saved = self.db.get_item(job.id)
+        self.assertIs(saved.stage, Stage.RETIRED)
+        self.assertIs(saved.status, ItemStatus.RETIRED)
+        verdicts = [
+            row
+            for row in self.db.list_events(entity_type="pr", entity_id="42", limit=50)
+            if row.event_type == "pr.conflict_verdict"
+        ]
+        self.assertEqual(verdicts, [])
 
     def test_file_and_default_over_ceiling_clamped_unless_operator_override(self) -> None:
         path = Path(self._td.name) / "budget.json"
