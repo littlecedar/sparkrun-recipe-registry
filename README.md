@@ -261,8 +261,10 @@ Lane doc: [`recipes/liquidai/README.md`](recipes/liquidai/README.md).
 | Recipe | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s | Size | Mem% | API | TP | Model Cards |
 |:----------------------------------------------|:------|------------:|-------:|-------:|--------:|---------------------:|------:|---------------------:|---:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | liquidai-lfm3-1.7b-q4km-llamacpp | ✨🤏📜 | — | — | — | — | 1.10GB | — | /v1/chat/completions | 1 | [Model][LiquidAI/LFM3-1.7B-GGUF] |
+| liquidai-lfm3-omni-2b-llamacpp | 👀🎼📜 | 139.4 | — | — | — | 1.61GB | — | /v1/chat/completions | 1 | [Model][LiquidAI/LFM3-Omni-2B-GGUF] |
 
 * _Booted and measured 2026-11-07 at C1 137.51 ± 2.90 t/s on one slot; C2–C10 stay `—` because they time queuing, not concurrency._
+* _Two-cell vision+audio arm booted 2026-11-07 and re-measured 2026-12-22 on one slot; C1 is the image-cell decode rate (text-only 145.65 t/s), and C2–C10 stay `—` because `parallel: 1`._
 
 **Decision arms** — prefill-only `/v1/systemone` scorers measured by the decision lane's ladder, so
 the cells are **req/s**, not t/s. See [`recipes/liquidai/README.md`](recipes/liquidai/README.md#liquidai-d1-2b-q8-systemone-llamacpp).
@@ -340,6 +342,8 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [baidu/ERNIE-5.5-Flash-Base]: https://huggingface.co/baidu/ERNIE-5.5-Flash-Base
 
 [LiquidAI/LFM3-1.7B-GGUF]: https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF
+
+[LiquidAI/LFM3-Omni-2B-GGUF]: https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF
 
 [LiquidAI/d1-2B-GGUF]: https://huggingface.co/LiquidAI/d1-2B-GGUF
 

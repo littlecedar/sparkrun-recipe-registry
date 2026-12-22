@@ -82,8 +82,8 @@ answer, and `tools/synthetic_png.py` synthesises solid-colour fixtures for those
 **acceptance** — the request took an image part and the reply was not blank — never an accuracy
 number, and a queue row promising them a "standard suite" score overstates what exists. The media
 lane's whistle chain is speech in, not vision. The speech member is the only one of the three with
-a real quality cell, which is why `zz-liquidai-lfm3-audio-2b-llamacpp` is the only one of them
-authored so far.
+a real quality cell, which is why `zz-liquidai-lfm3-audio-2b-llamacpp` remains `zz-` while the
+Omni arm shipped on measured acceptance and WER cells.
 
 ## Arms — measured 2026-11-07
 
@@ -479,17 +479,15 @@ python3 tools/vl-arm-probe.py \
 sparkrun run recipes/liquidai/zz-liquidai-lfm3-vl-2b-llamacpp.yaml -H <node> --cluster WOPR
 ```
 
-## Omni arm — `zz-liquidai-lfm3-omni-2b-llamacpp` (first boot 2026-11-07; second boot requested 2026-12-22)
+## `liquidai-lfm3-omni-2b-llamacpp` (promoted 2026-12-22; first boot 2026-11-07)
 
 `LiquidAI/LFM3-Omni-2B` — vision and speech in, through one 475M projector that carries both towers
 (the GGUF reads `clip.has_vision_encoder = 1` **and** `clip.has_audio_encoder = 1`, arch `lfm3`, so
-this pin loads it). Recipe [`zz-liquidai-lfm3-omni-2b-llamacpp.yaml`](zz-liquidai-lfm3-omni-2b-llamacpp.yaml).
-It keeps `zz-` until its confirming second boot reproduces the cells on the pinned revision
-`d508b88f…` and container digest `sha256:54a20333…`; the second-boot request was recorded
-2026-12-22, with its receipt targeted at
-`~/benchmarks/liquidai-20261222/zz-liquidai-lfm3-omni-2b-llamacpp/` (`serve.log`, `vl.json`,
-`asr-tts.json`, and container/GPU memory readings). Promotion to a non-`zz-` recipe or ranked
-retirement follows that receipt.
+this pin loads it). Recipe [`liquidai-lfm3-omni-2b-llamacpp.yaml`](liquidai-lfm3-omni-2b-llamacpp.yaml).
+Promoted from `zz-` after its confirming second boot on 2026-12-22 reproduced both cells on the
+pinned revision `d508b88f…` and container digest `sha256:54a20333…`; second-boot receipt
+`~/benchmarks/liquidai-20261222/zz-liquidai-lfm3-omni-2b-llamacpp/` (`REPORT.md`, `serve.log`,
+`vl.json`, `asr-tts.json`, `footprint.log`).
 
 **First-boot measurement (2026-11-07, `.35`, task `sparkrun_3c7350680b8ab93f_133f565f8169`, port 8024).**
 `/props` reports `modalities: vision, video, audio` all true — the projector's both towers are live.
@@ -522,6 +520,24 @@ text (364,286 tokens, 500) transcribes **exactly** here, through `/v1/audio/tran
 d1-Omni audio gap was the decision surface, not the audio tower — recorded in the decision lane with
 this arm as the cross-check.
 
+**Second-boot confirmation (2026-12-22, `.35`, task `sparkrun_b8fc8a155b213d1e_bc26793ac9b8`,
+port 8024).** Receipt `~/benchmarks/liquidai-20261222/zz-liquidai-lfm3-omni-2b-llamacpp/`.
+`/props` again reports `modalities: vision, video, audio` all true.
+
+| cell | 2026-11-07 baseline | 2026-12-22 second boot | decision |
+|---|---:|---:|---|
+| image prompt / cost | 275 / **258 tokens** | 275 / **258 tokens** (0.618× text-only prefill) | same cost, pass |
+| image prefill / decode | 1524.64 / 152.18 t/s | 1381.47 / 139.42 t/s | acceptance non-blank, pass |
+| text-only prefill / decode | 775.87 / 151.06 t/s | 854.01 / 145.65 t/s | pass (no-image control again invented a description) |
+| audio ASR WER | 0.000 (0.192 s) | **0.000** (0.219 s, ceiling 0.25) | pass |
+| `/tts` | 222,764 B, 4.64 s @ 24 kHz | **230,444 B, 4.8 s, 24 kHz mono 16-bit, peak 0.50** | pass, real WAV |
+| round-trip WER | 0.000 (0.300 s) | **0.000** (0.165 s, ceiling 0.40) | pass |
+
+Footprint **1.35 GiB** container cgroup `memory.current` (1,451,302,912 B), node used **9.1 GiB** of
+121 GiB, `nvidia-smi` `[N/A]` on GB10; serve log `no_memory_lines` at default verbosity. Workload
+stopped cleanly on `.35` and the lease was released. Verdict: **pass — promoted to
+`liquidai-lfm3-omni-2b-llamacpp.yaml`.**
+
 **Two cells, one boot**, which is the whole point of the row:
 
 | half | instrument | what it asserts |
@@ -548,10 +564,10 @@ python3 tools/audio-asr-tts-probe.py --base-url http://<node>:8024 \
   --lang en --json <receipt>/asr-tts.json
 ```
 
-**Launch (confirming second boot requested 2026-12-22):**
+**Launch:**
 
 ```bash
-sparkrun run recipes/liquidai/zz-liquidai-lfm3-omni-2b-llamacpp.yaml -H <node> --cluster WOPR
+sparkrun run recipes/liquidai/liquidai-lfm3-omni-2b-llamacpp.yaml -H <node> --cluster WOPR
 ```
 
 **Weights must be in the pool — the image cannot fetch them.** Both repos were absent from the shared

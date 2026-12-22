@@ -334,7 +334,7 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `inkling/inkling-2-mini-pi-adapted-lora.yaml` | `recipe-metadata` |
   | `liquidai/zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml` | `recipe-metadata` |
   | `liquidai/zz-liquidai-lfm3-audio-2b-llamacpp.yaml` | `recipe-metadata` |
-  | `liquidai/zz-liquidai-lfm3-omni-2b-llamacpp.yaml` | `recipe-metadata` |
+  | `liquidai/liquidai-lfm3-omni-2b-llamacpp.yaml` | `recipe-metadata` |
   | `liquidai/zz-liquidai-lfm3-vl-2b-llamacpp.yaml` | `recipe-metadata` |
   | `media/audio8-realistic-air-0.6b-bf16-transformers-tts.yaml` | `restated-managed-path` |
   | `media/idol-1.8b-bf16-3dgs-script.yaml` | `restated-managed-path` |
