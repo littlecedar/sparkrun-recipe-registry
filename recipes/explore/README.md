@@ -16,7 +16,9 @@ other **ten** measured arms from the 2026-10-14…18 expansions are
 archived with their receipts in [`attic/explore/`](../../attic/explore/) (manifest:
 [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md)). The three Ripple-65B Preview cells were
 measured 2026-11-20 (one boot each, `rc=0`, §[Ripple-65B Preview](#ripple-65b-preview-2026-11-08-trial)); the
-NVFP4 + DFlash2 cell is promoted to `ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml` (2026-12-22).
+NVFP4 + DFlash2 cell is promoted to `ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml` (2026-12-22),
+and the plain NVFP4 TP=1 cell was measured-rejected and retired to [`attic/explore/`](../../attic/explore/)
+on 2026-12-22.
 The `zz-sensenova-loop-9b-bf16-thinking-ref-vllm` reference-route probe (boot-verified 2026-11-20 on
 `.30`) had no serving measurement path and was retired to [`attic/explore/`](../../attic/explore/) on
 2026-12-22. On the same date the **Kolibri-1 APEX GGUF arm** and the **MiMo-V2.6-Flash NVFP4 trial**
@@ -72,6 +74,7 @@ under `attic/hy/`.
 - [kimi-k3.1-pro-pruned75-mxfp4-vllm-tp4 and siblings retired 2026-11-21](#kimi-k31-pro-pruned75-mxfp4-vllm-tp4-and-siblings-retired-2026-11-21)
 - [Kimi-K3.1-Pro spinoffs: REAPs, drafters and the EXL3 2-bit](#kimi-k31-pro-spinoffs-reaps-drafters-and-the-exl3-2-bit)
 - [Ripple-65B Preview (2026-11-08 trial)](#ripple-65b-preview-2026-11-08-trial)
+- [zz-ripple-65b-preview-nvfp4-tp1-vllm — retired 2026-12-22](#zz-ripple-65b-preview-nvfp4-tp1-vllm--retired-2026-12-22)
 - [zz-edge0-145b-nvfp4-latentmoe-strata](#zz-edge0-145b-nvfp4-latentmoe-strata)
 - [twil-8b-bf16-reasoning-sglang](#twil-8b-bf16-reasoning-sglang)
 - [muse-glimmer-30b-q4km-thinking-tools-llamacpp](#muse-glimmer-30b-q4km-thinking-tools-llamacpp)
@@ -157,7 +160,7 @@ one is set.
 | `mellum2.1-12b-a2.5b-q4km-thinking-llamacpp` | **111.9 ± 0.3** | 111.9 / 151.1 / **208.0** / 146.4 (8 slots, peak c5); **ten slots 2026-10-22: 110.5 / 154.3 / 208.3 / 186.0** (peak still c5) | 131,072 × `parallel: 8` shipped; `parallel: 10` probe logs `n_slots = 10, n_ctx_slot = 131,072`, `kv_unified` | 37/37 · **36/37 battery @4096** (`needle-1` empty reply in 1 of 3) · 3/3 @131k (32k 3/3 by union) · 77.0% · 93.5% · **88.3%** · **97** | **8.07 GB** · no util (llama.cpp sizes its own pool) | `~/benchmarks/mellum-gguf-20261017/perf-ladder.json`, `summary.md`; ten-slot `~/benchmarks/mellum-c10-20261022/REPORT.md`; `~/benchmarks/mellum-gguf-tools4096-20261017/bfcl.json` | **KEEP — fastest decode + best aggregate peak + smallest**; **[§Easy-traffic selection](#easy-traffic-selection-2026-10-22): the SELECTED single-node easy-traffic arm (2026-10-22)** |
 | `spark-x2.6-4b-bf16-sglang` | **20.38 ± 0.09** | 20.38 / 46.38 / 99.27 / **156.20** (still rising at c10) | KV 723,730 tok = **5.52×** at 131,072 (hybrid: 9 full + 27 sliding layers → 24.84 GB + 59.64 GB pools); `max_num_seqs: 32` | **37/37** thinking-on @4096 · **30/37** thinking-off · — · — · tool-call PASS · — | 8.22 GB bf16 loaded as 9.27 GB · util 0.85 (84.48 GB KV, 14.80 GB spare) · TTR 167.4 s port / 252.5 s HTTP | `~/benchmarks/spark-x26-20261022/` (`boot.log`, `serve.log`, `ladder.json`, `battery-thinking-{on,off}.json`) | **accuracy control — 37/37 at C1 20.38; the FP8 tier doubles C1 and ties it** |
 | `zz-spark-x2.6-4b-int8-sglang` | — (never served) | — (never served) | — | — | 5.47 GB resident (4.47 GB checkpoint) · loaded in 28.08 s, died 57 s in | `~/benchmarks/spark-x26-20261022/` (`boot-int8.log`, `serve-int8.log`) | **measured-rejected at the kernel level — `int8_scaled_mm` unimplemented for sm_121**; [retired to `attic/explore/`](../../attic/explore/zz-spark-x2.6-4b-int8-sglang.yaml) 2026-11-20 |
-| `zz-ripple-65b-preview-nvfp4-tp1-vllm` | **4.0** | 4.0 / 7.7 / 17.2 / 25.3 (still rising at c10) | — (KV grant not captured on the 2026-11-20 boot; `max_model_len` 524288 configured) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB weights (~53.3 GiB) · util 0.90 · TTR 375 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the TP=1 reference: 4.0 t/s decode at c1, 25.3 at c10** |
+| `zz-ripple-65b-preview-nvfp4-tp1-vllm` | **4.0** | 4.0 / 7.7 / 17.2 / 25.3 | KV grant **796,898 tok = 1.52×** at 524,288 | **36/37** house4096 (miss `hard-arith-1`) · — · — · — · — · **TEB 100 (15/15, 0 partial)** | TP=1 · 1 node · 57.2 GB weights (~53.3 GiB) · util 0.78 · TTR 375 s | `head:~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-vllm/`; `head:~/benchmarks/tp2-completion-20261120/ripple-nvfp4-tp1/`; `head:~/benchmarks/tp2-depth-20261120/ripple-nvfp4-tp1/` | **retire** — measured-rejected: 36/37 misses `hard-arith-1` and leads no lane axis; hard-tier and needle confounds documented in the [retirement subsection](#zz-ripple-65b-preview-nvfp4-tp1-vllm--retired-2026-12-22) |
 | `ripple-65b-preview-nvfp4-tp1-dflash2-vllm` | **9.9** | 9.9 / 16.5 / 24.2 / 34.5 (still rising at c10) | — (KV grant not captured; same 524288 window, draft capped 131072) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB + 8.07 GB draft · util 0.90 · TTR 520 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the drafter roughly doubles c1 decode and adds ~36 % at c10 against the plain TP=1 cell** |
 
 **Memory column read-out:** for vLLM arms it is the shipped `gpu_memory_utilization` cap plus the
@@ -169,9 +172,10 @@ alloc/reserved pair. Peak *host* RSS is not in every receipt, and none is invent
 item is the near-universal discriminator — `nurkrpas` / `nurkraps` / `nrukraps` / `nurkrasp` on
 Laguna-XS, both Muse-Glimmer exports, K2-Horizon-7B, the knapcio TP-4 and ds4 TP-2 lines, and more —
 while the other 36 tasks are typically clean. A sub-37 house score is almost always this one item, and
-it is a real capability miss there, not an instrument artifact; the bar itself is unchanged. The three
-Ripple rows carry **15/15** from the `house4096` cell — a 15-case battery, not the 37-case one — so
-their score is not comparable with the 37/37 rows and is not read as a ranking.
+it is a real capability miss there, not an instrument artifact; the bar itself is unchanged. The Ripple
+rows' first-pass cells carry **15/15** from the `house4096` battery (15 cases); the plain NVFP4 TP=1
+row records the second-pass 37-case battery instead (**36/37**, miss `hard-arith-1`), so it is read on
+the lane-standard house bar and does not rank.
 
 **Tie-break record.** Node count tied at 1 for all but the BF16 TP=2 control (2). Accuracy decided first: Ling (now in [`recipes/ling/`](../ling/)) is the accuracy
 leader (ARC/GSM8K/BFCL all measured, house 37/37); the Mellum GGUF ties the house score and leads BFCL
@@ -1578,6 +1582,10 @@ C2 16.5 / C5 24.2 / C10 34.5 t/s, house 36/37 @4096, needle 3/3 @131072, GSM8K 9
 94.0 %, BFCL 91.2 % (reduced shape), TEB 100, rank 33.0 verdict healthy, Apache-2.0 and
 `gated: false`. Its no-drafter NVFP4 TP=1 twin and the BF16 TP=2 control remain `zz-` probes.
 
+## zz-ripple-65b-preview-nvfp4-tp1-vllm — retired 2026-12-22
+
+**Retired to [`attic/explore/zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml`](../../attic/explore/zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml) on 2026-12-22** ([manifest](../../attic/explore/ARMS-MANIFEST.md)) as a measured rejection: ladder **4.0 / 7.7 / 17.2 / 25.3 t/s** at c1/c2/c5/c10, house **36/37** at 4096 (misses `hard-arith-1`), **TEB 100 (15/15, 0 partial)**, KV grant **796,898 tokens = 1.52×** at 524,288, shipped util **0.78**. It leads no lane axis against the much faster 37/37 arms, and its two remaining gaps cannot reverse that result: **the hard tier (n=200) is unmeasured** because GSM8K/ARC run 90–120 s per case here (6–7 h per arm; partial attempts were stopped after 100 min), and **the needle at 524,288 was 0/3** with the confound fully attributed — depths 10/50 used the needle tool's 64-token default budget on a thinking model, and depth 100 died on earlyoom SIGTERM at util 0.90, now fixed to 0.78 — so no retest is needed to justify retirement. Receipts: `head:~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-vllm/`, `head:~/benchmarks/tp2-completion-20261120/ripple-nvfp4-tp1/`, and `head:~/benchmarks/tp2-depth-20261120/ripple-nvfp4-tp1/`.
+
 ## [zz-edge0-145b-nvfp4-latentmoe-strata](zz-edge0-145b-nvfp4-latentmoe-strata.yaml)
 
 **Authored 2026-11-20; booted 2026-11-22 on `.35` only** (`.31`–`.34` carry the production serve and
@@ -1912,7 +1920,8 @@ receipt `run-fd509c81bcb8` (source item `item-99b0aca74d73`). The recipe was nev
 Everything that is not a shipped recipe lives in [`attic/explore/`](../../attic/explore/) — lane working
 state, measured histories, selection receipts, serving traps, the candidate research, and the
 archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe, 4 retired probes
-2026-11-19, 4 retired 2026-11-20, 1 retired 2026-12-17, and the 2026-12-22 retirements: 1 probe, the
+2026-11-19, 4 retired 2026-11-20, 1 retired 2026-12-17, and the 2026-12-22 retirements: 2 probes
+(`zz-sensenova-loop-9b-bf16-thinking-ref-vllm` and `zz-ripple-65b-preview-nvfp4-tp1-vllm`), the
 two ranked conservation arms `kolibri-1-apex-24bpw-llamacpp` and
 `mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm`, MiMo's diagnosis + lane-local mods, and
 `zz-sage-a1.5-35b-a3b-q4km-llamacpp`).
@@ -1964,6 +1973,7 @@ two ranked conservation arms `kolibri-1-apex-24bpw-llamacpp` and
 | [`lumine2-9.65b-bf16-vision-tools-vllm.yaml`](../../attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml) | Retired 2026-12-17 — **deterministic llama-benchy coherence-gate failure**: four healthy boots (`perf:healthy:clean`, oom clean, TTR ~260 s, quality battery mostly passing) all failed at d0 c1 with `Coherence test FAILED: Expected 'Paris'. Got: The capital of France反过来...`, leaving `throughput.cells` empty; the BC chat template adds no implicit thinking prefix and no recipe knob changes the answer. Evidence: [`LUMINE2-SNAPSHOT.md`](LUMINE2-SNAPSHOT.md#assessment-outcome--retired-2026-12-17); receipt `run-fd509c81bcb8`. |
 | [`zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml`](../../attic/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml) | Retired 2026-12-22 — boot-verified reference route only (receipt `head:~/benchmarks/tp2-completion-20261120/sensenova-loop-9b/`), no serving measurement path; llama.cpp registers no `sensenova_loop`, vLLM PR #64832 and SGLang PR #47281 were unmerged. |
 | [`zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml`](../../attic/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml) | Retired 2026-12-22 — **promotion fails the lane C10 bar (85.2 < 116.27)**; 2026-11-20 ten-slot ladder C1 **72.1** / C2 **99.9** / C5 **100.2** / C10 **85.2** t/s (prefill 1971.2 / 1861.0 / 1748.1 / 1674.6), house **36/37** (EASY 19/19, HARD 17/18). The one miss `hard/trick-1` is a deterministic model reasoning loop, not a serve defect: **4/4** empty replies across 2026-11-20 and 2026-11-22 (3/3 in 108/111; 200 `finish_reason=length`, `content=""` with 16,063 chars of `reasoning_content` at 4096 tokens). The recipe shipped `parallel: 4` while the measured ten-slot ladder ran `-o parallel=10`, so the checked-in geometry was never the measured one. Receipts `head:~/benchmarks/tp2-completion-20261120/sage-a1.5-35b/` and `head:~/benchmarks/sage-20261122/run.md`. Retired sibling: [`attic/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml`](../../attic/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml). |
+| [`zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml`](../../attic/explore/zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml) | Retired 2026-12-22 — measured-rejected: ladder **4.0 / 7.7 / 17.2 / 25.3 t/s** at c1/c2/c5/c10, house **36/37** @4096 (miss `hard-arith-1`), TEB 100 (15/15, 0 partial), KV **796,898 tok = 1.52×** at 524,288, util 0.78. Hard tier (n=200) unmeasured (GSM8K/ARC 90–120 s/case, 6–7 h/arm, partial attempts stopped after 100 min) and needle 0/3 at 524,288 confounded (64-token default budget at depths 10/50; earlyoom SIGTERM at depth 100 under util 0.90). Receipts `head:~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-vllm/`, `head:~/benchmarks/tp2-completion-20261120/ripple-nvfp4-tp1/`, `head:~/benchmarks/tp2-depth-20261120/ripple-nvfp4-tp1/`. |
 
 
 ---

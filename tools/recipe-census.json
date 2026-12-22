@@ -18,8 +18,8 @@
     "shipped": 7
    },
    "explore": {
-    "attic": 44,
-    "shipped": 21
+    "attic": 45,
+    "shipped": 20
    },
    "glm": {
     "attic": 7,
@@ -71,8 +71,8 @@
    }
   },
   "by_status": {
-   "attic": 203,
-   "shipped": 100
+   "attic": 204,
+   "shipped": 99
   }
  },
  "counts": {
@@ -2149,7 +2149,7 @@
    ]
   },
   {
-   "attic": 1,
+   "attic": 2,
    "family": "ripple-preview",
    "quants": [
     "bfloat16",
@@ -2158,7 +2158,7 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 2,
+   "shipped": 1,
    "shipped_path": "recipes/explore/ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
    "sizes": [
     "65B"
@@ -3506,34 +3506,6 @@
     "reasoning",
     "tools",
     "fast"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:nightly@sha256:ce30ed09dd797dc3f846891fc6d87fafa2fe4251be4e2ed0d3d0f6fce1885026",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "ripple-preview",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "ricursiveAI/Ripple-65B-Preview-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "65B",
-   "model_revision": "b4b4e36de43b5401f95c8e467cb3d1a355fd1e9f",
-   "path": "recipes/explore/zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "ricursiveAI/Ripple-65B-Preview-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "tools",
-    "large_context",
-    "agent"
    ]
   },
   {
@@ -7415,6 +7387,34 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:nightly@sha256:ce30ed09dd797dc3f846891fc6d87fafa2fe4251be4e2ed0d3d0f6fce1885026",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "ripple-preview",
+   "kv_dtype": "bf16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "ricursiveAI/Ripple-65B-Preview-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "65B",
+   "model_revision": "b4b4e36de43b5401f95c8e467cb3d1a355fd1e9f",
+   "path": "attic/explore/zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "ricursiveAI/Ripple-65B-Preview-NVFP4",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "reasoning",
+    "tools",
+    "large_context",
+    "agent"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
    "draft_model": "",
    "eval_only": false,
@@ -10433,6 +10433,6 @@
    ]
   }
  ],
- "source_commit": "0cefe2e6928251d5abe49d41aa18c7848a04529f",
+ "source_commit": "6760c401d64fb68067d6d4bda3c76b2d68909076",
  "version": 1
 }
