@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MOD_DIR = REPO_ROOT / "recipes" / "glm" / "mods" / "tensorfold-glm53-3bpw-launcher"
-RECIPE = REPO_ROOT / "recipes" / "glm" / "glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml"
+RECIPE = REPO_ROOT / "attic" / "glm" / "glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml"
 
 
 def load_shim():

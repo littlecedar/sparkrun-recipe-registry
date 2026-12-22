@@ -24,7 +24,7 @@ the checkpoint and the DFlash2 drafter, and runs it as a child so rank 0 can
 host the metrics bridge.
 
 Why this is the shipped mechanism (not a custom sparkrun runtime plugin): the
-TensorFold DSV41 lane (`mods/tensorfold-dsv41-launcher`) established the
+TensorFold DSV41 lane (`recipes/ds4/mods/tensorfold-dsv41-launcher`) established it
 pattern -- a `runtime: sglang` recipe whose `command:` is a Python shim that
 consumes sparkrun's node flags and execs a foreign engine. It needs no
 out-of-tree sparkrun plugin, and it inherits sparkrun's model distribution,

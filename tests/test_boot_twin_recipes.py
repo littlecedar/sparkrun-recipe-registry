@@ -20,8 +20,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 TWINS = (
     (
-        "recipes/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml",
-        "recipes/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang-boot2.yaml",
+        "attic/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml",
+        "attic/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang-boot2.yaml",
     ),
 )
 # The Beam TP=4 pair that exercised this beside the GLM pair was retired to

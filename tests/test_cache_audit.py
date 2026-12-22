@@ -239,8 +239,8 @@ class ReclaimVerdict(unittest.TestCase):
 
     def test_live_tree_gets_no_reclaim_action(self):
         # Live today: the knapcio pin, and the 1017 pack the ds4 TP=2 arm serves. The
-        # combined pack is still served -- by the grafted cybersec arm, pinned -- but its
-        # *unpinned* leaf is not; see test_v41_unpinned_leaf_is_stale_after_the_1017_rebase.
+        # combined pack's grafted cybersec arm retired to attic/cybersec/ on 2026-12-21;
+        # see test_v41_unpinned_leaf_is_stale_after_the_1017_rebase.
         for leaf in (FLEET_LEAVES[0][2], FLEET_LEAVES[-1][2]):
             tree = self._tree(leaf, "2026-01-01_00:00")
             kind, _ = audit.verdict(tree, self.keys)
@@ -258,14 +258,16 @@ class ReclaimVerdict(unittest.TestCase):
         self.assertIn("--older-than", audit.reclaim_note(tree, kind, self.now))
 
     def test_v41_unpinned_leaf_is_stale_after_the_1017_rebase(self):
-        # The ds4 TP=2 arm moved to the 1017 pack on 2026-10-17. The grafted cybersec arm still
-        # names the combined pack, but *pinned*, so only the unpinned leaf goes reclaimable.
+        # The ds4 TP=2 arm moved to the 1017 pack on 2026-10-17. The grafted cybersec arm named
+        # the combined pack, *pinned*, until it retired to attic/cybersec/ on 2026-12-21; the
+        # unpinned leaf has no owner at all, and the pinned trunk is now served only by an attic
+        # arm, so neither is live.
         unpinned = self._tree("littlecedar__DeepSeek-V4.1-Flash-EXL3-2.9bpw-wit-2bd42ac5",
                               "2026-01-01_00:00")
         self.assertEqual(audit.verdict(unpinned, self.keys)[0], "stale")
         pinned = self._tree("littlecedar__DeepSeek-V4.1-Flash-EXL3-2.9bpw-wit-4e17d34c",
                             "2026-01-01_00:00")
-        self.assertEqual(audit.verdict(pinned, self.keys)[0], "live")
+        self.assertEqual(audit.verdict(pinned, self.keys)[0], "retired")
 
     def test_mia_leaf_is_stale_after_the_engram_dedup(self):
         # The storage the dedup was for: once the abliterated arm grafts onto the combined

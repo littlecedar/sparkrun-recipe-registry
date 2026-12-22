@@ -18,4 +18,12 @@ Ranked list from `tools/retire-select.py --json --now 2026-12-21T14:35:15Z --bas
 (retired under the recipe-conservation gate for PR #743). Each line is the ranked-list row —
 rank · score · newest evidence · verdict · model GB · family — and the model's disposition.
 
-- `recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml` — #12 · 44.2 · 2026-12-14 · verdict failed · 0.0 GB · Qwen3.8-Flash-Next. vLLM's `ModelConfig` rejects the export's `layer_types` (`qwen_sparse_attention`) before any weight is read (receipts `~/benchmarks/tp12-20261104/qwen3.8-flash-next-uncensored-nvfp4-vllm/`). Model `orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4` **retained**: sibling `recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml` still ships it.
+- `recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml` — #12 · 44.2 · 2026-12-14 · verdict failed · 0.0 GB · Qwen3.8-Flash-Next. vLLM's `ModelConfig` rejects the export's `layer_types` (`qwen_sparse_attention`) before any weight is read (receipts `~/benchmarks/tp12-20261104/qwen3.8-flash-next-uncensored-nvfp4-vllm/`). Model `orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4` **retained** at that retirement: sibling `recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml` still shipped it; that sibling retired in batch `retire-abac56e6a401` below.
+- `recipes/cybersec/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml` → `attic/cybersec/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml` — retired 2026-12-21 under recipe conservation (`ad9fb349`).
+
+## Retirement batch `retire-abac56e6a401` (2026-12-21)
+
+Operator-selected retirement batch `retire-abac56e6a401`; each line is the authoritative ranked row (score · evidence · verdict · model GB · family) and the batch provenance. Two batch members were already archived on main under recipe conservation (above), `qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml` and `qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml`; the two below land with this batch.
+
+- `recipes/cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml` → `attic/cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml` — 41.3 · 2026-12-16T20:35:02Z · verdict healthy · 0.0 GB · DeepSeek-V4.1-Flash. Retired 2026-12-21 in batch `retire-abac56e6a401`.
+- `recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml` → `attic/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml` — 44.2 · 2026-12-14T10:02:40.182462Z · verdict failed · 0.0 GB · Qwen3.8-Flash-Next. Retired 2026-12-21 in batch `retire-abac56e6a401`.

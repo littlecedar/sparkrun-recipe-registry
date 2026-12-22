@@ -33,3 +33,11 @@ so they are measured, not authored. `mods:` reaches back into the live lane
 4-slot leg still falls past C2, so the slot cap is not it either — the mechanism stays open. The
 sweep hook (`recipe_env()` whitelisting `TF_GLM_DFLASH_POLICY` / `TF_GLM_MULTI_WINDOW`) stays in the
 live shim, so a future k/window sweep still needs no per-value recipe.
+
+## Retirement batch `retire-abac56e6a401` (2026-12-21)
+
+Operator-selected retirement batch `retire-abac56e6a401` (lane selection `glm`, operator note `glm`); each line is the authoritative ranked row (score · evidence · verdict · model GB · family) and the batch provenance.
+
+- `recipes/glm/glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml` → `attic/glm/glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml` — 21.3 · 2026-12-16T21:27:13Z · verdict healthy · 0.0 GB · GLM-5.3-EXL3. Retired 2026-12-21 in batch `retire-abac56e6a401`; operator note: `glm`.
+- `recipes/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang-boot2.yaml` → `attic/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang-boot2.yaml` — 13.4 · 2026-12-13T12:46:25Z · verdict healthy · 0.0 GB · GLM-5.3-Flash. Retired 2026-12-21 in batch `retire-abac56e6a401`; operator note: `glm`.
+- `recipes/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml` → `attic/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml` — 9.4 · 2026-12-13T12:27:58Z · verdict healthy · 0.0 GB · GLM-5.3-Flash. Retired 2026-12-21 in batch `retire-abac56e6a401`; operator note: `glm`.

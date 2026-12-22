@@ -1,7 +1,7 @@
 # tensorfold-glm53-3bpw-launcher
 
 Compatibility gate + launcher shim for the **GLM-5.3 EXL3 3.0bpw (full 753B) TP=4 lane**,
-used by [`glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml`](../../glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml)
+used by [`glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml`](../../../../attic/glm/glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml)
 (`recipes/glm/`). The name carries no `flash`: this is the full 753B checkpoint, not the Flash
 line the lane's other recipe serves.
 
@@ -46,7 +46,7 @@ distribution to all four nodes, the InfiniBand/NCCL probe, the per-node runtime
 cache, readiness — is inherited unchanged.
 
 Same pattern as [`../tensorfold-glm-exl3-launcher`](../tensorfold-glm-exl3-launcher/README.md)
-(the 4bpw lane) and `mods/tensorfold-dsv41-launcher` (the DSV41 lane): a `runtime: sglang`
+(the 4bpw lane) and `recipes/ds4/mods/tensorfold-dsv41-launcher` (the DSV41 lane): a `runtime: sglang`
 recipe whose command is a Python shim, no out-of-tree sparkrun plugin.
 
 ## The CLI surface actually mapped

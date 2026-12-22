@@ -32,7 +32,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GLM_EXL3 = REPO_ROOT / "recipes" / "glm" / "mods" / "tensorfold-glm-exl3-launcher" / "launcher.py"
 GLM_3BPW = REPO_ROOT / "recipes" / "glm" / "mods" / "tensorfold-glm53-3bpw-launcher" / "launcher.py"
-TF_DSV41 = REPO_ROOT / "mods" / "tensorfold-dsv41-launcher" / "launcher.py"
+TF_DSV41 = REPO_ROOT / "recipes" / "ds4" / "mods" / "tensorfold-dsv41-launcher" / "launcher.py"
 GRAFT_RUN = REPO_ROOT / "recipes" / "cybersec" / "mods" / "graft-dsv41-ablit-wo-b" / "run.sh"
 
 REPO = "Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold"
@@ -207,7 +207,7 @@ class Glm3bpwCheckpoint(ResolverCase):
 
 
 class TensorfoldDsv41Checkpoint(ResolverCase):
-    """`mods/tensorfold-dsv41-launcher/launcher.py:265-273`, including the bare-id fallback."""
+    """`recipes/ds4/mods/tensorfold-dsv41-launcher/launcher.py:265-273`, including the bare-id fallback."""
 
     PATH = TF_DSV41
     RESOLVER = "resolve_checkpoint"

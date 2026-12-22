@@ -17,10 +17,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [Gating and the token prerequisite](#gating-and-the-token-prerequisite)
 - [qwen3.8-27b-uncensored-nvfp4-sglang](#qwen38-27b-uncensored-nvfp4-sglang)
 - [qwen3.8-27b-uncensored-nvfp4-nextn-sglang](#qwen38-27b-uncensored-nvfp4-nextn-sglang)
-- [qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang](#qwen38-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang)
 - [nex-n2.5-mini-uncensored-nvfp4-sglang](#nex-n25-mini-uncensored-nvfp4-sglang)
-- [qwen3.8-flash-next-uncensored-nvfp4-sglang](#qwen38-flash-next-uncensored-nvfp4-sglang)
-- [deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang](#deepseek-v41-flash-abliterated-cyber-tp2-tensorfold-sglang)
 - [orcacyber-nano-1.0-15.7g-gguf-llamacpp](#orcacyber-nano-10-157g-gguf-llamacpp)
 - [orcacyber-nano-1.0-13g-gguf-llamacpp](#orcacyber-nano-10-13g-gguf-llamacpp)
 - [orcacyber-nano-1.0-15.7g-dflash2-llamacpp](#orcacyber-nano-10-157g-dflash2-llamacpp)
@@ -28,12 +25,11 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 
 ## Gating and the token prerequisite
 
-**Every arm is gated on the Hub (`gated: auto`)** — the five SGLang/vLLM arms, arm 1's NEXTN
-sibling (which serves arm 1's repo), and arm 6's GGUF repo. A distributed registry cannot assume an
+**Every arm is gated on the Hub (`gated: auto`)** — the SGLang/vLLM arms, arm 1's NEXTN
+sibling (which serves arm 1's repo), and the GGUF repos. A distributed registry cannot assume an
 `HF_TOKEN`, so the prerequisite is explicit here and in every recipe's `metadata.caveats`:
 
-- each runner node needs an `HF_TOKEN` whose user has **accepted that repo's release**, and
-- two arms (2 and 5) pull *two* gated repos each (the body/stock pack and the overlay).
+- each runner node needs an `HF_TOKEN` whose user has **accepted that repo's release**.
 
 Without the token the model acquisition fails at launch, with the exact repo id named. **No
 weights are redistributed by this registry; recipes ship repo ids, revisions, and wiring only.**
@@ -148,54 +144,6 @@ receipt `~/benchmarks/cybersec-nextn-20261018/`.
   `~/benchmarks/fill-20261202/qwen3.8-27b-uncensored-nvfp4-nextn-sglang/` (`ladder.json`,
   `house.json`).
 
-## `qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang`
-
-**Arm 2 — POSITIVE (TP=1).** Overlay arm: the overlay repo ships **no weights**.
-
-- Body: [sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4] — ~20.5 GB + 0.85 GB MTP,
-  compressed-tensors NVFP4, `qwen3_5`, AEON-7 abliteration. Draft: [z-lab/Qwen3.8-27B-DFlash2].
-- The overlay [drowzeys keys-Qwen3.8-27B…Single-DGXSpark] adds only the cybersecurity-unlock
-  **chat template** (+ the YaRN rope overlays for the 1M route), staged by
-  `recipes/cybersec/mods/provide-uncensored-chat-template` into `/cache/runtime/uncensored-template/` and passed
-  via `--chat-template`.
-- Runtime sglang, TP 1, DFlash2 spec decode; `--kv-cache-dtype auto`. Served id:
-  `sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4` — the AEON body *through the cyber
-  template*.
-- Boots (`GET /v1/models` = repo id; uncensored template confirmed in the serve log); receipts in
-  attic AGENTS.md §8.
-- **Decode ladder (2026-10-17, one GB10, shipped chain): C1 30.2 ± 1.5 · C2 49.4 ± 6.8 · C5 84.6 ± 9.1
-  · C10 92.9 ± 5.1 t/s** @ d=0, pp 2048, tg 128, n=5 — `bench_3ee8fda63ada`, receipt
-  `~/benchmarks/ladders-solo-20261017/`. The index row's C2/C5/C10 are this boot; its C1 33.3 is the
-  earlier single-point figure. Per-request decode falls 30.2 → 25.8 → 21.3 → 14.6 t/s across the four
-  cells while the aggregate rises, so the arm scales by stream count, not by per-stream speed — the
-  same shape the qwen3.8-27B NVFP4 sibling shows on its own ladder.
-- **Idle-fill re-measure (2026-12-02, `.31`, shipped chain): C1 28.2 ± 4.5 · C2 50.3 ± 6.2 ·
-  C5 77.7 ± 7.0 · C10 96.8 ± 4.2 t/s** @ d=0, pp 2048, tg 128, n=5 — the 2026-10-17 ladder
-  reproduces (C1 -6.7 %, C2 +1.8 %, C5 -8.2 %, C10 +4.2 %, all inside the 7-25 % inter-boot
-  floor). The uncensored overlay template again loaded from
-  `/cache/runtime/uncensored-template/chat_template.jinja` (`Detected user specified Jinja chat
-  template with content format: openai`), the DFlash2 draft resolved from the local snapshot
-  (`50307d4c`), and the standard suite scores **100**/100, 15/15 scenarios (deployability 85,
-  responsiveness 51). Receipt
-  `~/benchmarks/fill-20261202/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang/`
-  (`ladder.json`, `house.json`).
-
-- `chat_template_path` is the file `recipes/cybersec/mods/provide-uncensored-chat-template` writes into the managed
-  runtime cache (`/cache/runtime/uncensored-template/chat_template.jinja`); the command consumes it
-  via `--chat-template`.
-- `max_num_seqs: 48` is a clamp, not the granted concurrency: the dense 27B body (48 GDN + 16
-  full-attention layers) hits the same mamba-state-pool clamp as the qwen3.8-27B NVFP4 recipe —
-  read `capped to` in the serve log for the real number.
-
-
-**Standard suite — four of five legs pass (2026-10-19, one boot).** Contract `max_model_len=262144`,
-ready, `finish=stop`; house **37/37** (19/19 + 18/18); hard **ARC 184/200 (92.0 %) · GSM8K 187/200
-(93.5 %)**; tools **1064/1240 (85.8 %)** in 8,978 s. **Needle reads `fail` at 3/3 · 3/3 · 3/3**: the
-262,144 rung's reply hit the 512-token answer budget (`status: TRUNCATED`, the reasoning-only shape the
-0.9B arm also shows), so the verdict is the instrument's, not a retrieval miss — at 131,072 and 32,768
-every depth answered. Receipt `~/benchmarks/cybersec-27b-ablit-suite-20261019/` (`summary.json`,
-per-check JSON, `bfcl.json`).
-
 ## `nex-n2.5-mini-uncensored-nvfp4-sglang`
 
 **Arm 3 — NEGATIVE (TP=1).** Weights checkpoint, no overlay.
@@ -237,258 +185,6 @@ per-check JSON, `bfcl.json`).
   default or per request — while `chat_template_kwargs {"enable_thinking": false}` is what fills
   `content` (1600 chars where the other shapes returned none). The vLLM recipe now ships the value
   that works; a caller wanting the scratchpad passes `{"reasoning_effort": "high"}` per request.
-
-## `qwen3.8-flash-next-uncensored-nvfp4-sglang`
-
-**Arm 4 — NEGATIVE (TP=2).** Weights checkpoint, no overlay.
-
-- Model: [orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4] — ~183.5 GB (the ~100 GB bf16 PLE
-  n-gram tensor dominates the size), compressed-tensors NVFP4 experts + FP8 attention,
-  weight-only, KV bf16, `qwen4_exp`. Runtime sglang, TP 2, `gpu_memory_utilization: 0.85`
-  (~184 GB sits near the two-node 0.85 ceiling). Served id: the repo id.
-- **Negative under SGLang; vLLM route unblocked 2026-10-15** (companion recipe
-  `qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml`). SGLang's compressed-tensors loader maps the
-  export's scheme to `CompressedTensorsW4A16Sparse24` and refuses (`ImportError` at scheduler init) — a
-  **loader-scheme** failure, not memory, distribution, or the arch. On the card's vLLM route the same
-  `mixed-precision` config resolves **per group** to `CompressedTensorsW8A16Fp8` (the `naive-quantized`
-  FP8 attention/GDN and shared-expert group) and `CompressedTensorsW4A4Fp4` (the NVFP4 experts group,
-  weight-only), and `Qwen4ExpForConditionalGeneration` imports from `vllm/models/qwen4_exp` — both
-  established in the pinned image `ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:7717585a…`, which
-  is resident with an identical digest on the head, `.34`, and `.35`. The "image distribution is
-  unusable" gate is **superseded** (see attic AGENTS.md §8): a direct `docker pull` by digest measured
-  76–142 MB/s on `.34`, and the relay's ~0.3 MB/s was the relay's own stream, not the network.
-  **Route evidence is loader-level, not measured serving behaviour.** The checkpoint (183.5 GB per
-  node) was *not* reclaimed on 2026-10-14 as previously recorded here: both `.34` and `.35` have
-  held it complete since the 2026-10-15 staging, re-verified 2026-10-21 (18/18 shards, 183.48 GB,
-  zero bytes fetched), so no re-fetch cost remains and the index rows wait only on a boot receipt
-  (`.35` still carries 78.06 GB of orphan `.incomplete` blobs from the 2026-10-15 attempt — residue
-  for a storage pass, not a partial tree). Pinning
-  `--quantization` to another value is **not** a fix: arm 1 shows SGLang reads the right scheme from
-  `config.json` when the export is one it implements.
-
-**The vLLM route is measured NOT BOOTABLE on the pinned image (2026-10-19, two launches).** Both
-attempts died at model load with `ValueError: Found different quantization schemes for the shards of
-language_model.model.layers.3.self_attn.qkv_proj` from compressed-tensors' `should_ignore_layer`.
-Mechanism: the image's `qwen4_exp` model maps `qkv_proj` onto four shards including
-`indexer.index_qk_proj` (`vllm/models/qwen4_exp/nvidia/model.py:703`) so the fused QKV+indexer GEMM
-can load it, while the export keeps that indexer in bf16 (`ignore`, no `weight_scale` in the tensor
-map). A fused linear cannot carry two schemes, so the loader refuses. The model's LoRA path is
-written to avoid this — `model.py:726` swaps in a three-shard mapping and `qsa.py:508` skips the
-fusion — but the swap lands after `get_quant_config` has already captured the four-shard mapping, so
-`--enable-lora` (attempt 2, confirmed in the engine's non-default args) fails identically. Unblocking
-is image-side: a vLLM build whose mapping excludes ignored shards, or a model-code mod (engine change
-→ owner approval). Receipt `~/benchmarks/cybersec-flashnext-20261019/REPORT.md`. No index row.
-
-**Both candidate engines are now refuted, on two different gates (2026-10-21).** The b12x build
-`sha256:cf5a2a53…` (vLLM `0.1.dev21830+g8244d1c44.d20261015`) cannot construct the model config at
-all — `ModelConfig` rejects the export's `layer_types` because `qwen_sparse_attention` is not one of
-its members, so no weight is read and the compressed-tensors question above is never reached.
-`vllm/vllm-openai:v0.31.0@sha256:c1c9f6fd…` clears that schema gate (multi-modal warmup and NCCL
-`world_size=2` run) and then dies at worker init with
-`NotImplementedError: Qwen4Exp PLE embedding does not support quantization config
-CompressedTensorsConfig`. What this arm needs is an image that has **both** `qwen_sparse_attention`
-and a PLE-embedding-aware compressed-tensors path; neither named build has both, and no recipe knob
-moves either. Receipt `~/benchmarks/cybersec-flashnext-b12x-20261021/`.
-
-**Engine-image trap, for any future adoption of the upstream vLLM image:** `vllm/vllm-openai`
-declares `ENTRYPOINT ["vllm","serve"]`, which consumes the launcher sparkrun appends — the launch is
-refused until it is cleared (`executor_config: {entrypoint: ""}`, or `-o entrypoint=` for one run).
-The sparkrun-built `b12x` image has no such entrypoint, so a recipe that swaps between them needs
-that line.
-
-## `deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang`
-
-**Arm 5 — POSITIVE (TP=2).** Graft arm: the overlay repo ships **no weights**.
-
-- Stock: the [combined littlecedar pack][combined pack] — ~197 GB of EXL3 mul1 K=5 weights (39
-  shards) **plus the Engram tables** under `engram/`, the same repo the ds4 TP=2 arm serves
-  (weight shards byte-for-byte the Mia pack; pinned to `48afcd1c…`). The overlay [drowzeys
-  DeepSeek-V4.1-Flash-Abliterated…Unleashed] is a 682 MB `layers.10-35 attn.wo_b` **EXL3 mul1
-  K=5 sidecar** that `recipes/cybersec/mods/graft-dsv41-ablit-wo-b` grafts onto that pack under
-  `/cache/runtime/dsv41-ablit` (104 tensors edited; L0-9, L36-39, MTP, embed/head, experts stay
-  stock), synchronously and fail-closed inside the 600 s pre-exec hook budget (measured 148 s /
-  137 s per node on the combined stock, 2026-10-17). *0.4.3 raises that budget to
-  `hooks.timeout_s` (default 3600 s), so the margin is now larger than measured here.*
-- Runtime sglang shim → `mods/tensorfold-dsv41-launcher` (reused unchanged from the ds4 lane).
-  The command carries `--stock-model {model}`: the validator's identity token **and** the pack
-  the launcher reads the Engram tables from. Served id:
-  `drowzeys/DeepSeek-V4.1-Flash-Abliterated-Cybersecurity-Unleashed` — the graft tree's
-  identity, not the body pack. GPU memory utilisation stays ≤ 0.85.
-- **One pack per node serves both TP=2 arms** since 2026-10-17: the arm no longer mounts
-  `recipes/cybersec/mods/dsv41-engram-fetch`. The graft tree links the stock pack's `engram/`
-  rather than copying it. The author's script hardlinks every shard it does not edit but
-  `shutil.copytree`s every *directory* — `engram/` is one — and a hardlink of the snapshot's own
-  **relative** `../../blobs/…` symlink does not resolve outside the snapshot, so grafting straight
-  from it both copied the ~189 GiB table set and left those shards as dead links. The mod hands the
-  script a view of absolute symlinks with `engram/` excluded, and symlinks the tables in: the tree
-  measures **119 GiB** (`du` == `du --apparent-size`; the 24 rewritten shards are the only real
-  bytes, the other 15 and `engram/` are links).
-- **The tree is generation-checked on every boot.** The mod resolves its stock from `refs/main`
-  (the recipe's `model_revision` never reaches the mod), so a complete tree is only no-oped while
-  its copied metadata (`config.json`, `tokenizer_config.json`, `model.safetensors.index.json`,
-  `quantization_config.json`, `chat_template.jinja`) still matches the stock that resolved: a moved
-  `main` fails the launch instead of pairing a new Engram table set with the tree's old hardlinked
-  weights. Delete `/cache/runtime/dsv41-ablit` to rebuild at the new generation.
-- **The served prompt changed with the stock.** The graft tree copies the combined pack's
-  `chat_template.jinja` (the pack's 15,348 B upstream file) where the Mia-era graft carried the
-  older 11,410 B exl3-era template — the guard-free one `attic/ds4/AGENTS.md` §12.14 credits for the
-  2026-10-06 vision success. This arm passes no `--vision`, so it serves that file as-is: an
-  `image_url` part answered HTTP 400 from the template before 2026-10-17 and a client-typed
-  placeholder does so now, and any arm-5 number measured earlier is not template-comparable.
-- **Decode ladder (2026-10-19, TP=2, shipped chain, engram ON):** C1 **67.02 ± 3.19 · C2 52.95 ±
-  1.49 · C5 47.75 ± 0.53 · C10 46.78 ± 0.33 t/s** @ d0, pp 2048, tg 128, n=5, decode rows of
-  `bench_484eb77839b4` (`ladder.json`); receipt `~/benchmarks/cybersec-arm5-ladder-20261019/`.
-  The aggregate falls with concurrency — the TensorFold shape the ds4 TP=2 stock arm shows
-  (68.6 / 48.1 / 44.6 / 42.1) — with per-request decode 50.19 / 38.24 / 34.29 t/s at c2/5/10.
-  This C1 (engram ON) supersedes the 63.7 decode-triage figure from the engram-OFF 2026-10-17 boot
-  (`bench_44534d5024c0`).
-- **Provenance caveat on that row (2026-10-30):** the 67.02 / 52.95 / 47.75 / 46.78 ladder is a
-  **`.34`+`.35`** measurement — the 2026-10-19 `launch.log` names `.34` and `.35`, with
-  `Placement: 2 hosts from --hosts` — and it was taken **before** the 2026-10-24 migration that moved
-  the HF cache (`~/.cache/huggingface` → `/mnt/beegfs/huggingface`) onto the pool, which is where this
-  arm's **Engram tables** live; **`/cache/runtime`** (rank cache, graft tree) is **not** on the pool
-  — `stat -f` reads the managed runtime cache as ext3 on 2026-10-30, so the runtime tree is innocent.
-  Every post-migration reading of the arm is a `.30`+`.35` boot: **13.72 / 11.02 / 10.62 / 10.59 t/s** at
-  c1/c2/c5/c10 on the pre-repin container (`zz-abliterated-cyber-tp2-fabbe861-probe`) and
-  10.80 / 10.76 / 10.60 / 10.66 on the current pin, with house **93** (14 pass / 1 fail) on both. **No matched control on `.34`+`.35` exists**, so this row
-  may not be used as a bar for `.30`+`.35` arms.
-
-  Two ad-hoc direct probes I took during that boot read 3.80 and 6.16 tok/s and must **not** be quoted
-  against a ladder cell. `tg` is decode-only — (N-1) over the first-to-last content chunk, N from the
-  server's `usage.completion_tokens` (`llama_benchy/results.py:67-82,302-322`) — while those probes were
-  end-to-end wall clock issued after the ladder finished and before the arm ended, i.e. while the house
-  suite held the same serve: `ladder.log` mtime 06:59:33, `house.log` mtime 07:07:00, and the second
-  probe was killed by the arm's teardown (exit 137). They therefore carry TTFT plus whatever queueing
-  the suite caused, and fit a **~12.9 s per-request constant plus ~61 ms/token** — not a decode rate.
-  They do not reproduce a per-request cell rate either: 3.80 against `tg_req_throughput` 3.83 at c5 is
-  one term coinciding, and 6.16 against 3.37 at c10 is not a match at all. What they establish is only
-  that a hand probe of a busy serve measures the load. The instrument's token count is exact on this route: sparkrun disables `return_token_ids` only
-  for the sglang family (`sparkrun/benchmarking/llama_benchy.py:230-239`), which interpolates *arrival
-  times* while totals still come from `usage`, and `tensorfold serve` runs no reasoning parser that could
-  strip a channel. So there is no instrument inflation, `tg` is mutually comparable across this
-  registry's engines, and the 13.72-vs-67.02 gap is a real decode gap. Receipts
-  `~/benchmarks/tp12-20261030/zz-abliterated-cyber-tp2-fabbe861-probe/REPORT.md` and
-  `~/benchmarks/tp12-20261030/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang/REPORT.md`.
-  **Leading mechanism (measured, not closed):** the serve reads **0.91 MiB of storage per token**
-  (`/proc/*/io` `read_bytes`, 61,052,864 B over 64 tokens) and a random **4 KiB** read of the pool's
-  Engram table costs **p50 2.285 ms** while 256 KiB costs 2.719 ms — the pool is latency-bound, so the
-  same ~230 pages/token that cost tens of microseconds on node-local NVMe dominate a 162–263 ms/token
-  budget. Falsified on the way: node `.35` (reranker-2b 72.0 units/s there vs 73.1 on `.30`), fabric
-  bandwidth (13 202 MB/s ≈ 106 Gb/s) and latency (`ib_write_lat` 2.48 µs), container pin (above), and
-  `decode graphs {}` (the ds4 TP=2 boot logs the same, so it is normal). The unrun closing step is a
-  `majflt`-per-token count during a live decode. Candidate fix, **unvalidated** — and the knob is not established: two lines from the same boot
-  disagree about which Engram directory the engine read. The launcher's own boot line prints
-  `engram=/cache/runtime/dsv41-ablit/engram` (a symlink into the pool), while its modlog for the same
-  run prints `Engram: 2 shard(s) at /cache/huggingface/hub/dsv41-engram` — the *default* path, which
-  the resolver reaches only after `model_dir` and `stock_dir` come up empty
-  (`mods/tensorfold-dsv41-launcher/launcher.py:132-136`). Until that is reconciled, do **not** stage the
-  ~94 GB onto local disk and repoint the symlink: the snapshot's `engram/` (94.42 GiB, `engram-l1` /
-  `engram-l14`) and whatever the hub path holds are not proven to be the same tables, so the change could
-  alter model output rather than only read latency. `TENSORFOLD_ENGRAM_DIR` is a genuine knob but sits
-  *below* both candidates (`:135`); `TF_DS_ENGRAM` is a launcher output, never an input.
-  Also unanswered by the same harvest: the engine logs **no acceptance accounting at default verbosity**
-  (`serve-0.log`, 2 002 B, carries the banner and `DSpark 5 drafts` but no accept rate), so the
-  speculation hypothesis cannot be settled from a normal boot — it needs the engine started with a debug
-  log level, which no recipe does today.
-**The pair is exonerated by a shipped control (2026-10-30, 10:4x ET).** `poolside-laguna-m1-nvfp4-vllm-tp2`
-  — a 225B MoE on vLLM whose row was measured on a *different* pair — was booted on `.30`+`.35` under the
-  `--fresh` runner and reproduced itself: **12.98 / 22.18 / 33.59 / 34.96 t/s** at c1/c2/c5/c10 against the
-  shipped **12.85 / 21.85 / 34.15 / 34.64**, all within ~1.5 %. Serve asserted before any cell was quoted:
-  `/v1/models` = `poolside/Laguna-M.1-NVFP4` at `max_model_len` 262,144. Neither the node pair nor the fabric
-  depresses a TP=2 arm here, and ~13 t/s at c1 is ordinary for this hardware class — so the 67.02 row is the
-  sole outlier and the reason to borrow a production rank for it (`mad-science/QUESTIONS.md` #55 route A) is
-  gone. Corollary, outstanding since 2026-10-22: this is that arm's first boot on the pinned
-  `vllm/vllm-openai:v0.32.0`, and its cells match the `v0.29.0` row, so the CVE bump cost nothing measurable.
-**A stronger competing explanation, found after the above (2026-10-30):** 67 t/s at c1 needs
-  speculation, not bandwidth. 552B at 2.9 bpw is ~200 GB of weights, ~13 GB read per token for a
-  DeepSeek-class active set, and two GB10s cannot stream that faster than ~40 tok/s — so the row was only
-  reachable with the launcher's `--mtp-drafts 5 --parallel 4` landing drafts, each verified step paying for
-  one weight pass and yielding several tokens. The launcher has not changed since the row was taken
-  (`git log --since=2026-10-19 -- mods/tensorfold-dsv41-launcher/` is empty), so the *configuration*
-  matches; what is unmeasured is the **acceptance rate**, and that is the deciding number. Cross-check that
-  makes this the leading candidate: the shipped Laguna-M.1 TP=2 vLLM arm — 225B, no speculation multiplier
-  in its row — reads **12.85 t/s at c1** (`recipes/explore/README.md:344`), essentially today's 13.72 on the
-  same class of pair. A TP=2 GB10 pair at c1 yields ~13 t/s with speculation doing nothing for the score;
-  the row's 67 then stands or falls on drafts landing. **No receipt for any of these boots carries the
-  serve log**, so acceptance is unavailable — the next boot must harvest `/tmp/sparkrun_serve.log` before
-  the container stops, and `run-arm.sh` does not do that today. That gap, not the pool, is the thing to fix
-  before another TP=2 cell is worth measuring.
-  **Acceptance shape (2026-11-07).** The debug-log-level boot closed that question: acceptance is
-  **not** the loss. Both ranks' launcher lines carry `serve_debug=acceptance` and the engine printed
-  15 `drafts kept by depth` reports. Request level: **138 requests** with accepted/drafted
-  **10,526/18,028 = 58.39 %**, **1.86 accepted per speculative round** — identical to the 2026-11-04
-  boot's 58.45 % / 1.86 within noise, so the drafter behaves the same on both and the arm, not the
-  run, is what moved. That boot's ladder reads **14.64 / 13.13 / 12.94 / 12.69 t/s** at c1/c2/c5/c10
-  (tg128), prefill `pp2048` **493.0 / 312.2 / 232.1 t/s** at c2/c5/c10, house **93**.
-
-  | depth | kept / drafted (cumulative, 200-round rank-0 samples) | rate |
-  |---|---|---|
-  | d1 | 4,331 / 5,537 | 78.2 % |
-  | d2 | 3,025 / 4,284 | 70.6 % |
-  | d3 | 1,835 / 2,763 | 66.4 % |
-  | d4 | 633 / 779 | 81.3 % |
-  | d5 | 443 / 516 | 85.9 % |
-  | total | 10,267 / 13,879 | 74.0 % |
-
-  | draft confidence | 0.1 | 0.2 | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 | 0.9 |
-  |---|---|---|---|---|---|---|---|---|---|
-  | kept | 19.2 % | 30.3 % | 42.6 % | 46.0 % | 51.3 % | 59.7 % | 72.7 % | 84.5 % | 97.6 % |
-
-  Draft length `k` is chosen per stream, and the run's own 15 report lines are in the window.
-
-  **Verdict: verification cost, not rejected drafts.** At ~48 rounds per 128-token reply and ~13 t/s,
-  a round costs ~200 ms — the weight pass plus checking the drafts that landed — so the decode loss
-  sits in the verify step. **Caveat:** the 67.02 row is TP=2 on `.34`+`.35` (2026-10-19,
-  pre-cache-move) and this boot is a TP=2 pair on `.30`+`.35`, so the two are not like-for-like on
-  nodes or cache state; the like-for-like acceptance comparison is against the
-  2026-11-04 TP=2 boot (58.45 %, 1.86). Receipt
-  `~/benchmarks/tp2-logdebug2-20261107/receipts/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang-logdebug2.json`;
-  window `~/benchmarks/tp12-20261107/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang-logdebug2/`.
-  The earlier `logdebug1` run is kept beside it as the stale-cache trap evidence:
-  `~/benchmarks/tp2-logdebug-20261107/` and its window.
-  **Which receipt holds the measurement (verified 2026-10-30, 08:2x ET).** Receipt directories rotate, so the
-  canonical path is not always the measurement: `…/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang/`
-  currently holds a **replay** (07:54), while the measured 06:04 cells live in the sibling
-  `…-sglang.prev-071125/` — `ladder.log` mtime 06:04, zero `Prior benchmark state` lines, `ladder.json` reading
-  10.80 / 10.76 / 10.60 / 10.66. The other three: `zz-abliterated-cyber-tp2-fabbe861-probe/` **measured**
-  (06:59, clean header — this is what makes the two-pin comparison real rather than one boot replayed twice),
-  `…-sglang.prev-075259/` replay (07:12), `…-sglang/` replay (07:54). Discriminator is two greps, not trust:
-  `grep -c "Prior benchmark state" ladder.log` and the file mtime.
-  **Two of the four `.30`+`.35` boots measured nothing (found 2026-10-30, 08:0x ET).** The 07:11 and 07:52 boots
-  replayed sparkrun's cached bench state — `Prior benchmark state for bench_… is COMPLETE - re-emitting its
-  recorded results; no requests will be sent` in both `ladder.log` and `house.log` — and wrote no per-cell
-  artefact, so their receipts carry the 06:04 cells. Only two boots are measurements (13.72 c1 on the pre-repin
-  pin, 10.80 on the shipped one). `tools/run-arm.sh` had no `--fresh`, so re-running an arm could not produce a
-  second cell at all; it now passes `--fresh` on all three `sparkrun benchmark` invocations and sets `rc=7` when
-  a receipt still shows a replay line. Read a receipt's mtime and log header before quoting a number from it.
-  Recorded in the same window, unexplained: `NVRM … NV_ERR_NO_MEMORY` from `_memdescAllocInternal` at
-  **05:44:48-49** on `.30`, as the ladder opened, against a boot that reserved 102.98 of a 106.5 GiB
-  ceiling. The same message appears at 04:00:46 in an unrelated run, so it is logged as allocator
-  pressure at the ceiling rather than promoted to the cause.
-- **Standard suite — all five legs landed (2026-10-20 / 2026-10-21, one serve each).** contract ok
-  (`max_model_len` 1,048,576, ready, `finish=stop`); house **37/37** (easy 19/19, hard 18/18); needle
-  **3/3 at 32,768 / 131,072 / 262,144** (depth 10, `PASS` each); hard **ARC 188/200 (94.0 %)** and
-  **GSM8K 197/200 (98.5 %)** with 0 empty replies; tools **1037/1240 = 83.6 %** in 3,887 s (0
-  transport errors), split simple **376/400** · multiple **188/200** · parallel **181/200** ·
-  parallel_multiple **177/200** · irrelevance **115/240**. The AST categories are healthy (all 1,000
-  `finish=tool_calls`); the loss is `irrelevance`, all 125 misses `irrelevance_error:decoder_success`
-  — a capability result, not a parser fault. Receipts `~/benchmarks/cybersec-arm5-20261020/` (four
-  legs, plus the tools attempt drained at 116/1,240) and
-  `~/benchmarks/cybersec-arm5-tools-20261021/` (`REPORT.md` merges all five, `bfcl.json`).
-- Boots (1M ctx, `GET /v1/models` = the overlay repo id); receipts in attic AGENTS.md §8.
-- **Engram residency is 0 in every state, and the 67 t/s row is not reachable in this shape
-  (2026-11-07, TP=2 on `.30`+`.35`, one boot).** The engram shard pair is **188.83 GiB** and the
-  node holds **103.5 GiB** of weights in a 121 GiB frame (host `Cached` 2.72–2.88 GiB, `SwapPss`
-  2.87 GiB), so the pair can never be resident: `mincore()` over the shard ranges reads
-  **0.000000 on both ranks** cold after load, mid-ladder and after it. Decode never reads the
-  shards at all — per-rank `rchar` **108.03 GB / 9.31M reads, flat across the 954 s ladder** — so
-  the collapse to ~13–15 t/s is not per-token storage reads, and no cache bound, `fadvise` change
-  or node-local stage can move it. Cells this boot: tg128 **c1 14.70 · c2 13.30 · c5 12.70 · c10
-  13.20 t/s**, pp2048 **c2 493 · c5 293 · c10 241**, ttfr 36.9–52.1 ms; the 67.02 c1 row came from
-  a different wrapper (pp 982/820/778 against today's 493/293/241, pre-move `.34`+`.35`), so that
-  gap is engine shape, not cache-hit rate. Instrument trap: `cgroup io.stat` is **blind to BeeGFS
-  network reads** — use `/proc/<pid>/io` `rchar`. Receipt
-  `~/benchmarks/tp12-20261107/engram-pair-1103/REPORT.md`.
 
 ## `orcacyber-nano-1.0-15.7g-gguf-llamacpp`
 
@@ -666,13 +362,16 @@ default, this one is the faster single-stream shape of the same checkpoint.
 ## Attic index
 
 Lane state, receipts, and research notes live in [`attic/cybersec/`](../../attic/cybersec/).
-Currently the directory holds the lane guide, the archival manifest, and two retired arms:
+Currently the directory holds the lane guide, the archival manifest, and the retired arms:
 
 | file | what it holds / question it answers |
 |---|---|
-| [`ARMS-MANIFEST.md`](../../attic/cybersec/ARMS-MANIFEST.md) | The archival manifest: the arms retired on 2026-12-15 under the 20 TB pool cap and on 2026-12-21 under recipe conservation, their ranked-list lines, and where their facts now live. |
+| [`ARMS-MANIFEST.md`](../../attic/cybersec/ARMS-MANIFEST.md) | The archival manifest: the arms retired on 2026-12-15 under the 20 TB pool cap, on 2026-12-21 under recipe conservation, and in batch `retire-abac56e6a401`, their ranked-list lines, and where their facts now live. |
 | `zz-devsecllm-ornith-1.5-122b-nvfp4-ablated-dflash2-sglang.yaml` | Archived arm (retired 2026-12-15 under the 20 TB pool cap, frozen ranked list `retire-949b4908.json`): the eval-only abliterated 122B NVFP4 DFlash2 arm, ranked #5 (score 58.8, 77.7 GB). Its ladder and house numbers stay in git history and the receipt cited in its manifest row. |
-| `qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml` | Archived arm (retired 2026-12-21 under recipe conservation, ranked list from `tools/retire-select.py --base bcf203aa`): the vLLM negative route for the Flash-Next checkpoint, ranked #12 (score 44.2, 0.0 GB). Its failure detail stays in git history and the receipt cited in its manifest row. |
+| [`deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml`](../../attic/cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml) | Archived arm (retired 2026-12-21 in batch `retire-abac56e6a401`): the TP=2 grafted DeepSeek-V4.1-Flash abliterated arm, score 41.3, verdict healthy. |
+| [`qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml`](../../attic/cybersec/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml) | Archived arm (retired 2026-12-21 under recipe conservation): the AEON-body cyber-unlock Qwen3.8-27B DFlash2 arm, score 35.3, verdict healthy. |
+| [`qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml`](../../attic/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml) | Archived arm (retired 2026-12-21 in batch `retire-abac56e6a401`): the failed SGLang route for Qwen3.8-Flash-Next, score 44.2, verdict failed. |
+| [`qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml`](../../attic/cybersec/qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml) | Archived arm (retired 2026-12-21 under recipe conservation, ranked list from `tools/retire-select.py --base bcf203aa`): the failed vLLM sibling route for Qwen3.8-Flash-Next, ranked #12 (score 44.2, verdict failed). Its failure detail stays in git history and the receipt cited in its manifest row. |
 | `AGENTS.md` | The lane's durable operating guide, moved here 2026-10-14 when lane docs consolidated into this README. §1 gating and the per-repo token prerequisite · §2 the served-id convention (`{served_model_name}`, never `{model}`) · §3 revision pins and why `model_revision` must be top-level · §4 measured artifact facts (on-disk sizes, quant schemes, template traps) · §5 the two overlay mods and the 600 s graft budget · §6 arm 5 detail (ds4 lane reuse, Engram) · §7 the validation ritual · §8 per-arm boot + measurement receipts. Everything after the dated heading is README material displaced by this rewrite (the old arm table with C1/battery, the overlay pairing lore, the served-id table, reproduce commands, the cache-reclamation note, other surfaced arms). Answers: why a launch died without a token, why the serve log shows a `/cache/...` id, which revision is pinned, how big each checkpoint is, why the graft must fit 600 s, what each arm measured. |
 
 <!-- Links -->
@@ -686,64 +385,6 @@ Currently the directory holds the lane guide, the archival manifest, and two ret
 [Mia-AiLab/DeepSeek-V4.1-Flash-EXL3-2.9bpw]: https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-EXL3-2.9bpw
 [combined pack]: https://huggingface.co/littlecedar/DeepSeek-V4.1-Flash-EXL3-2.9bpw-with-engram
 [drowzeys DeepSeek-V4.1-Flash-Abliterated…Unleashed]: https://huggingface.co/drowzeys/DeepSeek-V4.1-Flash-Abliterated-Cybersecurity-Unleashed
-
-## Proven negative: `qwen3.8-flash-next-uncensored-nvfp4-sglang` on the pinned image (2026-10-30)
-
-Booted on `.30`+`.35` under the `--fresh` runner and **cannot serve**: both ranks die ~35 s in with
-
-```
-ImportError: Other method (CompressedTensorsW4A16Sparse24) is not supported now
-```
-
-(`Scheduler hit an exception` on TP0 and TP1, then `Killed`). The checkpoint's quantization scheme is not
-implemented by the pinned `lmsysorg/sglang:dev-cu13-qwen38-next-local@sha256:9d2a843c…`, so this is a hard
-incompatibility, not slowness: the serve never reached `/v1/models` and the arm produced no cell.
-
-**`stage-audit.py` passed this arm** — image resolvable by digest on both nodes, pinned revision at 32
-entries, weights over 1 MB — which is the tool doing its job and also its limit: presence is not
-compatibility. An audit that could read the checkpoint's `quant_method` against the engine's supported set
-would have caught it; that is the next thing worth adding to the tool, and until it exists a green audit
-means "the bytes are there", never "the engine can run them".
-
-Arm retired to the skip list; receipt `~/benchmarks/tp12-20261030/qwen3.8-flash-next-uncensored-nvfp4-sglang/`.
-
-**Why no pre-boot quantisation check exists (three measurements, 2026-10-30).** The obvious gate — read the
-checkpoint's scheme and grep the engine for it — was tried and refused by the data. (1) The pinned revision's
-`quantization_config` holds `sparsity_config: {}` and `block_structure: null` on both groups, so the engine's
-`…W4A16Sparse24` class does **not** follow from a sparsity field; the only `spars` strings in the file are
-that empty key and the model's `qwen_sparse_attention` variant name. (2) The declared group formats are real
-data — `naive-quantized` (8-bit/channel) and `nvfp4-pack-quantized` (4-bit/tensor_group) — but grepping either
-pinned image for `nvfp4-pack-quantized` finds it in **2 files under sglang and 5 under vLLM**, so
-format-presence passes an arm that then dies. (3) The failing class name appears only in the traceback.
-Conclusion: for this failure class a green audit is impossible and an advisory column would be a coin flip —
-which is why `stage-audit.py` prints its own blind spot instead of growing a predictor.
-
-**Its vLLM sibling is retired on evidence, not on a boot.** `qwen3.8-flash-next-uncensored-nvfp4-vllm` pins the
-same checkpoint at the same revision, so the question is whether *that* engine implements the scheme. Inside
-the pinned image (`dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a53…`, vLLM `0.1.dev21830+g8244d1c44`):
-`grep -rl Sparse24` over `vllm/` returns **0 files** while `compressed_tensors/` returns 2 — the config
-library knows the scheme and the runner does not. That is weaker than the sglang arm's traceback (a string
-search, not a serve), so it is recorded as such: the sibling is skipped with the reason stated, and a future
-boot is justified only if the engine gains W4A16_Sparse24 support.
-
-**Both flash-next arms re-ran on 2026-11-04, and the sibling's failure is not the one predicted above.**
-`qwen3.8-flash-next-uncensored-nvfp4-sglang` reproduced its documented death (`rc=4` in 78 s; the watchdog
-saw the serve child gone at t=32 s — no serve log was captured, so the failing line itself is not
-re-captured in that receipt). The vLLM sibling was booted for the first time and fails one layer earlier,
-in config validation: `rc=4` after 74 s, before any weight is read, because vLLM's `ModelConfig` rejects
-the checkpoint's `layer_types` — they contain `qwen_sparse_attention`, which is outside the pinned image's
-attention-backend vocabulary (`full_attention`, `sliding_attention`, `chunked_attention`, `window_attention`,
-`indexed_attention`, `compressed_sparse_attention`, `heavily_compressed_attention`, `minimax_m3_sparse`,
-`conv`, `moe`, `hybrid`, `hybrid_sliding`, `linear_attention`; pydantic `ValidationError` in `serve-0.log`).
-So the 2026-10-30 Sparse24 string search never got exercised and cannot predict this arm's boot behaviour:
-**"retired on evidence" stands as the verdict, but the observed reason is now the `layer_types` vocabulary
-mismatch** — a newer image could pass this validation and still not serve the checkpoint, which needs
-another boot to learn. Receipts `~/benchmarks/tp12-20261104/qwen3.8-flash-next-uncensored-nvfp4-sglang/`
-(launch + watchdog) and `~/benchmarks/tp12-20261104/qwen3.8-flash-next-uncensored-nvfp4-vllm/`
-(`serve-0.log` holds the traceback).
-
-
----
 
 ## Footnotes from root README
 

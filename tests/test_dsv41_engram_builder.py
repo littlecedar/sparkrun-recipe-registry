@@ -189,7 +189,7 @@ class BuilderContract(unittest.TestCase):
         self.assertIn("Engram", text)
         builder = BUILDER_PATH.read_text()
         self.assertIn("/cache/huggingface/hub/dsv41-engram", builder)
-        launcher = (REPO_ROOT / "mods" / "tensorfold-dsv41-launcher" / "launcher.py").read_text()
+        launcher = (REPO_ROOT / "recipes" / "ds4" / "mods" / "tensorfold-dsv41-launcher" / "launcher.py").read_text()
         self.assertIn("/cache/huggingface/hub/dsv41-engram", launcher)
 
     def test_bundled_mod_builder_matches_tools_copy(self) -> None:
@@ -284,7 +284,7 @@ class LauncherEngramResolution(unittest.TestCase):
 
     def setUp(self) -> None:
         spec = importlib.util.spec_from_file_location(
-            "tf_launcher", REPO_ROOT / "mods" / "tensorfold-dsv41-launcher" / "launcher.py")
+            "tf_launcher", REPO_ROOT / "recipes" / "ds4" / "mods" / "tensorfold-dsv41-launcher" / "launcher.py")
         self.mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.mod)
         self.tmp = tempfile.TemporaryDirectory()

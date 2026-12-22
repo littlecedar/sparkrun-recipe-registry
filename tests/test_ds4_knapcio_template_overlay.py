@@ -46,7 +46,7 @@ REPO = Path(__file__).resolve().parents[1]
 MOD_DIR = REPO / "recipes" / "ds4" / "mods" / "dsv41-sglang-overlay"
 LAUNCHER = MOD_DIR / "launcher.py"
 TEMPLATE = MOD_DIR / "chat_template.jinja"
-TF_TEMPLATE = REPO / "mods" / "tensorfold-dsv41-launcher" / "chat_template.jinja"
+TF_TEMPLATE = REPO / "recipes" / "ds4" / "mods" / "tensorfold-dsv41-launcher" / "chat_template.jinja"
 TEMPLATE_SHA256 = "297be8861c9c679686335cad993c4beeffc60c024865e37bae1a4c4e0bd1d9d3"
 
 

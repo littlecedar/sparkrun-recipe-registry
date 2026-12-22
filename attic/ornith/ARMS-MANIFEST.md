@@ -21,3 +21,9 @@ Shipped `recipes/ornith/zz-ornith-1.5-122b-nvfp4-mtp-vllm.yaml` as `recipes/orni
 - `recipes/ornith/zz-ornith-1.5-122b-nvfp4-sglang.yaml` — #8 · 45.5 · 2026-12-01 · verdict unknown · 0.0 GB · Ornith-1.5-122B. SGLang no-drafter baseline: C1 28.95 / C10 48.97 t/s. Model **retained**: served by the shipped arm.
 - `recipes/ornith/zz-ornith-1.5-122b-nvfp4-nospec-sglang.yaml` — #7 · 45.5 · 2026-12-01 · verdict unknown · 0.0 GB · Ornith-1.5-122B. Matched-window no-drafter control: C1 29.27 / C10 49.10 t/s. Model **retained**: served by the shipped arm.
 - `recipes/ornith/zz-ornith-1.5-122b-nvfp4-dflash2-sglang.yaml` — #6 · 45.5 · 2026-12-01 · verdict unknown · 0.0 GB · Ornith-1.5-122B. DFlash2 d4: C1 37.7 / C2 55.3 / C5 54.2 / C10 48.9 t/s, accept len > 1; route verdict falsified (C1 < 45), retired. Drafter `incoai/Ornith-1.5-122B-DFlash2` **retired from the shipped tree**: cited in `recipes/ornith/README.md` and this directory.
+
+## Retirement batch `retire-abac56e6a401` (2026-12-21)
+
+Operator-selected retirement batch `retire-abac56e6a401`; each line is the authoritative ranked row (score · evidence · verdict · model GB · family) and the batch provenance.
+
+- `recipes/ornith/littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml` → `attic/ornith/littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml` — 31.3 · 2026-12-02T00:00:00Z · verdict unknown · 0.0 GB · Ornith-1.5-397B. Retired 2026-12-21 in batch `retire-abac56e6a401`.

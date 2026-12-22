@@ -99,7 +99,6 @@ Lane doc: [`recipes/ornith/README.md`](recipes/ornith/README.md).
 
 | Recipe                                           | Flags   | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size | Mem% | TP | Model Cards                                                                                                                                                                                                                |
 |:-------------------------------------------------|:--------|-------:|-------:|-------:|--------:|---------------------:|-----:|---:|:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm | 🌲👀🧠🦾🔧   |  41.86 |      — |      — |       — |                251GB |  80% |  4 | [Model][littlecedar/Ornith-1.5-397B-NVFP4-MTP-Graft]                                                                                                                                                                       |
 | ornith-1.5-122b-nvfp4-mtp-vllm                   | ✨🐢👀🧠🦾🔧 |   37.4 |   51.1 |   70.9 |    83.1 |               77.6GB |  85% |  1 | [Model][ornith-ai/Ornith-1.5-122B-NVFP4]                                                                                                                                                                                   |
 | ornith-1.5-35b-a3b-nvfp4-dflash2-sglang          | ✨🚀🌲👀🧠🦾🔧 |  101.8 |  153.1 |  217.4 |   244.2 | 23.5GB + 1.1GB draft |  85% |  1 | [Model][ornith-ai/Ornith-1.5-35B-A3B-NVFP4] [Draft][jzinno/Ornith-1.5-35B-A3B-DFlash2]                                                                                                                                     |
 | ornith-1.5-9b-nvfp4-dflash-sglang                | ✨🚀🤏👀🧠🦾🔧 |     55 |  101.1 |  159.0 |   148.9 |  8.8GB + 2.6GB draft |  85% |  1 | [Model][ornith-ai/Ornith-1.5-9B-NVFP4] [Draft][ornith-ai/Ornith-1.5-9B-DFlash]                                                                                                                                             |
@@ -128,11 +127,7 @@ Lane doc: [`recipes/rag/README.md`](recipes/rag/README.md).
 
 Lane doc: [`recipes/qwen3/README.md`](recipes/qwen3/README.md).
 
-| Recipe                                | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size |  Mem% | TP | Model Cards                                                                                                                                                                                                   |
-|:--------------------------------------|:------|-------:|-------:|-------:|--------:|---------------------:|------:|---:|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| qwen3-coder-next-int4-autoround-vllm  | 🌲🚀    |   70.4 |  114.0 |  177.1 |   249.5 |               43.6GB |   85% |  1 | [Model][Intel/Qwen3-Coder-Next-int4-AutoRound]                                                                                                                                                                |
-
-* _Cells are d0 / pp 2048 / tg 128, n=5 unless noted._
+No shipped arms remain in this lane — both recipes retired to [`attic/qwen3/`](attic/qwen3/) on 2026-12-21 in batch `retire-abac56e6a401`.
 
 ## Qwen 4x
 
@@ -167,12 +162,7 @@ Lane doc: [`recipes/ifm/README.md`](recipes/ifm/README.md).
 
 Lane doc: [`recipes/glm/README.md`](recipes/glm/README.md).
 
-| Recipe                                           | Flags   | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size |  Mem% | TP | Model Cards                                                                                                                                                                                                                |
-|:-------------------------------------------------|:--------|-------:|-------:|-------:|--------:|---------------------:|------:|---:|:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang      | 🚚🚀🧠🔧👀   |   97.5 |  118.9 |   95.9 |    87.2 |  176GB + 2.3GB draft | 41%\* |  4 | [Model][Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold] [Draft][incoai/GLM-5.3-Flash-DFlash2]                                                                                                                                |
-| glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang      | 🚚🧠🔧      |   28.8 |   37.4 |   76.3 |   145.8 |       273GB | 94%\* |  4 | [Model][bertholomus/GLM-5.3-EXL3-3.0bpw]                                                                                                                                                                                   |
-
-* _`*` Mem% is the engine's own startup estimate, not a configured util._
+No shipped arms remain in this lane — both TP=4 EXL3 TensorFold recipes retired to [`attic/glm/`](attic/glm/) on 2026-12-21 in batch `retire-abac56e6a401`.
 
 ## Decision
 
@@ -182,7 +172,6 @@ Prefill-only scorers, not chat models: the ladder columns are **req/s**, and a `
 
 | Recipe                      | Flags | Accuracy | C1 req/s | C2 req/s | C5 req/s | C10 req/s |   Size | Mem% |             API | TP | Model Cards                            |
 |:----------------------------|:------|---------:|---------:|---------:|---------:|----------:|-------:|-----:|----------------:|---:|:---------------------------------------|
-| jev-27b-decision-vllm       | 🚮      |        — |        — |        — |        — |         — |   52GB |    — | /v1/completions |  1 | [Model][autotrust/JEV-27B]             |
 | clef-flash-decision-sglang  | 🤏🚮    |    70.3% |      4.9 |        — |        — |         — | 19.1GB |  82% |   /v1/systemone |  1 | [Model][Cloudflare/clef-flash]         |
 | sol-2b-decision2-gguf-llamacpp | 🤏🚮  |    55.0% |     5.2 |      5.4 |      5.4 |       5.4 |  2.0GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/Decision-2.0-Sol-2B-GGUF] |
 | timestral-209m-forecast-cpu | 🤏🖥    |        — |        — |        — |        — |         — | 0.84GB |    — |   POST /forecast |  1 | [Model][mistralai/Timestral-209M]      |
@@ -190,7 +179,6 @@ Prefill-only scorers, not chat models: the ladder columns are **req/s**, and a `
 | nemotron-3.5-decision-8b-nvfp4-vllm | 🚮 | — | — | — | — | — | 6.6GB | — | /v1/systemone | 1 | [Model][nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4] |
 
 * _Mem% is what the launch served at: SGLang `mem_fraction_static=0.82`._
-* _jev-27b has no measured cells: the 27B has no receipt yet._
 
 ## Media
 
@@ -289,8 +277,6 @@ Lane doc: [`recipes/cybersec/README.md`](recipes/cybersec/README.md).
 |:------------------------------------------------------------|:------|-------:|-------:|-------:|--------:|---------------------:|------:|---:|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | qwen3.8-27b-uncensored-nvfp4-sglang                         | 👀🏴📜  |   10.2 |  19.67 |  41.12 |   75.77 |               24.7GB |   85% |  1 | [Model][orcarouter/Qwen3.8-27B-Uncensored-NVFP4]                                                                                                                          |
 | qwen3.8-27b-uncensored-nvfp4-nextn-sglang                   | 👀🏴📜  |  14.72 |      — |      — |       — |               24.7GB |   85% |  1 | [Model][orcarouter/Qwen3.8-27B-Uncensored-NVFP4]                                                                                                                          |
-| qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang         | 👀🏴📜  |   33.3 |   49.4 |   84.6 |    92.9 | 20.6GB + 3.9GB draft |   85% |  1 | [Model][sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4] [Draft][z-lab/Qwen3.8-27B-DFlash2]                                                                      |
-| deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang | 🚀🚚1🏴📜 |   67.0 |   53.0 |   47.8 |    46.8 |          119GB graft | 85%\* |  2 | [Model][drowzeys/DeepSeek-V4.1-Flash-Abliterated-Cybersecurity-Unleashed]                                                                                                 |
 | orcacyber-nano-1.0-15.7g-gguf-llamacpp                      | 👀🏴📜  |   25.6 |    —   |    —   |     —   | 15.7GB + 0.9 mmproj  |   —   |  1 | [Model][orcarouter/OrcaCyber-Nano-1.0]                                                                                                                                    |
 | orcacyber-nano-1.0-15.7g-dflash2-llamacpp                   | 👀🏴📜  |   31.2 |   41.0 |   35.6 |    31.0 | 15.7GB + 2.0GB draft |   —   |  1 | [Model][orcarouter/OrcaCyber-Nano-1.0]                                                                                                                                    |
 | orcacyber-nano-1.0-13g-gguf-llamacpp                        | 👀🏴📜  |   28.1 |   46.3 |   38.3 |   34.1 |  12.1GB + 0.9 mmproj  |   —   |  1 | [Model][orcarouter/OrcaCyber-Nano-1.0]                                                                    |
@@ -299,7 +285,7 @@ Lane doc: [`recipes/cybersec/README.md`](recipes/cybersec/README.md).
 | foundation-sec-1.1-8b-instruct-q4km-gguf-llamacpp | 📜🤏 | 41.37 | 70.31 | 107.88 | 123.21 | — | — | 1 | [Model](https://huggingface.co/fdtn-ai/Foundation-Sec-1.1-8B-Instruct-Q4_K_M-GGUF) |
 
 * _`*` no recipe util — the arm's documented `≤ 0.85` ceiling. Every arm in this lane is gated on the Hub (`gated: auto`): each node needs an `HF_TOKEN` with that repo's release accepted._
-* _Three route records keep their recipes but have no row: `nex-n2.5-mini-uncensored-nvfp4-{sglang,vllm}` and `qwen3.8-flash-next-uncensored-nvfp4-sglang` cannot serve on the engines tried; see [`recipes/cybersec/README.md`](recipes/cybersec/README.md)._
+* _Two route records keep their recipes but have no row: `nex-n2.5-mini-uncensored-nvfp4-{sglang,vllm}` cannot serve on the engines tried; see [`recipes/cybersec/README.md`](recipes/cybersec/README.md). The `qwen3.8-flash-next-uncensored-nvfp4-{sglang,vllm}` pair also retired to `attic/cybersec/` on 2026-12-21 (the vLLM route under recipe conservation, the SGLang route in batch `retire-abac56e6a401`)._
 
 ## Inkling 2
 
@@ -309,14 +295,13 @@ Lane doc: [`recipes/inkling/README.md`](recipes/inkling/README.md).
 |:-------------------------------------|:------|-------:|-------:|-------:|--------:|---------------------:|-----:|---:|:-----------------------------------------------|
 | inkling-2-mini-nvfp4-dflash2-sglang  | 🚀🧠   |     54 |     81 |    133 |     192 | 19.5GB + 0.99GB draft |  45% |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
 | inkling-2-mini-pi-adapted-lora       | 🧠🔧🦾 |      — |      — |      — |       — |              27.82GB |   — |  1 | [Adapter][harness-hub/Inkling-2-Mini-pi-adapted] |
-| zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm | 🧠 |  — |     — |      — |       — |             366.47GB |   — |  4 | [Model][thinkingmachines/Inkling-2-Small]      |
 
 * _The DFlash2 SGLang row is the 2026-12-13 receipt `rcpt-04d307726cb6` (2048-token prompt / 128-token
   decode, two legs, ten samples per rung; quality 12/12). The 2026-12-12 pinned-image A/B is in
   [`recipes/inkling/README.md`](recipes/inkling/README.md)._
 * _The PI adapter booted 2026-12-01 on `.34` and was measured 2026-12-02 on `.33` (pp2048/tg128 ladder
-  and tool-eval-bench 30/30); its Terminal-Bench delta is unmeasured. The `zz-` 594B TP4 arm is authored
-  and unmeasured._
+  and tool-eval-bench 30/30); its Terminal-Bench delta is unmeasured. The authored `zz-` 594B TP4 probe retired to `attic/inkling/`
+  on 2026-12-21 in batch `retire-abac56e6a401`._
 * _Third-party single-GB10 SGLang figures (~66 t/s) are context, not reproduced here. `zz-` marks a trial
   probe. No flag is a measured capability claim beyond the boot: 🧠 says the arm serves a thinking
   channel, not that a tool-calling battery passed._
@@ -377,14 +362,12 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit]: https://huggingface.co/gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit
 [Qwen/Qwen3-VL-Reranker-2B]: https://huggingface.co/Qwen/Qwen3-VL-Reranker-2B
 [Qwen/Qwen3-VL-Reranker-8B]: https://huggingface.co/Qwen/Qwen3-VL-Reranker-8B
-[littlecedar/Ornith-1.5-397B-NVFP4-MTP-Graft]: https://huggingface.co/littlecedar/Ornith-1.5-397B-NVFP4-MTP-Graft
 [ornith-ai/Ornith-1.5-122B-NVFP4]: https://huggingface.co/ornith-ai/Ornith-1.5-122B-NVFP4
 [ornith-ai/Ornith-1.5-35B-A3B-NVFP4]: https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-NVFP4
 [jzinno/Ornith-1.5-35B-A3B-DFlash2]: https://huggingface.co/jzinno/Ornith-1.5-35B-A3B-DFlash2
 [IFM/K2-Horizon-0.9B]: https://huggingface.co/IFM/K2-Horizon-0.9B
 [IFM/K2-Horizon-7B-FP8]: https://huggingface.co/IFM/K2-Horizon-7B-FP8
 [IFM/K2-Horizon-0.9B-Uno]: https://huggingface.co/IFM/K2-Horizon-0.9B-Uno
-[Intel/Qwen3-Coder-Next-int4-AutoRound]: https://huggingface.co/Intel/Qwen3-Coder-Next-int4-AutoRound
 [LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw]: https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw
 [Cloudflare/clef-flash]: https://huggingface.co/Cloudflare/clef-flash
 [nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4]: https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4
@@ -397,8 +380,6 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [deepseek-ai/DeepSeek-V4.1-Flash-1214]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214
 [orcarouter/Qwen3.8-27B-Uncensored-NVFP4]: https://huggingface.co/orcarouter/Qwen3.8-27B-Uncensored-NVFP4
 [orcarouter/OrcaCyber-Nano-1.0]: https://huggingface.co/orcarouter/OrcaCyber-Nano-1.0
-[sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4]: https://huggingface.co/sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4
-[drowzeys/DeepSeek-V4.1-Flash-Abliterated-Cybersecurity-Unleashed]: https://huggingface.co/drowzeys/DeepSeek-V4.1-Flash-Abliterated-Cybersecurity-Unleashed
 [poolside/Laguna-XS-2.1-NVFP4]: https://huggingface.co/poolside/Laguna-XS-2.1-NVFP4
 [poolside/Laguna-XS-2.1-DFlash]: https://huggingface.co/poolside/Laguna-XS-2.1-DFlash
 [Qwen/Qwen-Image-2.1-Turbo]: https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo
@@ -420,16 +401,11 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [ornith-ai/Ornith-1.5-9B-NVFP4]: https://huggingface.co/ornith-ai/Ornith-1.5-9B-NVFP4
 [ornith-ai/Ornith-1.5-9B-DFlash]: https://huggingface.co/ornith-ai/Ornith-1.5-9B-DFlash
 [z-lab/Qwen3.8-27B-DFlash2]: https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2
-[Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold]: https://huggingface.co/Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold
-[incoai/GLM-5.3-Flash-DFlash2]: https://huggingface.co/incoai/GLM-5.3-Flash-DFlash2
-[bertholomus/GLM-5.3-EXL3-3.0bpw]: https://huggingface.co/bertholomus/GLM-5.3-EXL3-3.0bpw
 [poolside/Laguna-M.1-NVFP4]: https://huggingface.co/poolside/Laguna-M.1-NVFP4
 [XHToken/Spark-X2.6-4B]: https://huggingface.co/XHToken/Spark-X2.6-4B
-[autotrust/JEV-27B]: https://huggingface.co/autotrust/JEV-27B
 [webAI-Official/TwIL-8B]: https://huggingface.co/webAI-Official/TwIL-8B
 [Viggle/Viggle-Remake]: https://huggingface.co/Viggle/Viggle-Remake
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
-[thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small
 [harness-hub/Inkling-2-Mini-pi-adapted]: https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted
 [tencent/Hy-MT3-30B-A3B-GGUF]: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF
 [PaddlePaddle/PaddleOCR-VL-1.8]: https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8
