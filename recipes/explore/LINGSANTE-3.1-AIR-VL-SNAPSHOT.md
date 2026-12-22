@@ -3,8 +3,9 @@
 Model: `inclusionAI/LingSante-3.1-air-VL-MXFP4` @ `be6dd27338cdb9677e11418ec62b349dfb48fb2d`
 
 This is the runbook for the head-side fetch that clears `asset_acquisition` gate
-`gate-20e9fc3e1521`. It is a pending acquisition: no recipe exists yet (the source
-pre_production item owns the arm), and nothing here claims the snapshot is present.
+`gate-20e9fc3e1521`. The recipe is
+`recipes/explore/lingsante-3.1-air-vl-mxfp4-tp1-sglang.yaml`; this is still a
+pending acquisition, and nothing here claims the snapshot is present.
 
 ## Fetch
 
