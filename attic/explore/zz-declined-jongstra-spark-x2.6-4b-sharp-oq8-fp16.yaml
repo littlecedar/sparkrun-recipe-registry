@@ -1,0 +1,66 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding f7504aafa98e for
+# jongstra/Spark-X2.6-4B-Sharp-oQ8-fp16. The repo is an Apple MLX 8-bit (oQ8)
+# conversion of XHToken/Spark-X2.6-4B (library_name=mlx, quantization_config
+# bits 8, ~4.37 GB, tags include mlx/omlx/apple-silicon), so the lane's
+# CUDA/SGLang runtime cannot load it. The pinned recipe
+# recipes/explore/spark-x2.6-4b-bf16-sglang.yaml is also the lane's deliberate
+# bf16 accuracy control and stays unchanged at XHToken/Spark-X2.6-4B
+# @ e37ab0fa41e1215bb676f4558168ba73ec6feb4c.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: jongstra/Spark-X2.6-4B-Sharp-oQ8-fp16
+model_revision: ffe2cd251e1e42fa323e3e41cf1c4ebcb3701e3a
+declined: true
+runnable: false
+decline_reason: >-
+  Update finding f7504aafa98e is a false positive: the proposed repo is an
+  Apple MLX 8-bit (oQ8) conversion that the lane's CUDA/SGLang runtime cannot
+  load, and the pinned arm is the lane's deliberate bf16 accuracy control.
+container: lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding f7504aafa98e:
+  jongstra/Spark-X2.6-4B-Sharp-oQ8-fp16. An Apple MLX 8-bit (oQ8) conversion
+  (~4.37 GB, library_name=mlx) that the lane's CUDA/SGLang runtime cannot
+  load, and not a valid replacement for the lane's deliberate bf16 accuracy
+  control XHToken/Spark-X2.6-4B. Not adopted; archival only.
+
+metadata:
+  model_url: https://huggingface.co/jongstra/Spark-X2.6-4B-Sharp-oQ8-fp16
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "4B"
+  model_dtype: mlx-oq8
+  tags: declined, mlx, spark-x2.6, do-not-boot
+  finding_id: f7504aafa98e
+  observed_revision: ffe2cd251e1e42fa323e3e41cf1c4ebcb3701e3a
+  license: apache-2.0
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: jongstra/Spark-X2.6-4B-Sharp-oQ8-fp16
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}
