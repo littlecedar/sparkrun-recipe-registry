@@ -34,7 +34,7 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 22,
+    "attic": 23,
     "shipped": 2
    },
    "ling": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 190,
+   "attic": 191,
    "shipped": 110
   }
  },
  "counts": {
-  "families": 150,
-  "recipes": 300
+  "families": 151,
+  "recipes": 301
  },
  "families": [
   {
@@ -779,6 +779,21 @@
    "family": "inkling-2-mini-hadrian-aether",
    "quants": [
     "nvfp4"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-infernix",
+   "quants": [
+    "infernix"
    ],
    "runtimes": [
     "sglang"
@@ -2832,7 +2847,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:38a80af915b6f6dd0d41651875d6743b942c656cfbd7a00d60a0f0f81eddde47",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:1793a5cd92495e5a04608a85d3fe8c70e5b881ac697a604ab8ba67671206408b",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -2864,7 +2879,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:38a80af915b6f6dd0d41651875d6743b942c656cfbd7a00d60a0f0f81eddde47",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:1793a5cd92495e5a04608a85d3fe8c70e5b881ac697a604ab8ba67671206408b",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -8357,6 +8372,33 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "inkling-2-mini-infernix",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "wallawalla47/Inkling-2-Mini-Infernix",
+   "model_dtype": "infernix",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-infernix.yaml",
+   "quant": "infernix",
+   "runtime": "sglang",
+   "served": "wallawalla47/Inkling-2-Mini-Infernix",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "infernix",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "inkling-2-mini-lexisuite-aio-image",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -10310,6 +10352,6 @@
    ]
   }
  ],
- "source_commit": "dd5edaa24eecaafcf85ce27496c3aaeae3b3aefa",
+ "source_commit": "430feff7d2674a9337b12921e50d9b945c1b52c1",
  "version": 1
 }

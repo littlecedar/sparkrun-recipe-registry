@@ -11,7 +11,7 @@
 #
 # Build (on an arm64 GB10 node; build context is recipes/ds4/):
 #   docker build -f recipes/ds4/Dockerfile.flare-dsv41-weightless \
-#     -t littlecedar-flare:dsv41-weightless-acc2dca5-thinking-alias recipes/ds4
+#     -t littlecedar-flare:dsv41-weightless-acc2dca5-request-logging recipes/ds4
 #
 # Not in this image: the TP=4 Flare core, source checkpoint, and GLP GGUF file.
 # The serving recipe resolves the core from the configured HF cache snapshot
