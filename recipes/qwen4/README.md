@@ -321,6 +321,24 @@ tombstone at [`attic/qwen4/zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `f7862f0d8a55` — `pefman/qwen4-35b-a3b-nvfp4-v1-phonon` (declined 2026-12-22)
+
+The `D:newer-quantization` finding proposes replacing the shipped NVFP4 arm's upstream checkpoint
+with `pefman/qwen4-35b-a3b-nvfp4-v1-phonon` (HF revision
+`8b426d112168d3b465f0d27b91af86ded09b5f75`). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| checkpoint format | the Hugging Face API reports `library_name: phonon`, the repo is tagged `archived`, and it holds a single 41.75 GiB `qwen4-35b-a3b-nvfp4.phonon` container for the Phonon Rust engine (card says Phonon v1.0.0) with no safetensors shards and no `config.json`, tokenizer or processor/preprocessor files. Its card marks it superseded by `pefman/qwen4-35b-a3b-nvfp4-v2-phonon`, which is also a `.phonon` pack. |
+| runtime support | the pinned `lmsysorg/sglang:qwen4` image has no `.phonon` loader, and no sparkrun runtime or plugin loads `.phonon` files; the shipped recipe's SGLang serve path cannot load it. |
+| shipped arm | `recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml` runs SGLang on `lmsysorg/sglang:qwen4@sha256:a574b8c4…` with NEXTN MTP and needs config/tokenizer/processor files; the proposed repo carries none of them, so repinning would make the arm unservable. |
+| revision pin | pinned at `8b426d112168d3b465f0d27b91af86ded09b5f75` (the vendor pin `nvidia/Qwen4-35B-A3B-NVFP4` @ `8e5a3e908c39c939720386f56dccabdcc4da79d1` stays). |
+
+`recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml`](../../attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Attic index
 
 Everything below is under [`../../attic/qwen4/`](../../attic/qwen4/) and is the lane's evidence
@@ -340,6 +358,7 @@ Cite it rather than the lane README for anything historical.
 | [`mods/`](../../attic/qwen4/mods/) | Archived mod variants: `fix-labquant-expert-input-scale/` (the `input_scale` arm, closed negative), `diag-qwen4-unplaced-scales/` (retired 2026-10-21 after its arm booted diag-free), the unused house copy `fix-qwen3.8-flash-next-vllm/` (an `apply-ple-patch.py` wrapper mounted by no recipe anywhere), and `skip-labquant-vision-tower/` (the obsolete vision-tower bypass, kept with the archived arms that name it). |
 | [`zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml`](../../attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml) | Declined update tombstone for the `.ninfer` repack of `WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all`, not a runnable arm. |
 | [`zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml`](../../attic/qwen4/zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml) | Declined update tombstone for the Basalt/Stralith single-file conversion of `Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt`, not a runnable arm. |
+| [`zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml`](../../attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml) | Declined update tombstone for the archived `.phonon` pack of `pefman/qwen4-35b-a3b-nvfp4-v1-phonon` (finding `f7862f0d8a55`), not a runnable arm. |
 | [`qwen4-35b-a3b-nvfp4-solo-vllm.yaml`](../../attic/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml) | Ranked-retirement archive (#1 at base `73b8aba3`, 2026-12-21): the Qwen4-35B-A3B NVFP4 solo vLLM arm, paired with the Muse-Glimmer addition. |
 
 Measured 2026-12-06 for `qwen4-35b-a3b-mxfp4-fp8attn-solo-vllm.yaml` on one DGX Spark (receipt `rcpt-2a3898bc3b81`, run `run-5bc673f3e420`; model revision `63bd878fce33…`, license permissive): healthy boot, OOM clean, TTR 243 s. Decode ladder @ d0, pp 2048, tg 128, n=5 — **C1 49.10 · C2 84.36 · C5 143.23 · C10 135.47 t/s** (prefill 5.7–6.2k t/s through C5, 2.55k at C10). Quick suite `ok`: contract 2/2, bfcl 2/2, needle 2/2 (2k/8k), house 3/4, hard 1/2; the misses are `house_hard_mod` (39 vs 81) and GSM8K (384 vs 512). Two earlier boots were `measured: false` on a bfcl HTTP 400 (missing auto-tool-choice/tool-call-parser); the measured boot resolved it. Not run: the lane's 200-sample hard battery, 32k/128k/262k needle depths, or the full tool-eval suite — treat quality as a smoke pass. The receipt carries no served-footprint or memory-utilization field, so the root row leaves Size/Mem% at `—`. C1 49.1 is just under the 🚀 >50 threshold.
