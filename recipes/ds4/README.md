@@ -3784,6 +3784,26 @@ and the container digest stay exactly as they are. An archival tombstone at
 records the declined repo so the update census skips it; it is not a runnable arm and must not
 be booted.
 
+### Update finding `6ce2d300d21f` — `cglab-org/DeepSeek-V4.1-Flash-1214-REAP128-Coding-EXL3-3.28bpw` (declined 2026-12-20)
+
+Update finding `6ce2d300d21f` proposed replacing this arm's model with
+`cglab-org/DeepSeek-V4.1-Flash-1214-REAP128-Coding-EXL3-3.28bpw` (Hugging Face
+sha `65aaf69632135863bac573049e0032d9f227cdb4`, `quant_method` `exl3`). That
+repository is a REAP128-pruned EXL3 derivative, not a drop-in newer quantisation
+of `deepseek-ai/DeepSeek-V4.1-Flash-1214`. This lane serves the pre-exported,
+signed `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` core with the
+`msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` steering vector through
+the `flare-glp` runtime, which has no EXL3 loader, and the GLP vector does not
+apply to a pruned EXL3 checkpoint.
+
+The top-level `model:`/`model_revision:` identity is also intentionally frozen
+because it keys the runtime-cache leaf (see above), so changing it would orphan
+local trust files and plugin state. The finding is declined and suppressed in
+`tools/recipe-updates-accepted.json`, with an attic tombstone at
+`attic/ds4/zz-declined-cglab-org-deepseek-v4.1-flash-1214-reap128-coding-exl3-3.28bpw.yaml`.
+`recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` is
+unchanged.
+
 ## Attic index
 
 Everything under `attic/ds4/` — the retired EXL3/vLLM lane, the SM121 survey and picom probe
@@ -3801,6 +3821,7 @@ regression guards in `tests/` (via `ATTIC_DIR`), which is deliberate. Restore a 
 | `MEMORY-RECLAIM-PLAN.md` | Host-memory reclaim analysis for the EXL3 lane: the `instanttensor` load path is closed (incompatible with this checkpoint) and cache drops are not a mitigation. |
 | `PERF-ISSUES.md` | Long-context performance triage of the EXL3 1M arms: the observed collapse is the cost of a cold deep prefill, not decode starvation. |
 | `zz-declined-cglab-org-deepseek-v4.1-flash-1214-reap192-7dom-exl3-3.28bpw.yaml` | Declined-update tombstone (never booted) for finding `acca7b367868`: `cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw` was not adopted against the `flare-glp` arm; keep the live recipe unchanged. |
+| `zz-declined-cglab-org-deepseek-v4.1-flash-1214-reap128-coding-exl3-3.28bpw.yaml` | Declined-update tombstone (never booted) for finding `6ce2d300d21f`: `cglab-org/DeepSeek-V4.1-Flash-1214-REAP128-Coding-EXL3-3.28bpw` was not adopted against the `flare-glp` arm; keep the live recipe unchanged. |
 | `zz-ds4-1017-main-tree-sglang.yaml` | Retired 2026-11-03 — the S0 control arm: stock main-tree SGLang `6563312`, no adapter overlay, flag-level survey vehicle. Measured NEGATIVE on the two runners tried (cutlass ÷128 geometry, triton OOM; `marlin` untried there): the 1017 did not boot in that image without the vendored padding. Its `container:` is a fleet-local tag, never published — why the file moved instead of gaining a registry pin (the publish command is in `AGENTS.md`). |
 | `zz-deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` | Retired 2026-11-18 — the picom probe arm: booted and smoke-verified 2026-11-17 (`head:~/benchmarks/picom-20261117/`), and its configuration is what the shipped picom arm carries. The contract guards now read the shipped exact arm. |
 | `deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` | Retired 2026-12-22 under batch `retire-ab26df936e1d` — the lossy `PICOM_OEA=4,12,9` twin of the shipped picom arm; provenance in `ARMS-MANIFEST.md`. |

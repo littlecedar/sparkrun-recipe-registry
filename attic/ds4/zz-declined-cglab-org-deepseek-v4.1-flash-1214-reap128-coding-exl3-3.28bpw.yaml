@@ -1,0 +1,66 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 6ce2d300d21f (D:newer-quantisation)
+# for cglab-org/DeepSeek-V4.1-Flash-1214-REAP128-Coding-EXL3-3.28bpw (Hugging
+# Face sha 65aaf69632135863bac573049e0032d9f227cdb4, lastModified
+# 2026-12-19T20:34:24Z). It is a REAP128-pruned EXL3 3.28bpw derivative
+# (tags exl3, reap, moe-pruning, under-evaluation; quant_method exl3), not a
+# drop-in newer quantization of the pinned regression arm
+# deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522.
+# The lane's flare-glp arm serves the pre-exported littlecedar FLARE-Weightless
+# core with the msuiche GLP-L40 vector; flare-glp has no EXL3 loader and the
+# GLP vector does not apply to a pruned EXL3 checkpoint. The top-level
+# model/model_revision are also intentionally frozen because they key the
+# sparkrun runtime-cache leaf. See recipes/ds4/README.md (Declined updates).
+# The recipe
+# recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml is
+# unchanged.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: cglab-org/DeepSeek-V4.1-Flash-1214-REAP128-Coding-EXL3-3.28bpw
+model_revision: 65aaf69632135863bac573049e0032d9f227cdb4
+# Placeholder runtime/container for a non-runnable archive; this arm's runtime
+# is flare-glp and cannot load EXL3.
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 6ce2d300d21f:
+  cglab-org/DeepSeek-V4.1-Flash-1214-REAP128-Coding-EXL3-3.28bpw is a
+  REAP128-pruned EXL3 3.28bpw derivative that the flare-glp lane cannot load or
+  steer. Observed HF API sha 65aaf69632135863bac573049e0032d9f227cdb4. Not
+  adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/cglab-org/DeepSeek-V4.1-Flash-1214-REAP128-Coding-EXL3-3.28bpw
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_dtype: exl3
+  kv_dtype: bf16
+  tags: declined, exl3, do-not-boot, reap, moe-pruning, ds4
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: cglab-org/DeepSeek-V4.1-Flash-1214-REAP128-Coding-EXL3-3.28bpw
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}

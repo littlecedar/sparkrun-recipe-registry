@@ -14,7 +14,7 @@
     "shipped": 5
    },
    "ds4": {
-    "attic": 33,
+    "attic": 34,
     "shipped": 9
    },
    "explore": {
@@ -34,7 +34,7 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 19,
+    "attic": 22,
     "shipped": 2
    },
    "ling": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 185,
+   "attic": 189,
    "shipped": 110
   }
  },
  "counts": {
-  "families": 145,
-  "recipes": 295
+  "families": 149,
+  "recipes": 299
  },
  "families": [
   {
@@ -353,6 +353,19 @@
   },
   {
    "attic": 1,
+   "family": "deepseek-v4.1-flash-reap128-coding-3.28bpw",
+   "quants": [
+    "exl3"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": []
+  },
+  {
+   "attic": 1,
    "family": "deepseek-v4.1-flash-reap192-7dom-3.28bpw",
    "quants": [
     "exl3"
@@ -561,6 +574,21 @@
   },
   {
    "attic": 1,
+   "family": "hemma-inkling-2-mini-v0.7",
+   "quants": [
+    "nvfp4+mxfp8"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
    "family": "humanizer",
    "quants": [
     "bf16"
@@ -718,6 +746,21 @@
   },
   {
    "attic": 1,
+   "family": "inkling-2-mini-elvez",
+   "quants": [
+    "nvfp4"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
    "family": "inkling-2-mini-exlr8-k2-k3-k4",
    "quants": [
     "exlr8"
@@ -766,6 +809,21 @@
    "family": "inkling-2-mini-loom",
    "quants": [
     "loom"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-palimpsest",
+   "quants": [
+    "nvfp4"
    ],
    "runtimes": [
     "sglang"
@@ -5903,6 +5961,35 @@
   },
   {
    "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash-reap128-coding-3.28bpw",
+   "kv_dtype": "bf16",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "cglab-org/DeepSeek-V4.1-Flash-1214-REAP128-Coding-EXL3-3.28bpw",
+   "model_dtype": "exl3",
+   "model_params": "",
+   "model_revision": "65aaf69632135863bac573049e0032d9f227cdb4",
+   "path": "attic/ds4/zz-declined-cglab-org-deepseek-v4.1-flash-1214-reap128-coding-exl3-3.28bpw.yaml",
+   "quant": "exl3",
+   "runtime": "sglang",
+   "served": "cglab-org/DeepSeek-V4.1-Flash-1214-REAP128-Coding-EXL3-3.28bpw",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "exl3",
+    "do-not-boot",
+    "reap",
+    "moe-pruning",
+    "ds4"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/littlecedar/dgx-spark-dsv41@sha256:1e7a01659f10dcc6c4e002161585dfa5728b169bce4c39871e819b1f4554315a",
    "draft_model": "",
    "eval_only": false,
@@ -8061,6 +8148,33 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "hemma-inkling-2-mini-v0.7",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "naiss-se/hemma-inkling-2-mini-v0.7",
+   "model_dtype": "nvfp4+mxfp8",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-hemma-inkling-2-mini-v0.7.yaml",
+   "quant": "nvfp4+mxfp8",
+   "runtime": "sglang",
+   "served": "naiss-se/hemma-inkling-2-mini-v0.7",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "inkling-2-mini-8q-rco-gptq",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -8080,6 +8194,34 @@
     "declined",
     "gguf",
     "q8_0",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-elvez",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf",
+   "model_dtype": "nvfp4",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-elvez-nvfp4-gguf.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gguf",
+    "nvfp4",
     "inkling",
     "do-not-boot"
    ]
@@ -8333,6 +8475,33 @@
     "pruned",
     "nvfp4",
     "mxfp8",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-palimpsest",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-palimpsest-inkling-2-mini-nvfp4.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
     "inkling",
     "do-not-boot"
    ]
@@ -10098,6 +10267,6 @@
    ]
   }
  ],
- "source_commit": "dfe77da91e8b687061d18a6c9703e9b2b3767628",
+ "source_commit": "75cd29f1599eaac64679e21e014fe771a1c5376a",
  "version": 1
 }
