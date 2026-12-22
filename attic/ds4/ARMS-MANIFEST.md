@@ -41,3 +41,10 @@ to attic), so the #2 arm is archived here; the active retirement batch
 `retire-abac56e6a401` does not claim it.
 
 - `recipes/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml` — #2 overall and #1 in `ds4` · 52.9 · 2026-12-13 · verdict failed · 0.0 GB · DeepSeek-V4.1-Flash. The 1017 vLLM weightless TP=4 1M probe (local `spark-ds41f:1107` tag, never booted). Model `deepseek-ai/DeepSeek-V4.1-Flash-1017` **retained**: shared with shipped ds4 arms. Archived to `attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml`.
+
+## Ranked retirement (2026-12-22)
+
+Retirement batch `retire-ab26df936e1d`, selected by the operator on the Lanes and Arms
+page. Operator note: none.
+
+- `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` — 32.4 · 2026-12-16T20:09:52Z · verdict none · 0.0 GB · DeepSeek-V4.1-Flash. Archived to `attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` on 2026-12-22 under batch `retire-ab26df936e1d`. The lossy `PICOM_OEA=4,12,9` picom twin; model `deepseek-ai/DeepSeek-V4.1-Flash-1017` **retained**: shared with the shipped exact picom arm.

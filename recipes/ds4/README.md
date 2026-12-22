@@ -2209,8 +2209,8 @@ verify-route build/probe and the blocked-serve record in
 
 ## zz-deepseek-v4.1-flash-1017-picom-tp4-1m (booted 2026-11-17)
 
-Retired to `attic/ds4/` on 2026-11-18; the production pair above superseded it, and the contract
-it booted is still what those arms ship.
+Retired to `attic/ds4/` on 2026-11-18; the exact picom arm above superseded it, and the contract
+it booted is still what the shipped arm ships.
 
 | | |
 |:--|:--|
@@ -2571,14 +2571,15 @@ picom QP `hop_limit` still has no readable surface.
 
 ### Production arms (2026-11-18)
 
-The pair that serves. Both are this image digest (`1e529c67…`), 1M context, 16 slots
+The shipped arm. Its lossy `-oea` twin was retired to `attic/ds4/` on 2026-12-22
+(batch `retire-ab26df936e1d`). It is this image digest (`1e529c67…`), 1M context, 16 slots
 (4 big), `PICOM_MAX_TOKENS=262144`, and the shipped engine argv plus
 `--prefill-rows 16384 --snap-every 2048`; the endpoint is keyless (`PICOM_AUTH=0`), as is
 `/health`. Receipt
 root `head:~/benchmarks/picom-prod-20261118/`; each boot's lane cells are its own
 `phase5/` or `phase6/` directory of that root.
 
-Watch either arm with `tools/boot-watchdog.py --require-inference`: keyless `/health` answers
+Watch the arm with `tools/boot-watchdog.py --require-inference`: keyless `/health` answers
 about 90 s before the engine exists, so a run without the flag reads healthy at t=1 s and exits 0
 on a boot that cannot answer (`head:~/benchmarks/picom-bareh-20261120-head/watchdog.log`). These
 endpoints are keyless, so the probe runs keyless too; an arm that sets `PICOM_AUTH` needs its
@@ -2599,7 +2600,7 @@ these arms; a manual launch must pass it.
   ~7 % inter-boot floor — and the socket task now runs 11.4 / 11.1 / 8.7 s; house **37/37**,
   needle **3/3** at 131,072 in 12.1 s and the
   983,040-token prefill **PASS** in 97.1 s (980,868 prompt tokens).
-- `deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` — identical plus
+- `attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` (retired 2026-12-22, batch `retire-ab26df936e1d`) — identical plus
   `PICOM_OEA=4,12,9`, the lossy batch-aware MoE re-route. Same ladder on its own
   boot: **C1 87.1, C2 90.9, C5 117.6, C10 134.4** tok/s (`phase6/ladder.csv`), i.e.
   **+5.4 % at C5 and +4.0 % at C10** and C1 +4.5 % against the exact boot — one boot
@@ -2619,7 +2620,7 @@ these arms; a manual launch must pass it.
   cells; that is not a guarantee beyond them. Roll back by serving the exact arm:
   same image digest, `PICOM_OEA: ""`, no rebuild.
 
-**Both arms launch from `-H` alone, and neither may set `tensor_parallel`.** Two
+**The arm launches from `-H` alone, and must not set `tensor_parallel`.** Two
 declarations carry that and are guarded by `tests/test_ds4_recipes.py`
 (`PicomLaneContract.test_bare_host_launch_declarations`, with a mutation control per
 declaration in `PicomLaneNegativeControls`):
@@ -2643,7 +2644,7 @@ rank 0's address from sparkrun's pre_exec hook environment. `PICOM_RANK_TAILS` r
 override. Mechanism, port choice and the fail-closed deadline are in
 `mods/picom-launcher/README.md`.
 
-**Do not set `defaults.tensor_parallel` on either arm — it is fatal here, not a
+**Do not set `defaults.tensor_parallel` on the arm — it is fatal here, not a
 sizing hint.** sparkrun reads it as a torch-distributed contract:
 `runtimes/vllm_distributed.py:54-62` and `:315-334` append
 `--nnodes/--node-rank/--master-addr/--master-port [--headless]` to the launcher's
@@ -2656,7 +2657,7 @@ what kills the boot. That is also why the recipe picker rejected the row before
 `metadata.model_vram` existed.
 
 The three `zz-ds4-1017-picom-*` arms below are the experiment record that selected
-this configuration; the production pair supersedes them for serving.
+this configuration; the shipped exact arm supersedes them for serving.
 
 **Thinking is an operator knob, off by default.** Per request:
 `chat_template_kwargs: {thinking: true}` (with `reasoning_effort`); or default the
@@ -2668,9 +2669,10 @@ history, so it costs prompt bytes on later tool turns (`encoding.rs:906`). Measu
 
 #### The lossy arm's bar
 
-`PICOM_OEA=4,12,9` is a decision, not a toggle. The arm stays shipped — never the
-default serve — only while every gate below holds with a receipt of its own; miss one
-and it is demoted to the experiment record rather than shipped with a caveat.
+`PICOM_OEA=4,12,9` is a decision, not a toggle. The arm was shipped — never the
+default serve — while every gate below held with a receipt of its own; it was retired
+to `attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` on 2026-12-22 (batch
+`retire-ab26df936e1d`) rather than shipped with a caveat.
 
 **What the knob approximates away.** The exact router takes each row's top 6 of
 `sqrt(softplus(logit)) + bias` (`engine/kernels/common.cuh:266-318`, pinned source
@@ -2691,7 +2693,7 @@ identifiers, and continuations whose preferred expert the rest of the batch does
 share. This is **not** a measured per-token loss — no cell decomposes logit divergence,
 and the batch-shape probe is what would.
 
-Stays shipped — never the default serve — while all of these hold; gate 5 is met by the
+Stayed shipped — never the default serve — while all of these held; gate 5 is met by the
 2026-11-18/19 tuning window, gate 4 is met by the full BFCL leg below, and gates 1–3 stand as
 written:
 
@@ -2729,7 +2731,7 @@ full-leg BFCL below the exact arm; the ladder lead failing to reproduce on a sec
 boot per side; or the probe flipping a graded answer in tool-call arguments or a code
 patch. **Roll back** by serving `deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` — same
 image digest and every other env key, `PICOM_OEA: ""` — so the only cost is the ladder
-delta, and the twin stays as the experiment record.
+delta, and the twin is archived as the experiment record at `attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml`.
 
 #### Measured: final ladder window (2026-11-19)
 
@@ -2927,8 +2929,8 @@ for `ds41f-147a984` answers 404).
 
 Before the boot, on a GB10 node (the build target is arm64/sm_121a only) and from a checkout of
 this commit, build and publish a separate image. Do **not** run `tools/upgrade-picom.sh --ref`:
-its `pin_sites` rewrites both `PICOM_REF` ARGs, the fixed tag, both shipped recipe digests and the
-README prefix, promoting an untagged ref into the shipped pair.
+its `pin_sites` rewrites both `PICOM_REF` ARGs, the fixed tag, the shipped recipe digest and the
+README prefix, promoting an untagged ref into the shipped arm.
 
 ```bash
 F=$(bash tools/upgrade-picom.sh --image picom --print-fingerprint)
@@ -3800,7 +3802,8 @@ regression guards in `tests/` (via `ATTIC_DIR`), which is deliberate. Restore a 
 | `PERF-ISSUES.md` | Long-context performance triage of the EXL3 1M arms: the observed collapse is the cost of a cold deep prefill, not decode starvation. |
 | `zz-declined-cglab-org-deepseek-v4.1-flash-1214-reap192-7dom-exl3-3.28bpw.yaml` | Declined-update tombstone (never booted) for finding `acca7b367868`: `cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw` was not adopted against the `flare-glp` arm; keep the live recipe unchanged. |
 | `zz-ds4-1017-main-tree-sglang.yaml` | Retired 2026-11-03 — the S0 control arm: stock main-tree SGLang `6563312`, no adapter overlay, flag-level survey vehicle. Measured NEGATIVE on the two runners tried (cutlass ÷128 geometry, triton OOM; `marlin` untried there): the 1017 did not boot in that image without the vendored padding. Its `container:` is a fleet-local tag, never published — why the file moved instead of gaining a registry pin (the publish command is in `AGENTS.md`). |
-| `zz-deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` | Retired 2026-11-18 — the picom probe arm: booted and smoke-verified 2026-11-17 (`head:~/benchmarks/picom-20261117/`), and its configuration is what the shipped picom pair carries. The contract guards now read the shipped exact arm. |
+| `zz-deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` | Retired 2026-11-18 — the picom probe arm: booted and smoke-verified 2026-11-17 (`head:~/benchmarks/picom-20261117/`), and its configuration is what the shipped picom arm carries. The contract guards now read the shipped exact arm. |
+| `deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` | Retired 2026-12-22 under batch `retire-ab26df936e1d` — the lossy `PICOM_OEA=4,12,9` twin of the shipped picom arm; provenance in `ARMS-MANIFEST.md`. |
 | `zz-deepseek-v4.1-flash-exl3-tp4-1m-tensorfold-sglang.yaml` | Retired 2026-11-18 — EXL3 TensorFold TP=4 topology arm: **refused at argument validation** 2026-10-24 (task `0e1ba22adca89044_62e26734c214`, `--tp 4: DeepSeek-V4.1-Flash runs on one or two GPUs on CUDA`), so the TP=2-vs-TP=4 number cannot exist on that stack. A measured negative, not a boot. |
 | `zz-ds4-1017-08c8657f-template-ab.yaml` | Retired 2026-11-18 — chat-template A/B treatment half: booted in `head:~/benchmarks/fit-ds4-template-ab-20261110/` and `fit-ds4-rev08c8657f-validate-20261110/` (cells with exits and JSON). |
 | `zz-ds4-1017-malloc-pin-sglang.yaml` | Retired 2026-11-18 — glibc malloc-pin A/B treatment: booted 2026-11-10, `head:~/benchmarks/tp4-20261110b/malloc-ab32-treatment/` (ladder JSON, task id, launch log) against `malloc-ab32-control/`. |
@@ -3831,7 +3834,7 @@ regression guards in `tests/` (via `ATTIC_DIR`), which is deliberate. Restore a 
 _These footnotes were moved here from the root [README.md](../../README.md) to keep the main index concise. They document arm-specific measurement provenance._
 
 * _The **tensorfold** row's C2/C5/C10 are the **0.6.3 engine's** 2026-10-18 5-run ladder (`ds4-1017-ab-interleaved-20261018`). The shipped image was bumped to the v0.6 engine on 2026-10-21; on the depth-0 profile (c1/c4/c8/c16, 3 runs/cell, 3 boots per arm) it reads **64.5 / 51.2 / 52.5 / 53.2** t/s against the 0.6.3 control's 64.7 / 46.1 / 41.5 / 42.3 — c8 **+26.5 %**, c16 **+25.7 %** with the treatment's worst boot above the control's best, c1 flat, c4 +10.9 % with overlapping ranges — and cold prefill **2,077** t/s @ 32k / **2,073** @ 131k (+24.6 % / +39.5 %). `~/benchmarks/ds4-v06-ab-20261021/REPORT.md`; lane [`recipes/ds4/README.md`](recipes/ds4/README.md#deepseek-v41-flash-tensorfold-tp2-1m-sglang)._
-* _The **picom -oea** row is the same recipe plus `PICOM_OEA=4,12,9`, a batch-aware, **lossy** MoE re-route, measured one boot per side (`phase6/ladder.csv`): **+5.4 % at C5 and +4.0 % at C10**, C1 +4.5 % inside the spreads — one boot per side, not a repeated measurement. Accuracy on the same single battery: **13/13, 12/13, 12/13** at **108.1 / 136.7 / 131.8 s** total, runs 2–3 missing `shell-repro-rounding` (`head:~/benchmarks/picom-prod-20261118/final-20261118/bootB-oea/`), which sits inside the exact arm's own **110.2–133.4 s** range (medians 131.8 against 125.1, inside either arm's 21–24 % run-to-run spread), so the shortcut's only measured advantage is the concurrency ladder; both arms lead the SGLang line's **147.1–152.9 s** on that battery, this one by **13.8 %** at the median, ranges disjoint in the sample — LIKELY, one boot per arm against a ~7 % inter-boot floor — with `stub-service-client` at 11.4 / 11.0 / 10.8 s, house **37/37** and the same needle results as the exact boot. **No accuracy loss was found on the house or needle cells; that is not a guarantee beyond them.**_
-* _The production pair above supersedes `zz-deepseek-v4.1-flash-1017-picom-tp4-1m`; the `zz-ds4-1017-picom-*` arms (now `attic/ds4/`) stay the experiment record that selected this configuration. Design, the two integrated upstream PRs and every open boot gate: [`recipes/ds4/README.md`](recipes/ds4/README.md) — `sparkrun run … -o env.PICOM_RANK_TAILS=30,31,32,33`._
+* _The **picom -oea** row (retired to `attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` on 2026-12-22, batch `retire-ab26df936e1d`) is the same recipe plus `PICOM_OEA=4,12,9`, a batch-aware, **lossy** MoE re-route, measured one boot per side (`phase6/ladder.csv`): **+5.4 % at C5 and +4.0 % at C10**, C1 +4.5 % inside the spreads — one boot per side, not a repeated measurement. Accuracy on the same single battery: **13/13, 12/13, 12/13** at **108.1 / 136.7 / 131.8 s** total, runs 2–3 missing `shell-repro-rounding` (`head:~/benchmarks/picom-prod-20261118/final-20261118/bootB-oea/`), which sits inside the exact arm's own **110.2–133.4 s** range (medians 131.8 against 125.1, inside either arm's 21–24 % run-to-run spread), so the shortcut's only measured advantage is the concurrency ladder; both arms lead the SGLang line's **147.1–152.9 s** on that battery, this one by **13.8 %** at the median, ranges disjoint in the sample — LIKELY, one boot per arm against a ~7 % inter-boot floor — with `stub-service-client` at 11.4 / 11.0 / 10.8 s, house **37/37** and the same needle results as the exact boot. **No accuracy loss was found on the house or needle cells; that is not a guarantee beyond them.**_
+* _The shipped picom arm above supersedes `zz-deepseek-v4.1-flash-1017-picom-tp4-1m`; the retired lossy twin and the `zz-ds4-1017-picom-*` arms (now `attic/ds4/`) stay the experiment record that selected this configuration. Design, the two integrated upstream PRs and every open boot gate: [`recipes/ds4/README.md`](recipes/ds4/README.md) — `sparkrun run … -o env.PICOM_RANK_TAILS=30,31,32,33`._
 
 Re-measured 2026-12-10 on the `ds41f-22a39ac` container rebuild (`ghcr.io/littlecedar/littlecedar-picom:ds41f-22a39ac`, digest `sha256:eebd3c49…`): healthy 4-node boot, OOM clean, TTR 43.4 s; ladder (d0 / pp 2048 / tg 128, n=5) C1 76.56 mean (median 81.79) / C2 94.83 / C5 111.83 / C10 125.26 t/s, within this lane's documented 7–25 % inter-boot floor of the shipped row (the C1 mean is depressed by the cold first sample), so no new throughput claim. Quality on the same serve: contract 2/2, bfcl 2/2, hard 2/2, needle 2/2 (2048 and 8192), house 2/4 on the 4-case battery. This is the shipped picom arm rebuilt, not a rival: the row and its numbers stay as shipped, and this receipt plus digest is the container-build provenance (the PR #38 interleave behavior was not exercised here).
