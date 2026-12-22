@@ -76,6 +76,35 @@ Validation must not report `unknown-runtime` for `flare-glp`. A dry run should
 show `Runtime: flare-glp` and generate the `flare-glp-supervisor` command with
 loopback Flare (`127.0.0.1:18000`) and `flare-glp-proxy` on `0.0.0.0:8000`.
 
+## Request logging and trusted proxies
+
+The proxy writes two plain single-line `flare-glp-proxy: request ...` and
+`flare-glp-proxy: response ...` records per request to stderr. The supervisor
+inherits stderr into `/tmp/sparkrun_serve.log`, so `sparkrun logs <recipe>`
+(`-n` and `-f`) shows them verbatim beside Flare output; no JSONL or rotated
+file is created. The landing record carries `rid`, `rid_source`, `peer`,
+`client`, `client_source`, `trusted_peer`, sanitized `forwarded_headers`, the
+quoted request line (path only, query stripped), `model`, `steered`,
+`steering_scale`, and `request_bytes`; the completion record carries `status`,
+`outcome`, `streaming`, `reply_bytes`, `duration_ms`, and an optional closed
+`error` code. WS `/v1/responses` logs a handshake pair and one pair per
+`response.create` turn with `turn=<n>` and the same `rid`. Bodies, prompts,
+query strings, cookies, `Authorization`, `X-Api-Key`, and other headers are
+never logged; generated `fgp-<pid>-<counter>` request IDs are log-only and are
+never forwarded upstream or echoed in response headers.
+
+Logging is on by default. Set `request_log: false` in recipe defaults to render
+`--no-request-log` while keeping the same image. When `sparkrun proxy` runs on
+the same control host, the plugin detects it and passes the control node's
+source IP toward the serving endpoint in `--trusted-proxies`, enabling the
+literal header precedence `Forwarded` > `X-Real-IP` > `X-Client-IP` >
+`X-Forwarded-For`. Without a running local sparkrun proxy the flag is omitted
+and the proxy assumes direct requests; untrusted forwarding headers are still
+logged sanitized in `forwarded_headers` so spoofing or a remote proxy shows as
+a `peer`/`client` discrepancy. The full format, caps, and precedence rules are
+in
+[`LITTLECEDAR-HYPERFLARE-GLP.md`](LITTLECEDAR-HYPERFLARE-GLP.md#request-logging).
+
 ## Troubleshooting
 
 - **`Unknown runtime: flare-glp`.** Check `sparkrun plugins list --all` in the

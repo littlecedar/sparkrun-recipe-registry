@@ -52,6 +52,28 @@ The `flare` image is built with the pinned Hyperflare source and
   `POST /v1/completions`, `POST /v1/responses`, `POST /v1/messages`, and
   stateful WebSocket `GET /v1/responses` (including `identity`, `gzip`,
   `deflate`, `br`, and `zstd` request bodies).
+- **Request logging:** On by default, the proxy writes plain single-line
+  `flare-glp-proxy: request ...` and `flare-glp-proxy: response ...` records to
+  stderr, which lands in `/tmp/sparkrun_serve.log` and is visible verbatim
+  through `sparkrun logs <recipe>` (`-n` and `-f`). Each request gets a landing
+  line with `rid`, `rid_source`, direct `peer`, resolved `client` and
+  `client_source`, `trusted_peer`, sanitized `forwarded_headers`, quoted request
+  line (path only, query stripped), `model`, `steered`, `steering_scale`, and
+  `request_bytes`; the completion line carries `status`, `outcome`, `streaming`,
+  `reply_bytes`, `duration_ms`, and an optional closed `error` code. WS
+  `/v1/responses` adds a handshake pair plus one pair per `response.create` turn
+  with `turn=<n>` and the same `rid`. Bodies, query strings, cookies,
+  `Authorization`, `X-Api-Key`, and other headers are never logged. Generated
+  `fgp-<pid>-<counter>` request IDs are log-only and are never forwarded upstream
+  or echoed in response headers. See
+  [`LITTLECEDAR-HYPERFLARE-GLP.md`](../../LITTLECEDAR-HYPERFLARE-GLP.md#request-logging)
+  for the line format, sanitizer caps, and trusted-proxy precedence
+  (`Forwarded` > `X-Real-IP` > `X-Client-IP` > `X-Forwarded-For`). Set
+  `request_log: false` to pass `--no-request-log` without changing the image.
+  When `sparkrun proxy` runs on the control host, the plugin auto-detects the
+  service and passes the control node's source IP in `--trusted-proxies`;
+  otherwise the flag is omitted and the proxy assumes direct requests, with
+  untrusted forwarding headers still logged sanitized for discrepancy checks.
 
 ## Build, export, publish, and verify scripts (`recipes/ds4/`)
 
@@ -127,6 +149,7 @@ weightless recipe sets them explicitly):
 | `allow_alpha_override` | `true` | Honor caller-supplied `core_parameters.<steering_param>` on steered requests |
 | `max_body_bytes` | `134217728` | Proxy request body limit |
 | `proxy_startup_timeout` | `180s` | Maximum wait for upstream `/v1/models` steering verification |
+| `request_log` | `true` | Plain stderr request/completion logging into the serve log; `false` passes `--no-request-log` |
 | `trust_store` / `publisher_keys` | unset | Flare trust files under the runtime cache (`/cache/runtime/flare/trust/`) |
 | `api_key_file` | unset (or `/cache/runtime/flare/run/api-key` when `FLARE_AUTH=1`) | Shared 0600 key for Flare and the proxy |
 

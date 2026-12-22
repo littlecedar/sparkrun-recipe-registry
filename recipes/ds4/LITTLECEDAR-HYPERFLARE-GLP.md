@@ -195,7 +195,7 @@ Key properties:
 The serving image is built by
 [`Dockerfile.flare-dsv41-weightless`](Dockerfile.flare-dsv41-weightless) and
 pinned in the recipe as
-`ghcr.io/littlecedar/littlecedar-flare@sha256:38a80af915b6f6dd0d41651875d6743b942c656cfbd7a00d60a0f0f81eddde47`.
+`ghcr.io/littlecedar/littlecedar-flare@sha256:c5fd4f03f1427f5df1bf3fffed663c0591b77ae18474417246c5a30db1aa84fd`.
 
 - **Single Rust 1.94.1 build stage.** The image compiles two binaries:
   - `/usr/local/bin/flare` — the Hyperflare serving runtime built from
@@ -213,7 +213,7 @@ pinned in the recipe as
   fork commit, compiles `flare-cli` and the proxy, runs the proxy release tests,
   and gates the result on `--prestaged` parsing, `--steered-alpha`, dynamic
   linking, and arm64 RDMA provider checks. The image is published as
-  `ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-acc2dca5-thinking-alias`;
+  `ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-acc2dca5-request-logging`;
   the recipe pins the immutable digest above.
 
 The prepared core is the published Hugging Face repository
@@ -265,6 +265,8 @@ CLI surface and recipe values:
 | `--max-body-bytes` | `134217728` (128 MiB) | `max_body_bytes` | Encoded and decoded request limit |
 | `--api-key-file` | unset | set when `FLARE_AUTH=1` | Bearer key for startup `/v1/models` probe |
 | `--startup-timeout` | `30s` | `proxy_startup_timeout` = `180s` | Upstream steering-verification bound |
+| `--no-request-log` | unset (logging on) | set when `request_log: false` | Disable plain stderr request and completion log lines |
+| `--trusted-proxies` | empty | auto-detected sparkrun proxy node IP when `sparkrun proxy` runs; otherwise omitted | Comma-separated trusted proxy IPs/CIDRs whose forwarding headers are honored |
 
 Startup and readiness:
 
@@ -334,6 +336,80 @@ Routing and request normalization:
   requests and does not terminate TLS.
 - **Shutdown.** The proxy handles `SIGTERM`/Ctrl-C, stops accepting, and drains
   in-flight connections for up to 10 seconds.
+
+### Request logging
+
+The proxy emits two plain single-line records per request on stderr:
+`flare-glp-proxy: request ...` and `flare-glp-proxy: response ...`. The
+supervisor inherits stderr into `/tmp/sparkrun_serve.log`, so
+`sparkrun logs <recipe>` (`-n` and `-f`) shows the lines verbatim with Flare's
+output. There is no JSONL file, audit file, rotation, or archive; the serve log
+lives in the container's `/tmp` and is discarded with the container. Logging is
+on by default. Set `request_log: false` in recipe defaults to render
+`--no-request-log` and keep the same image; a relaunch is required.
+
+```text
+2026-12-22T12:34:56.789Z flare-glp-proxy: request rid=fgp-4242-7 rid_source=generated peer=192.0.2.20 client=203.0.113.12 client_source=x-real-ip trusted_peer=true forwarded_headers="forwarded: for=203.0.113.12; x-real-ip: 203.0.113.12" "POST /v1/chat/completions HTTP/1.1" model="deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless" steered=true steering_scale=1.0 request_bytes=12345
+2026-12-22T12:34:58.123Z flare-glp-proxy: response rid=fgp-4242-7 rid_source=generated status=200 outcome=streamed streaming=true reply_bytes=5432 duration_ms=2334
+```
+
+The landing line is written after the request body and metadata are read and
+before the upstream send; bodyless and passthrough routes log at entry. Fields
+are fixed order: `rid`, `rid_source`, `peer`, `client`, `client_source`,
+`trusted_peer`, `forwarded_headers`, the quoted request line (path only, query
+stripped), `model` (last top-level requested model), `steered`,
+`steering_scale`, and `request_bytes`. The completion line is written when the
+response body ends, errors, or is dropped, with `status`, `outcome`
+(`completed`, `streamed`, `client_disconnected`, or `upstream_error`),
+`streaming`, `reply_bytes`, `duration_ms`, and an optional closed `error` code.
+`request_bytes` and `reply_bytes` are body byte counts: `0` for a bodyless
+request, `-` for an unbuffered streaming passthrough, and the raw encoded request
+length before decompression. Generated request IDs are log-only
+(`fgp-<pid>-<counter>` tokens are never forwarded upstream or echoed in response
+headers);
+a single incoming `X-Request-Id` matching `[A-Za-z0-9._:-]{1,128}` is logged as
+`rid_source=client`, and existing forwarding of client-supplied
+`x-request-id` is unchanged.
+
+The direct TCP peer is always logged. Forwarding headers are trusted only when
+the direct peer matches `--trusted-proxies`, a comma-separated list of IPs and
+CIDRs (bare IP = `/32` or `/128`, IPv4-mapped IPv6 normalized, `/0` and invalid
+ranges rejected, at most 64 entries). For a trusted peer the literal precedence
+is `Forwarded`, then `X-Real-IP`, then `X-Client-IP`, then `X-Forwarded-For`;
+the first header yielding a valid IP wins, else the peer is used. `Forwarded`
+uses quote-aware comma elements and `for=` parameters with optional
+brackets/ports, walks right to left skipping trusted hops, and rejects
+`unknown`/`_obfuscated` values. `X-Real-IP` and `X-Client-IP` require exactly one
+valid IP. `X-Forwarded-For` walks comma entries right to left, skips trusted
+hops, takes the rightmost untrusted address, and never scans attacker entries
+left of it. Malformed entries at or before the untrusted hop make that header
+unusable. An untrusted peer never changes `client` from `peer`, but all four
+forwarding headers are still logged sanitized in `forwarded_headers` so
+discrepancies and spoofing are visible: control and non-printable characters
+become `?`, quotes and backslashes are escaped, repeated headers comma-join, and
+caps are 256 bytes per header and 512 bytes total.
+
+WS `/v1/responses` logs a handshake request/response pair and one request/
+response pair per `response.create` turn with `turn=<n>` and the same `rid`.
+Turn sizes are frame payload bytes; only top-level `type`, `model`, and
+`core_parameters` are parsed, and WS frame text is never logged.
+
+Privacy: bodies, messages, tools, prompts, query strings, cookies,
+`Authorization`, `X-Api-Key`, other headers, upstream error bodies, and WS frame
+text are never logged. Only the requested model and steering scale (numeric
+`-` when unknown, never the raw caller value), the four forwarding headers above,
+and the path (capped at 256 bytes; model 256 bytes; rid 128 bytes) appear.
+
+When `sparkrun proxy` runs on the control host, the plugin detects the service
+through `GatewaySupervisor().is_running()` (fallback: the proxy `state.yaml`
+profile, PID, and process identity), resolves the control node's source IP
+toward the serving endpoint with `local_ip_for`, and passes that IP list as
+`--trusted-proxies`. If the target is unavailable it falls back to non-loopback
+local IPs; if none resolve it omits the flag with a warning. When the sparkrun
+proxy service is not running, the flag is omitted and the proxy assumes direct
+requests. A proxy running on another host is not visible to this detection, so
+the flag stays unset and the `peer`/`client`/`forwarded_headers` fields expose
+the discrepancy.
 
 ### Runtime plugin and executor
 
@@ -430,7 +506,7 @@ Key settings in
 |:--|:--|:--|
 | `model` / `model_revision` | `deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaa...` | Selects the runtime-cache leaf and served metadata; the top-level checkpoint is not the served package. Changing it moves `/cache/runtime` and orphans trust/plugin state. |
 | `flare_glp.source` | littlecedar core @ `94496e4a...`, publisher `littlecedar` / `Little Cedar Group` | Published prepared core and production trust identity |
-| `container` | `ghcr.io/littlecedar/littlecedar-flare@sha256:38a80af9...` | Public arm64 serving image digest (Hyperflare-Inference v0.7.9 + fork preparation commits) |
+| `container` | `ghcr.io/littlecedar/littlecedar-flare@sha256:1793a5cd...` | Public arm64 serving image digest (Hyperflare-Inference v0.7.9 + fork preparation commits + request logging) |
 | `runtime` / `executor` | `flare-glp` / `flare-glp-docker` | Structured runtime and coordinated teardown; the recipe-level executor overrides cluster `docker` |
 | `min_nodes` / `max_nodes` | `4` / `4` | One TP rank per GB10 host |
 | `distribution_config.models.entries` | littlecedar core @ `94496e4a...`, GLP repo @ `6f87d6a0...` | Pulls missing gated snapshots into the HF cache and reuses complete ones; prevents fallback to the top-level checkpoint. Containers are omitted, so sparkrun distributes the pinned image digest by default. The WOPR cluster profile leaves per-launch model distribution to the shared BeeGFS cache, which already holds the snapshots. |
@@ -452,6 +528,7 @@ Key settings in
 | `defaults.allow_alpha_override` | `true` | Honors caller-supplied `core_parameters.steering_scale` on steered requests |
 | `defaults.max_body_bytes` | `134217728` | 128 MiB encoded/decoded request limit for large prompts |
 | `defaults.proxy_startup_timeout` | `180s` | Bound on upstream `/v1/models` steering verification; failed boots exit instead of stalling |
+| `defaults.request_log` | unset (default `true`) | Plain stderr request/completion logging into the serve log; `false` passes `--no-request-log` |
 | `env.GLP_REPO` / `GLP_REVISION` / `GLP_FILE` / `GLP_SHA256` | 1214 vector pins | Inputs to `glp-vector-stage` |
 | `env.FLARE_AUTH` | `0` | Keyless smoke-test setting; `1` generates the shared 0600 key |
 | `executor_config.entrypoint` | `""` | The upstream image entrypoint cannot run sleep/bash wrappers; the executor supplies the command |
@@ -526,7 +603,8 @@ build if the GLP loader/hook symbols are absent or if `GLP_SCALE_MAXIMUM != 4.0`
 - **Build gates in the serving Dockerfile.** Asserts the exact 40-hex
   `FLARE_REF`, runs `cargo test --locked --release` for the proxy, probes the
   hidden `flare run --prestaged --help` path and rejects an unknown flag, checks
-  `flare-glp-proxy --help` exposes `--steered-alpha`, checks both binaries
+  `flare-glp-proxy --help` exposes `--steered-alpha`, `--no-request-log`, and
+  `--trusted-proxies`, checks both binaries
   resolve shared libraries, and on arm64 checks `ibv_devinfo -l` and the mlx5
   provider config.
 - **Minimal runtime adaptations.** The runtime image is Debian Trixie slim
@@ -610,8 +688,8 @@ flowchart LR
 
   subgraph Images["Registry build artifacts"]
     PREP["Dockerfile.flare-dsv41-weightless-prepare<br/>local-only tag littlecedar-flare-prepare:dsv41-weightless-acc2dca5"]
-    SERVE["Dockerfile.flare-dsv41-weightless<br/>Rust 1.94.1 arm64<br/>tag littlecedar-flare:dsv41-weightless-acc2dca5-thinking-alias"]
-    IMG["ghcr.io/littlecedar/littlecedar-flare<br/>@sha256:38a80af915b6f6dd0d41651875d6743b942c656cfbd7a00d60a0f0f81eddde47"]
+    SERVE["Dockerfile.flare-dsv41-weightless<br/>Rust 1.94.1 arm64<br/>tag littlecedar-flare:dsv41-weightless-acc2dca5-request-logging"]
+    IMG["ghcr.io/littlecedar/littlecedar-flare<br/>@sha256:c5fd4f03f1427f5df1bf3fffed663c0591b77ae18474417246c5a30db1aa84fd"]
     EXPORT["export-flare-dsv41-weightless-core.sh<br/>ignition export/join + flare inspect"]
     SIGN["publish-flare-dsv41-weightless-hf.sh<br/>ignition sign + HfApi upload"]
   end
@@ -652,8 +730,8 @@ names are labels.
 | Base model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214`, revision `1589ebaad349c28fa53ee02584ff0b48c1728522` | Source weights for export; also top-level runtime-cache identity selector in the recipe | HF API on 2026-12-21: sha matches revision, `gated: false`, `license:mit`, created 2026-12-12, last modified 2026-12-14; recipe metadata: 552B, mxfp4, 1M context |
 | GLP steering vector | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40`, revision `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`, file `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` | SHA-256 `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633`; HF tree API size 617,664 bytes | HF API on 2026-12-21: sha matches, `gated: auto`, `license:mit`, `base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214`, tags include `weightless`, `control-vector`, `refusal-ablation`; recipe and runbook record GLP-L40 spec-v3, layers 1-30, alpha 1.0. HF repo README returned 401 anonymously, so card text was not re-read for this document. Loader contract is in `hyperflare-recipes` commit `3503c449`; staging and digest verification are in [`mods/glp-vector-stage`](mods/glp-vector-stage/README.md) and the export/publish scripts. |
 | Published serving core | `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless`, revision `94496e4adea3256a4b9f873fb67c5539b202fe20` | Prepared TP=4 GLP core; tree includes `model.safetensors`, `weights/tp4/rank-0..3`, `deployments/gb10-tp4-cluster/`, `README.md` | HF API on 2026-12-21: sha matches, `gated: auto`, `license:mit`, `base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214`, tags include `flare`, `helios`, `gb10`, `sm121`, `glp-steering`; created 2026-12-17, last modified 2026-12-18. Publisher profile in recipe and runbook; trust generated from `flare_glp.source` at serve boot. |
-| Serving image | `Dockerfile.flare-dsv41-weightless`; local build tag `littlecedar-flare:dsv41-weightless-acc2dca5-thinking-alias` | `ghcr.io/littlecedar/littlecedar-flare@sha256:38a80af915b6f6dd0d41651875d6743b942c656cfbd7a00d60a0f0f81eddde47` | GHCR manifest/config read on 2026-12-22: single `linux/arm64` image, config digest `sha256:cba10f4c610a7ddd5e80dec55c000eda681656fa2175ad764d681b086e81629d`, labels: source `https://github.com/littlecedar/sparkrun-recipe-registry`, description pinning Flare `acc2dca5...`, licenses `Apache-2.0 AND AGPL-3.0-or-later`. Built with Rust 1.94.1; contains `flare` and `flare-glp-proxy`, no core/checkpoint/GLP file. |
-| Model-alias proxy | [`recipes/ds4/flare-glp-proxy`](flare-glp-proxy/) (Rust crate, `AGPL-3.0-or-later`) | Compiled into the serving image as `/usr/local/bin/flare-glp-proxy` | Introduced in commit `22971bb7`; Chat thinking alias normalization in commit `ebaef64b`; image repin in `0369c31d` states it carries the thinking-alias build. The image label records the Flare commit but not a proxy source commit; the proxy-commit association comes from the commit message rather than an image label. |
+| Serving image | `Dockerfile.flare-dsv41-weightless`; local build tag `littlecedar-flare:dsv41-weightless-acc2dca5-request-logging` | `ghcr.io/littlecedar/littlecedar-flare@sha256:c5fd4f03f1427f5df1bf3fffed663c0591b77ae18474417246c5a30db1aa84fd` | Built and pushed on node 35 on 2026-12-22; GHCR manifest/config read anonymously on 2026-12-22: single `linux/arm64` image, config digest `sha256:4103b67e9dc9f8827cc9ed0b6b9bf802bf95cc6911a77a6c2c904f380a4e321f`, labels: source `https://github.com/littlecedar/sparkrun-recipe-registry`, description pinning Flare `acc2dca5...` plus the request-logging proxy, licenses `Apache-2.0 AND AGPL-3.0-or-later`. Built with Rust 1.94.1; contains `flare` and `flare-glp-proxy`, no core/checkpoint/GLP file. |
+| Model-alias proxy | [`recipes/ds4/flare-glp-proxy`](flare-glp-proxy/) (Rust crate, `AGPL-3.0-or-later`) | Compiled into the serving image as `/usr/local/bin/flare-glp-proxy` | Introduced in commit `22971bb7`; Chat thinking alias normalization in commit `ebaef64b`; plain request/response serve-log lines added in commit `18f0aace`; the final request-logging image repin after the CodeQL logging fix states the image carries that build. The image label records the Flare commit but not a proxy source commit; the proxy-commit association comes from the commit message rather than an image label. |
 | Preparation image | `Dockerfile.flare-dsv41-weightless-prepare`; local tag `littlecedar-flare-prepare:dsv41-weightless-acc2dca5` | Local-only build; no GHCR package declared | Bundles `ignition` with the GLP v3 recipes fork, `flare` for offline `flare inspect`, and `huggingface-hub`; built on arm64 GB10 per runbook |
 | Registry recipe | [`recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml) | Shipped arm (`lcg_favorite`) | Stack introduced in `22971bb7`; migrated to the `flare-glp` runtime plugin in `a8797a5f`; publisher-source and tune changes through `e13896c4` and `5384cf5d`; promoted with 20 GiB cache, 10,485,760-token KV cap and `max_num_seqs: 16` (kept by `-debloat-safe`); default arm uses desktop-full host safe defaults (16 GiB cache, 8,388,608-token KV cap); current pins are in the YAML |
 
@@ -757,6 +835,8 @@ Not independently verified here (open items):
   [`flare-glp-proxy/src/main.rs`](flare-glp-proxy/src/main.rs),
   [`flare-glp-proxy/src/proxy.rs`](flare-glp-proxy/src/proxy.rs),
   [`flare-glp-proxy/src/json_rewrite.rs`](flare-glp-proxy/src/json_rewrite.rs),
+  [`flare-glp-proxy/src/client_ip.rs`](flare-glp-proxy/src/client_ip.rs),
+  [`flare-glp-proxy/src/request_log.rs`](flare-glp-proxy/src/request_log.rs),
   [`flare-glp-proxy/src/ws.rs`](flare-glp-proxy/src/ws.rs)
 - Mods:
   [`mods/flare-glp-launcher/README.md`](mods/flare-glp-launcher/README.md),

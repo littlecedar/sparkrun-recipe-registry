@@ -11,7 +11,7 @@
 #
 # Build (on an arm64 GB10 node; build context is recipes/ds4/):
 #   docker build -f recipes/ds4/Dockerfile.flare-dsv41-weightless \
-#     -t littlecedar-flare:dsv41-weightless-acc2dca5-thinking-alias recipes/ds4
+#     -t littlecedar-flare:dsv41-weightless-acc2dca5-request-logging recipes/ds4
 #
 # Not in this image: the TP=4 Flare core, source checkpoint, and GLP GGUF file.
 # The serving recipe resolves the core from the configured HF cache snapshot
@@ -70,7 +70,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # flag must be rejected so this cannot pass vacuously.
 RUN /out/flare run --prestaged --help >/dev/null \
     && ! /out/flare run --flare-build-gate-unknown-flag --help >/dev/null 2>&1 \
-    && /out/flare-glp-proxy --help | grep -F -- '--steered-alpha'
+    && /out/flare-glp-proxy --help | grep -F -- '--steered-alpha' \
+    && /out/flare-glp-proxy --help | grep -F -- '--no-request-log' \
+    && /out/flare-glp-proxy --help | grep -F -- '--trusted-proxies'
 
 FROM debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
 

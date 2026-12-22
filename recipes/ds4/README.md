@@ -787,7 +787,7 @@ repo, itself a downstream of MiaAI-Lab's).
 | Topology | TP=4, four GB10 nodes, one rank per node, switched ConnectX-7 RoCEv2 |
 | Context / concurrency | 1,048,576-token scheduler ceiling; `max_num_seqs: 16` and `kv_cache_limit: 8388608` (nominally 65,536 KV pages; desktop-full host safe default) |
 | Engram | disk-backed table, `embedding_table_cache_size: 16GiB`, resident scales (`1.4 GiB` host RAM per rank), one worker |
-| Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:38a80af915b6f6dd0d41651875d6743b942c656cfbd7a00d60a0f0f81eddde47` — digest-pinned public arm64 serving image (Hyperflare-Inference v0.7.9 + fork preparation commits) |
+| Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:c5fd4f03f1427f5df1bf3fffed663c0591b77ae18474417246c5a30db1aa84fd` — digest-pinned public arm64 serving image (Hyperflare-Inference v0.7.9 + fork preparation commits + request logging) |
 | Tags | `fast`, `large_context`, `lcg_favorite`, `reasoning`, `agent`, `vision`, `tools`, `uncensored` |
 | License | MIT for the DeepSeek-V4.1-Flash-1214 base, the littlecedar core, and the msuiche GLP-L40 vector (vector repo HF-gated `auto`); provenance in LITTLECEDAR-HYPERFLARE-GLP.md |
 | Status | **Shipped desktop-full host arm** (`🌲 lcg_favorite`). |
@@ -807,6 +807,27 @@ cache isolation by `core_parameters`.
 desktop-full host safe default). The plugin renders
 `--embedding-table-cache-size 16GiB`, `--max-concurrency 16`,
 `--memory-limit=-7.9GiB`, and `--kv-cache-limit 8388608`.
+
+**Request logging.** On by default, `flare-glp-proxy` writes plain single-line
+`flare-glp-proxy: request ...` and `flare-glp-proxy: response ...` records to
+stderr, which land in `/tmp/sparkrun_serve.log` and show verbatim through
+`sparkrun logs <recipe>` (`-n` and `-f`). The landing record carries `rid`,
+`rid_source`, `peer`, `client`, `client_source`, `trusted_peer`, sanitized
+`forwarded_headers`, the path-only quoted request line, requested `model`,
+`steered`, `steering_scale`, and `request_bytes`; the completion record carries
+`status`, `outcome`, `streaming`, `reply_bytes`, `duration_ms`, and an optional
+closed `error`. WS `/v1/responses` adds a handshake pair and one pair per
+`response.create` turn with `turn=<n>` and the same `rid`. Bodies, prompts,
+query strings, cookies, `Authorization`, `X-Api-Key`, and other headers are
+never logged; generated request IDs are log-only. Set `request_log: false` in
+recipe defaults to render `--no-request-log` without changing the image. When
+`sparkrun proxy` runs on the control host, the plugin auto-detects it and passes
+the proxy node's source IP in `--trusted-proxies`; otherwise the flag is omitted
+and direct requests are assumed, with untrusted forwarding headers still logged
+sanitized for discrepancy checks. Format, caps, and trusted-proxy precedence
+(`Forwarded` > `X-Real-IP` > `X-Client-IP` > `X-Forwarded-For`) are in
+[`LITTLECEDAR-HYPERFLARE-GLP.md`](LITTLECEDAR-HYPERFLARE-GLP.md#request-logging);
+the same applies to the debloat-safe sibling.
 
 **Measured evidence.**
 - Production boot at the debloat-safe configuration (2026-12-21,
