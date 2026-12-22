@@ -594,11 +594,11 @@ accuracy number — an honest gap, marked as one in the receipt.
 |---|---|
 | repo id | `LiquidAI/d1-Omni-2B-GGUF` — `d1-Omni-2B-Q8_0.gguf`, 1.846 GB, pinned `36707287…`; projector `mmproj-d1-Omni-2B-Q8_0.gguf`, 0.33 GB |
 | recipe | [`zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml`](zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml) — llama.cpp, TP=1, one node, port 8020 |
-| image | `ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333…` — the same build the d1 text arm runs |
+| image | `ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71…` — the recipe pin, the same build the d1 text arm runs |
 | arch | **verified before authoring, and it is not what the name suggests:** the GGUF's `general.architecture` reads `lfm3` (not `lfm3_omni`), with `lfm3.decision.type = lfm3-d1-omni`; the image's `llama-server` carries `lfm3-d1-omni`, `input_audio`, `lfm3a`, `lfm3vl` and `systemone` in its strings, so upstream's decision endpoint and the LFM3 audio encoder are both in this ref |
 | accuracy | `—` — same declaration as the text arm (`metadata.decision_accuracy: none`): the house battery speaks chat, the JEV case set speaks another schema, and `run-arm.sh` records `accuracy_status: n/a` rather than a score over the wrong instrument |
 | API | `/v1/systemone` — typed decisions over a **text, JSON, image, video or spoken** state; the audio path is the surface this arm exists to probe |
-| status | **booted 2026-11-07 (`.35`, task `sparkrun_484956f99d685e0f_38adfbf5198a`)** — text path measured below, audio path **not reachable on this build**; keeps `zz-` |
+| status | **booted 2026-11-07 (`.35`, task `sparkrun_484956f99d685e0f_38adfbf5198a`)** on the earlier build — text path measured below, audio path failed there; **retest pending on the pinned `upstream-b80ec40-20261210` build**, keeps `zz-` until the audio acceptance cell passes |
 
 **Measurement (2026-11-07, `.35`, task `sparkrun_484956f99d685e0f_38adfbf5198a`).** The typed path
 behaves like its text sibling, slightly under it:
@@ -614,17 +614,28 @@ behaves like its text sibling, slightly under it:
 [`liquidai-d1-2b-q8-systemone-llamacpp`](liquidai-d1-2b-q8-systemone-llamacpp.yaml) — the omni body is
 the same head on a larger checkpoint, so this is a floor, not a regression story.
 
-**The audio cell failed, and the failure is the finding.** Served on this build, `/v1/systemone` did
-take the request and answered a schema-valid decision — but it tokenized the WAV's base64 as **text**,
-364,286 tokens against the recipe's 8192-token window, and returned 500 rather than a decision. The
-endpoint does not decode `input_audio` in this llama.cpp ref even though the projector loads and the
-binary carries `input_audio` and `lfm3a`. So this arm's audio path is **not reachable served**: the
-probe records no audio result, the text cells stand alone, and the arm does not get an audio claim
-until an engine ref feeds the decision endpoint through the mtmd media path. (Text `type:choice`
-answers `{choice: yes, confidence 0.978}`; `type:noul` answers a probability `{noul: 0.9439}` — the
-probe reads both shapes and never invents a label for the second.)
+**The audio cell failed on the 2026-11-07 build, and that failure was the finding.** Served on that
+build, `/v1/systemone` did take the request and answered a schema-valid decision — but it tokenized
+the WAV's base64 as **text**, 364,286 tokens against the recipe's 8192-token window, and returned 500
+rather than a decision. The endpoint did not decode `input_audio` in that llama.cpp ref even though
+the projector loaded and the binary carried `input_audio` and `lfm3a`. **The currently pinned
+`upstream-b80ec40-20261210` build addresses that blocker in its source:** at upstream `b80ec40`,
+`tools/server/server-decision.cpp` has `decision_is_spoken` for an `input_audio` instruction,
+`decision_load_image` accepting `data:audio/...`, and `MTMD_INPUT_CHUNK_TYPE_AUDIO` handling in the
+decision endpoint. The served audio acceptance cell has **not yet been rerun** on this pinned build,
+so the arm keeps `zz-` and makes no audio claim until `tools/omni-audio-probe.py` returns HTTP 200
+with a schema-valid `choice` matching the text control; a failed or still text-tokenized cell
+retires the arm via ranked conservation. (Text `type:choice` answers `{choice: yes, confidence
+0.978}`; `type:noul` answers a probability `{noul: 0.9439}` — the probe reads both shapes and never
+invents a label for the second.)
 
-**What the audio cell can and cannot assert**, once some engine does reach it: it proves acceptance and
+**Decision (2026-12-22): hold as a `zz-` probe on the named upstream dependency, with the recheck
+trigger being the pinned-build audio acceptance cell.** The dependency is llama.cpp's mtmd
+`input_audio` handling in the decision endpoint, which the pinned `b80ec40` ref statically carries;
+the arm stays `zz-` until that cell runs. A passing cell promotes the arm (drop `zz-`, record the
+measured cell); a failing or still text-tokenized cell retires it via ranked conservation.
+
+**What the audio cell can and cannot assert.** It proves acceptance and
 consistency — the endpoint takes a spoken state (an `input_audio` content part carrying a base64 WAV)
 through the same media path images use, answers with a schema-valid typed decision inside the served
 window, and gives the **same answer as the same statement typed out**. That last one is the real
@@ -637,7 +648,7 @@ prior on the question. One fixture sentence is not an audio benchmark.
 them: the acceptance cell asks a `type:choice` question (a label, so `--expect` can hold or miss), and
 a second `noul` cell records the probability and its direction — the endpoint answers noul with a
 number, never a label. A non-200 audio cell carries the endpoint's own body into the result and prints
-it, so the token-count 500 above is the recorded output rather than a silent null. `--selftest` covers
+it, so the 2026-11-07 token-count 500 above is the recorded output rather than a silent null. `--selftest` covers
 both answer shapes plus agree, disagree, audio-400, audio token-flood and a non-WAV fixture. The
 fixture is the drama-3 render already on the head — it speaks
 
