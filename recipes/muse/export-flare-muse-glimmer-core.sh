@@ -423,8 +423,14 @@ import json, sys
 data = json.loads(sys.argv[1])
 pkg = data.get("core", data.get("package", {}))
 cluster = pkg.get("cluster")
-if not isinstance(cluster, dict) or cluster.get("world") != 1:
-    raise SystemExit(f"expected cluster.world=1, got {cluster!r}")
+if cluster is not None:
+    if not isinstance(cluster, dict) or cluster.get("world") != 1:
+        raise SystemExit(f"expected cluster.world=1, got {cluster!r}")
+elif pkg.get("ranks") != 1 or pkg.get("tensor_parallel") != 1:
+    raise SystemExit(
+        f"expected single-rank TP=1 core, got ranks={pkg.get('ranks')!r} "
+        f"tensor_parallel={pkg.get('tensor_parallel')!r}"
+    )
 ranks = [r.get("rank") for r in data.get("ranks", [])]
 if ranks != [0]:
     raise SystemExit(f"expected verified rank [0], got {ranks!r}")
@@ -496,8 +502,15 @@ python3 - "${staged_json}" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
 pkg = data.get("core", data.get("package", {}))
-if pkg.get("cluster", {}).get("world") != 1:
-    raise SystemExit(f"unexpected staged cluster world {pkg.get('cluster')!r}")
+cluster = pkg.get("cluster")
+if cluster is not None:
+    if not isinstance(cluster, dict) or cluster.get("world") != 1:
+        raise SystemExit(f"expected staged cluster.world=1, got {cluster!r}")
+elif pkg.get("ranks") != 1 or pkg.get("tensor_parallel") != 1:
+    raise SystemExit(
+        f"expected staged single-rank TP=1 core, got ranks={pkg.get('ranks')!r} "
+        f"tensor_parallel={pkg.get('tensor_parallel')!r}"
+    )
 if [r.get("rank") for r in data.get("ranks", [])] != [0]:
     raise SystemExit("staged rank 0 verification mismatch")
 PY

@@ -420,8 +420,15 @@ import json, sys
 rank = int(sys.argv[1])
 data = json.loads(sys.argv[2])
 pkg = data.get("core", data.get("package", {}))
-if pkg.get("cluster", {}).get("world") != 1:
-    raise SystemExit(f"expected world=1, got {pkg.get('cluster')!r}")
+cluster = pkg.get("cluster")
+if cluster is not None:
+    if not isinstance(cluster, dict) or cluster.get("world") != 1:
+        raise SystemExit(f"expected world=1, got {cluster!r}")
+elif pkg.get("ranks") != 1 or pkg.get("tensor_parallel") != 1:
+    raise SystemExit(
+        f"expected single-rank TP=1 core, got ranks={pkg.get('ranks')!r} "
+        f"tensor_parallel={pkg.get('tensor_parallel')!r}"
+    )
 if [r.get("rank") for r in data.get("ranks", [])] != [rank]:
     raise SystemExit(f"rank {rank} verification mismatch")
 PY
