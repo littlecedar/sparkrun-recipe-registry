@@ -1,0 +1,63 @@
+recipe_version: "2"
+model: LoyalAI/loyal-6gb:loyal-6gb
+model_revision: 0508997ee518ecf7372cddf59200c83a694ab27f
+runtime: llama-cpp
+min_nodes: 1
+max_nodes: 1
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-1f1e6cb-20261217
+description: >-
+  Loyal 6GB — 26.9B ternary-weight personal assistant on a Qwen3.8-27B hybrid
+  linear/full-attention base, served from one 6.16 GB GGUF on a single DGX Spark.
+  Keeps the full 262K context, thinks by default, and emits tool calls through the
+  embedded chat template; requires the llama.cpp build carrying the model repo's
+  explicit-post Hadamard and TQ1_0 CUDA patch.
+metadata:
+  model_url: https://huggingface.co/LoyalAI/loyal-6gb
+  base_model: https://huggingface.co/Qwen/Qwen3.8-27B
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.9B"
+  model_dtype: int3
+  kv_dtype: fp16
+  tags: explore, assistant, reasoning, tools, ternary
+  caveats: >-
+    Single mixed-quant GGUF (TQ1_0 decoder, Q3_K head, Q2_K embeddings) whose
+    ternary weights need a llama.cpp build with the model repo's explicit-post
+    Hadamard patch. Model-card benchmarks are vendor claims; this arm is
+    conditional on the patched image booting and serving valid tool calls.
+executor_config:
+  entrypoint: ""
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: LoyalAI/loyal-6gb
+  ctx_size: 262144
+  parallel: 10
+  n_gpu_layers: 999
+  flash_attn: "on"
+  reasoning_format: deepseek
+  temperature: 1.0
+  top_p: 0.95
+  top_k: 20
+  min_p: 0
+  presence_penalty: 1.5
+command: >
+  llama-server -hf {model}
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  --parallel {parallel}
+  --kv-unified
+  --n-gpu-layers {n_gpu_layers}
+  --temp {temperature}
+  --top-p {top_p}
+  --top-k {top_k}
+  --min-p {min_p}
+  --presence-penalty {presence_penalty}
+  --flash-attn {flash_attn}
+  --reasoning-format {reasoning_format}
+  --jinja
+  --no-webui
+  --cont-batching
+  --metrics

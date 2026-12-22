@@ -48,3 +48,13 @@ Retirement batch `retire-ab26df936e1d`, selected by the operator on the Lanes an
 page. Operator note: none.
 
 - `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` — 32.4 · 2026-12-16T20:09:52Z · verdict none · 0.0 GB · DeepSeek-V4.1-Flash. Archived to `attic/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` on 2026-12-22 under batch `retire-ab26df936e1d`. The lossy `PICOM_OEA=4,12,9` picom twin; model `deepseek-ai/DeepSeek-V4.1-Flash-1017` **retained**: shared with the shipped exact picom arm.
+
+## Ranked retirement for the Loyal-6GB arm (2026-12-22)
+
+Ranked list `tools/retire-select.py --json --now 2026-12-22T07:33:41Z --base 7d2af680`
+(base `7d2af6801322`), retired as the paired conservation retirement for
+`recipes/explore/loyal-6gb-ternary-llamacpp.yaml`. The #1 arm is claimed by the
+active retirement batch `retire-abac56e6a401`, so this #2 overall arm is archived
+here.
+
+- `recipes/ds4/zz-ds4-1017-picom-interleave.yaml` — #2 overall and #1 in `ds4` · 52.4 · 2026-12-16T20:09:52Z · verdict failed · 0.0 GB · DeepSeek-V4.1-Flash. The unbooted PR #38 `--interleave-pct 50` experiment with a provisional image tag; model `deepseek-ai/DeepSeek-V4.1-Flash-1017` **retained**: shared with the shipped exact picom arm. Archived to `attic/ds4/zz-ds4-1017-picom-interleave.yaml`.
