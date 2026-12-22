@@ -1,0 +1,115 @@
+# syntax=docker/dockerfile:1
+# ===========================================================================
+# Flare + GLP steering proxy for Muse-Glimmer 1.5 30B NVFP4 on DGX Spark
+# (GB10, SM121).
+#
+# Both serving binaries compile in one Rust 1.94.1 stage:
+#   - /usr/local/bin/flare            Stock Hyperflare v0.7.9 runtime built from
+#                                     FLARE_REPO@FLARE_REF (no Rust fork delta)
+#   - /usr/local/bin/flare-glp-proxy  Fail-closed HTTP/SSE/WebSocket model-alias
+#                                     proxy injecting Helios core_parameters
+#
+# Build on an arm64 GB10 node; the build context is recipes/ds4 so the shared
+# flare-glp-proxy crate is used without copying:
+#   docker build -f recipes/muse/Dockerfile.flare-muse-glimmer \
+#     -t littlecedar-flare:muse-glimmer-1.5-v0.7.9 recipes/ds4
+#
+# Not in this image: the Muse-Glimmer core, source checkpoint, assistant, and
+# GLP vector. The serving recipe resolves the signed core from the configured
+# HF cache snapshot and stages the vector under /cache/runtime/glp/.
+# ===========================================================================
+
+FROM rust:1.94.1-slim-trixie@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a AS build
+
+ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
+ARG FLARE_REF=1eb3ad4557466162a463270542217440d2ac24da
+ARG TARGETARCH
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake git nasm pkg-config protobuf-compiler \
+    && if [ "$(dpkg --print-architecture)" = arm64 ]; then \
+        apt-get install -y --no-install-recommends libibverbs-dev; \
+    fi \
+    && rm -rf /var/lib/apt/lists/*
+
+# Assert an exact 40-hex FLARE_REF; branch refs are resolved by fetch.
+RUN git init /src/hyperflare-inference \
+    && git -C /src/hyperflare-inference remote add origin "${FLARE_REPO}" \
+    && git -C /src/hyperflare-inference fetch --depth 1 origin "${FLARE_REF}" \
+    && git -C /src/hyperflare-inference checkout --detach FETCH_HEAD \
+    && if printf '%s' "${FLARE_REF}" | grep -Eq '^[0-9a-f]{40}$'; then \
+           test "$(git -C /src/hyperflare-inference rev-parse HEAD)" = "${FLARE_REF}"; \
+       fi
+
+COPY flare-glp-proxy/ /src/flare-glp-proxy/
+
+# Build both Rust binaries in the same stage sharing the Cargo registry cache.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=flare-target-${TARGETARCH},target=/src/hyperflare-inference/flare-cli/target \
+    --mount=type=cache,id=flare-glp-proxy-target-${TARGETARCH},target=/src/flare-glp-proxy/target \
+    cargo build --locked --release \
+        --manifest-path /src/hyperflare-inference/flare-cli/Cargo.toml \
+        --bin flare \
+    && install -Dm755 /src/hyperflare-inference/flare-cli/target/release/flare /out/flare \
+    && strip /out/flare \
+    && cargo test --locked --release \
+        --manifest-path /src/flare-glp-proxy/Cargo.toml \
+    && cargo build --locked --release \
+        --manifest-path /src/flare-glp-proxy/Cargo.toml \
+        --bin flare-glp-proxy \
+    && install -Dm755 /src/flare-glp-proxy/target/release/flare-glp-proxy /out/flare-glp-proxy \
+    && strip /out/flare-glp-proxy
+
+# Build gates: verify the hidden startup flag and deployment selectors parse,
+# reject an unknown flag, and assert the proxy's steering CLI surface.
+RUN /out/flare run --prestaged --help >/dev/null \
+    && /out/flare run --deployment gb10-tp1 --help >/dev/null \
+    && /out/flare run --tensor-parallel 1 --help >/dev/null \
+    && ! /out/flare run --flare-build-gate-unknown-flag --help >/dev/null 2>&1 \
+    && /out/flare-glp-proxy --help | grep -F -- '--steered-alpha'
+
+FROM debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+
+ARG FLARE_REF=1eb3ad4557466162a463270542217440d2ac24da
+
+LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
+      org.opencontainers.image.description="Stock Hyperflare v0.7.9 (${FLARE_REF}) plus Rust flare-glp-proxy for Muse-Glimmer 1.5 30B NVFP4 GLP steering on DGX Spark" \
+      org.opencontainers.image.licenses="Apache-2.0 AND AGPL-3.0-or-later"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 \
+    && if [ "$(dpkg --print-architecture)" = arm64 ]; then \
+        apt-get install -y --no-install-recommends \
+            libibverbs1 ibverbs-providers ibverbs-utils; \
+    fi \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 flare \
+    && useradd --uid 10001 --gid flare --create-home --no-log-init \
+        --shell /usr/sbin/nologin flare
+
+COPY --from=build /out/flare /usr/local/bin/flare
+COPY --from=build /out/flare-glp-proxy /usr/local/bin/flare-glp-proxy
+COPY --from=build /src/hyperflare-inference/LICENSE /usr/share/doc/flare/
+COPY --from=build /src/hyperflare-inference/NOTICE /usr/share/doc/flare/
+COPY --from=build /src/hyperflare-inference/THIRD_PARTY_NOTICES.md /usr/share/doc/flare/
+COPY --from=build /src/hyperflare-inference/helios/licenses/ /usr/share/doc/flare/licenses/
+COPY --from=build /src/hyperflare-inference/third_party/rust/ /usr/share/doc/flare/third_party/rust/
+
+# Link gate and RDMA user-space gate (arm64): both binaries must resolve every
+# shared library and libibverbs must find its mlx5 provider inside this image.
+RUN set -eux; \
+    for b in /usr/local/bin/flare /usr/local/bin/flare-glp-proxy; do \
+        test -x "$b"; \
+        ! ldd "$b" | grep -q "not found"; \
+    done; \
+    if [ "$(dpkg --print-architecture)" = arm64 ]; then \
+        out=$(ibv_devinfo -l 2>&1 || true); printf '%s\n' "$out"; \
+        ! printf '%s\n' "$out" | grep -q "couldn't open config directory"; \
+        test -e /etc/libibverbs.d/mlx5.driver; \
+    fi
+
+EXPOSE 8000
+STOPSIGNAL SIGTERM
+ENTRYPOINT []
+CMD ["/usr/local/bin/flare", "--help"]

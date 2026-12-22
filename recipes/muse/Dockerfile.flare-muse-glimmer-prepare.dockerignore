@@ -1,0 +1,3 @@
+*
+!Dockerfile.flare-muse-glimmer-prepare.dockerignore
+!check_flare_prepare_dependencies.py
