@@ -479,14 +479,19 @@ python3 tools/vl-arm-probe.py \
 sparkrun run recipes/liquidai/zz-liquidai-lfm3-vl-2b-llamacpp.yaml -H <node> --cluster WOPR
 ```
 
-## Omni arm — `zz-liquidai-lfm3-omni-2b-llamacpp` (booted 2026-11-07)
+## Omni arm — `zz-liquidai-lfm3-omni-2b-llamacpp` (first boot 2026-11-07; second boot requested 2026-12-22)
 
 `LiquidAI/LFM3-Omni-2B` — vision and speech in, through one 475M projector that carries both towers
 (the GGUF reads `clip.has_vision_encoder = 1` **and** `clip.has_audio_encoder = 1`, arch `lfm3`, so
 this pin loads it). Recipe [`zz-liquidai-lfm3-omni-2b-llamacpp.yaml`](zz-liquidai-lfm3-omni-2b-llamacpp.yaml).
-It keeps `zz-` until a second boot reproduces the cells.
+It keeps `zz-` until its confirming second boot reproduces the cells on the pinned revision
+`d508b88f…` and container digest `sha256:54a20333…`; the second-boot request was recorded
+2026-12-22, with its receipt targeted at
+`~/benchmarks/liquidai-20261222/zz-liquidai-lfm3-omni-2b-llamacpp/` (`serve.log`, `vl.json`,
+`asr-tts.json`, and container/GPU memory readings). Promotion to a non-`zz-` recipe or ranked
+retirement follows that receipt.
 
-**Measurement (2026-11-07, `.35`, task `sparkrun_3c7350680b8ab93f_133f565f8169`, port 8024).**
+**First-boot measurement (2026-11-07, `.35`, task `sparkrun_3c7350680b8ab93f_133f565f8169`, port 8024).**
 `/props` reports `modalities: vision, video, audio` all true — the projector's both towers are live.
 
 | cell | image + text | text only |
@@ -543,7 +548,7 @@ python3 tools/audio-asr-tts-probe.py --base-url http://<node>:8024 \
   --lang en --json <receipt>/asr-tts.json
 ```
 
-**Launch (ready for the operator's next `.35` slot):**
+**Launch (confirming second boot requested 2026-12-22):**
 
 ```bash
 sparkrun run recipes/liquidai/zz-liquidai-lfm3-omni-2b-llamacpp.yaml -H <node> --cluster WOPR
