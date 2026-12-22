@@ -458,7 +458,7 @@ log "recorded export receipt at ${WORK_ROOT}/latest-export.env"
 if [[ "${DO_STAGE}" != "1" ]]; then
   log "skipping sparkrun runtime-cache staging (--no-stage)"
   log "export complete: ${HOST}:${EXPORT_HOST_DIR}"
-  log "Next: ${SCRIPT_DIR}/publish-flare-muse-glimmer-hf.sh --hf-repo littlecedar/Muse-Glimmer-1.5-30B-NVFP4-Weightless --prepare-image ${PREPARE_IMAGE}"
+  log "Next: ${SCRIPT_DIR}/publish-flare-muse-glimmer-hf.sh --hf-repo littlecedar/Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless --prepare-image ${PREPARE_IMAGE}"
   exit 0
 fi
 
@@ -503,4 +503,4 @@ if [r.get("rank") for r in data.get("ranks", [])] != [0]:
 PY
 log "verified staged core at ${STAGE_DIR}/core/model.safetensors"
 log "SUCCESS: exported, verified, and staged local development TP=1 Muse-Glimmer GLP core on ${HOST}."
-log "Next: ${SCRIPT_DIR}/publish-flare-muse-glimmer-hf.sh --hf-repo littlecedar/Muse-Glimmer-1.5-30B-NVFP4-Weightless --prepare-image ${PREPARE_IMAGE}"
+log "Next: ${SCRIPT_DIR}/publish-flare-muse-glimmer-hf.sh --hf-repo littlecedar/Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless --prepare-image ${PREPARE_IMAGE}"
