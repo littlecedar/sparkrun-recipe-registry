@@ -12,10 +12,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+from autofactory import resolver
 from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.gates import open_gate
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage
+from autofactory.pipeline import merge_batch
 from autofactory.scheduler import (
     FactoryScheduler,
     PullRequestListError,
@@ -145,6 +147,36 @@ def _repair(db: FactoryDB, pr: int, *, status: str = "queued", head: str = OTHER
                 "pr_number": pr,
                 "head_branch": f"autofactory/item-{pr}",
                 "head_sha": head,
+            }
+        },
+        actor="test",
+    )
+
+
+def _resolver_case(
+    db: FactoryDB,
+    case_id: str,
+    *,
+    state: str = "new",
+    stage: str = "backlog",
+    status: str = "queued",
+    affected: tuple[str, ...] = (),
+):
+    return db.create_item(
+        kind="maintenance",
+        title="Resolver case",
+        item_id=case_id,
+        track="support",
+        stage=stage,
+        status=status,
+        spec={
+            "resolver_case": {
+                "key": f"merge_queue:example/repo:5:{case_id}",
+                "family": "merge_queue_ejection",
+                "kind": "merge_queue",
+                "state": state,
+                "affected": list(affected),
+                "evidence": [{"merge_item_id": affected[0] if affected else ""}],
             }
         },
         actor="test",
@@ -498,6 +530,47 @@ class ReconcileTests(unittest.TestCase):
             ["item-merge-fix-pr-62"],
         )
 
+    def test_reconciled_merges_complete_the_batch(self) -> None:
+        batch_id = "batch-reconciled"
+        _job(self.db, 51, status="queued", batch_id=batch_id, batch_position=1)
+        _job(self.db, 52, status="queued", batch_id=batch_id, batch_position=2)
+        self.db.append_event(
+            "merge_batch",
+            batch_id,
+            "merge_batch.enqueued",
+            actor="test",
+            payload={
+                "batch_id": batch_id,
+                "state": "enqueued",
+                "leader_item_id": "item-merge-pr-51",
+                "members": [
+                    {"item_id": "item-merge-pr-51", "pr_number": 51, "position": 1},
+                    {"item_id": "item-merge-pr-52", "pr_number": 52, "position": 2},
+                ],
+            },
+        )
+        self.assertEqual(
+            merge_batch.merge_batch_states(self.db, batch_id)[batch_id]["state"],
+            "enqueued",
+        )
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state",
+            side_effect=lambda number, **_: ("MERGED", "c" * 40),
+        ):
+            report = reconcile_open_pull_requests(self.db, views=[], lane_cap=1)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(
+            merge_batch.merge_batch_states(self.db, batch_id)[batch_id]["state"],
+            "completed",
+        )
+        completed = self.db.list_recent_events(
+            entity_type="merge_batch",
+            entity_id=batch_id,
+            event_type="merge_batch.completed",
+            limit=10,
+        )
+        self.assertEqual(len(completed), 1)
+
     def test_closed_target_mutation_control_open_state_keeps_both(self) -> None:
         _job(self.db, 62, status="blocked", reason="CI is not green")
         _repair(self.db, 62)
@@ -658,8 +731,9 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(row["action"], "queue")
         self.assertEqual(row["reason"], "stale_merge_block")
 
-    def test_exhausted_queue_ejection_block_is_not_requeued_as_stale(self) -> None:
+    def test_exhausted_queue_ejection_block_waits_while_case_is_active(self) -> None:
         _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        _resolver_case(self.db, "item-resolver-1", affected=("item-merge-pr-5",))
         _job(
             self.db,
             5,
@@ -677,7 +751,68 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(row["reason"], "queue_resolver_case")
         self.assertIsNone(self.db.get_item("item-merge-fix-pr-5"))
 
-    def test_queue_wait_timeout_block_is_not_requeued_as_stale(self) -> None:
+    def test_retired_queue_resolver_case_releases_the_merge_job(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        case = _resolver_case(self.db, "item-resolver-1", affected=("item-merge-pr-5",))
+        _job(
+            self.db,
+            5,
+            status="blocked",
+            reason=(
+                "PR #5 left the merge queue (flake: merge queue check flaked: "
+                "gate (CANCELLED)) after 2 retries; resolver case item-resolver-1; "
+                "PR stays open"
+            ),
+            queue_resolver_case="item-resolver-1",
+            queue_state="exhausted",
+        )
+        resolver._retire_case(
+            self.db, self.db.get_item(case.id), reason="owner dismissed", actor="operator"
+        )
+        job = self.db.get_item("item-merge-pr-5")
+        self.assertEqual(job.status, ItemStatus.QUEUED)
+        merge = job.spec["merge"]
+        self.assertEqual(merge["state"], "queued")
+        self.assertNotIn("queue_resolver_case", merge)
+        self.assertNotIn("queue_state", merge)
+        # Fresh dispatch is possible again: the queued job is lane-active.
+        row = self._row(self._classify([_view(5, "autofactory/owner-5")]), 5)
+        self.assertEqual(row["action"], "wait")
+        self.assertEqual(row["reason"], "merge_job_active")
+
+    def test_stale_retired_resolver_case_allows_a_fresh_repair(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        _resolver_case(
+            self.db,
+            "item-resolver-1",
+            state="resolved",
+            stage="retired",
+            status="retired",
+            affected=("item-merge-pr-5",),
+        )
+        _job(
+            self.db,
+            5,
+            status="blocked",
+            reason=(
+                "PR #5 left the merge queue (flake: merge queue check flaked: "
+                "gate (CANCELLED)) after 2 retries; resolver case item-resolver-1; "
+                "PR stays open"
+            ),
+            queue_resolver_case="item-resolver-1",
+            queue_state="exhausted",
+        )
+        view = _view(5, "autofactory/owner-5")
+        row = self._row(self._classify([view]), 5)
+        self.assertEqual(row["action"], "repair")
+        self.assertEqual(row["reason"], "repair_pending")
+        report = auto_retry_blocked_merges(self.db, views=[view])
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_created"]
+        )
+        self.assertIsNotNone(self.db.get_item("item-merge-fix-pr-5"))
+
+    def test_queue_wait_timeout_with_unavailable_case_is_not_owned(self) -> None:
         _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
         _job(
             self.db,
@@ -692,7 +827,7 @@ class ReconcileTests(unittest.TestCase):
         )
         row = self._row(self._classify([_view(5, "autofactory/owner-5")]), 5)
         self.assertEqual(row["action"], "wait")
-        self.assertEqual(row["reason"], "queue_resolver_case")
+        self.assertEqual(row["reason"], "merge_blocked")
 
     def test_a_stale_arm_timeout_block_with_a_red_check_waits(self) -> None:
         _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
