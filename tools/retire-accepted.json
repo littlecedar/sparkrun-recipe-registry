@@ -1,0 +1,10 @@
+{
+  "accepted": [
+    {
+      "path": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
+      "class": "in_work",
+      "reason": "Probe rejected 2026-12-22 instead of folding ed000ba6: its only performance receipt rcpt-5a2bc046275f is measured=false (rc=1, cells=[]), its latest receipt rcpt-e4f09dd90d8b is boot-only (healthy/clean, measured=false), and the lane footnote's rcpt-7cd5d9bd4725 belongs to the shipped DFlash2 35B arm. No measured ed000ba6 A/B receipt exists; retire the vehicle and keep the shipped cf5a2a53/6c01ac37 arm unchanged.",
+      "since": "2026-12-22"
+    }
+  ]
+}
