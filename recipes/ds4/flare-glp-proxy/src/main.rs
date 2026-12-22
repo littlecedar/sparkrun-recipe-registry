@@ -16,7 +16,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use flare_glp_proxy::{Config, Proxy, parse_duration};
+use flare_glp_proxy::{Config, Proxy, TrustedProxies, parse_duration, parse_trusted_proxies};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -64,6 +64,14 @@ struct Args {
     /// Maximum time to wait for upstream /v1/models verification (for example 30s, 30m).
     #[arg(long, default_value = "30s", value_parser = parse_duration)]
     startup_timeout: Duration,
+
+    /// Disable plain stderr request/response logging.
+    #[arg(long)]
+    no_request_log: bool,
+
+    /// Comma-separated trusted proxy IPs/CIDRs whose forwarding headers are honored.
+    #[arg(long, default_value = "", value_parser = parse_trusted_proxies)]
+    trusted_proxies: TrustedProxies,
 }
 
 #[tokio::main]
@@ -84,6 +92,12 @@ async fn main() -> ExitCode {
         None => None,
     };
 
+    let request_log = !args.no_request_log;
+    let trusted_summary = if args.trusted_proxies.is_empty() {
+        "none".to_owned()
+    } else {
+        args.trusted_proxies.to_string()
+    };
     let proxy = match Proxy::new(Config {
         upstream: args.upstream.clone(),
         primary_model: args.primary_model.clone(),
@@ -93,6 +107,8 @@ async fn main() -> ExitCode {
         allow_alpha_override: args.allow_alpha_override,
         max_body_bytes: args.max_body_bytes,
         startup_api_key,
+        request_log,
+        trusted_proxies: args.trusted_proxies.clone(),
     }) {
         Ok(p) => Arc::new(p),
         Err(e) => {
@@ -119,13 +135,15 @@ async fn main() -> ExitCode {
         .unwrap_or_else(|_| args.listen.clone());
 
     eprintln!(
-        "flare-glp-proxy: listening on {bound_addr} -> {} (primary={:?}, steered={:?}, {}={}, allow_override={})",
+        "flare-glp-proxy: listening on {bound_addr} -> {} (primary={:?}, steered={:?}, {}={}, allow_override={}, request_log={}, trusted_proxies={})",
         args.upstream,
         args.primary_model,
         args.steered_model,
         args.param_name,
         args.steered_alpha,
-        args.allow_alpha_override
+        args.allow_alpha_override,
+        request_log,
+        trusted_summary
     );
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -140,7 +158,7 @@ async fn main() -> ExitCode {
             }
             accepted = listener.accept() => {
                 while active_tasks.try_join_next().is_some() {}
-                let (stream, _) = match accepted {
+                let (stream, peer) = match accepted {
                     Ok(pair) => pair,
                     Err(e) => {
                         eprintln!("flare-glp-proxy: accept error: {e}");
@@ -154,7 +172,7 @@ async fn main() -> ExitCode {
                     let io = TokioIo::new(stream);
                     let svc = service_fn(move |req| {
                         let proxy = Arc::clone(&proxy);
-                        async move { Ok::<_, std::convert::Infallible>(proxy.handle(req).await) }
+                        async move { Ok::<_, std::convert::Infallible>(proxy.handle(req, peer).await) }
                     });
                     let conn = http1::Builder::new()
                         .keep_alive(true)
@@ -175,9 +193,7 @@ async fn main() -> ExitCode {
         }
     }
 
-    let drain = async {
-        while active_tasks.join_next().await.is_some() {}
-    };
+    let drain = async { while active_tasks.join_next().await.is_some() {} };
     let _ = tokio::time::timeout(Duration::from_secs(10), drain).await;
     ExitCode::SUCCESS
 }

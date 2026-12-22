@@ -256,6 +256,70 @@ fn member_removal_spans(fields: &[TopField<'_>], removed: &[usize]) -> Vec<ByteS
     spans
 }
 
+/// How the steering parameter was decided for a rewritten request, mirroring
+/// injection semantics without exposing body content.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SteeringAudit {
+    /// Proxy injected the configured alpha (caller omitted the parameter).
+    Default(f64),
+    /// Caller supplied a numeric value and override was honored.
+    Caller(f64),
+    /// Caller supplied a non-numeric value and override was honored.
+    CallerNonNumeric,
+    /// No steering injection (unsteered request, alias-only route, or
+    /// non-object core_parameters left for Helios validation).
+    None,
+    /// Body could not be scanned or parsed for steering metadata.
+    Unparsed,
+    /// Caller supplied the parameter but override was disabled; proxy injected
+    /// the configured alpha.
+    OverrideIgnored(f64),
+}
+
+impl SteeringAudit {
+    /// Effective numeric scale for the log line, or `None` when unknown.
+    pub fn scale_string(self) -> Option<String> {
+        match self {
+            Self::Default(value) | Self::Caller(value) | Self::OverrideIgnored(value)
+                if value.is_finite() =>
+            {
+                serde_json::to_string(&value).ok()
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestMeta {
+    pub requested_model: Option<String>,
+    pub stream: bool,
+    pub steering: SteeringAudit,
+}
+
+impl Default for RequestMeta {
+    fn default() -> Self {
+        Self {
+            requested_model: None,
+            stream: false,
+            steering: SteeringAudit::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RewriteResult<'a> {
+    pub body: Cow<'a, [u8]>,
+    pub steered: bool,
+    pub meta: RequestMeta,
+}
+
+fn parse_numeric_raw(raw: &RawValue) -> Option<f64> {
+    let number: serde_json::Number = serde_json::from_str(raw.get()).ok()?;
+    let value = number.as_f64()?;
+    value.is_finite().then_some(value)
+}
+
 /// Inspects a JSON object request body without re-serializing large nested
 /// fields. When top-level `"model"` (using JSON last-key-wins semantics) matches
 /// `steered_model`, rewrites every top-level `"model"` to `primary_model` and,
@@ -264,9 +328,10 @@ fn member_removal_spans(fields: &[TopField<'_>], removed: &[usize]) -> Vec<ByteS
 /// is true). When `normalize_chat_thinking` is true, `thinking` keys at top
 /// level and in the effective `chat_template_kwargs` object are remapped to
 /// `enable_thinking` (or removed when `enable_thinking` is already present).
-/// Returns `(Cow::Owned(rewritten), steered)` when any edit is required;
-/// otherwise returns `(Cow::Borrowed(body), false)` without allocating. The
-/// returned `steered` flag is tied strictly to model selection.
+/// Returns borrowed input when no edit is required; otherwise returns the
+/// rewritten body. The returned `steered` flag is tied strictly to model
+/// selection and `meta` carries logging-only request metadata.
+#[allow(clippy::too_many_arguments)]
 pub fn rewrite_request_body<'a>(
     body: &'a [u8],
     primary_model: &str,
@@ -276,13 +341,23 @@ pub fn rewrite_request_body<'a>(
     inject_param: bool,
     allow_override: bool,
     normalize_chat_thinking: bool,
-) -> (Cow<'a, [u8]>, bool) {
+) -> RewriteResult<'a> {
     let Ok((fields, close_idx)) = scan_top_level_fields(body) else {
-        return (Cow::Borrowed(body), false);
+        return RewriteResult {
+            body: Cow::Borrowed(body),
+            steered: false,
+            meta: RequestMeta {
+                requested_model: None,
+                stream: false,
+                steering: SteeringAudit::Unparsed,
+            },
+        };
     };
 
     let mut model_spans: Vec<ByteSpan> = Vec::new();
     let mut last_model_is_steered = false;
+    let mut requested_model: Option<String> = None;
+    let mut stream = false;
     let mut core_param_span: Option<ByteSpan> = None;
     let mut last_kwargs_span: Option<ByteSpan> = None;
 
@@ -291,10 +366,16 @@ pub fn rewrite_request_body<'a>(
             "model" => {
                 if let Some(val) = decode_json_string(&body[f.value.start..f.value.end]) {
                     last_model_is_steered = val.as_ref() == steered_model;
+                    requested_model = Some(val.into_owned());
                     model_spans.push(f.value);
                 } else {
                     last_model_is_steered = false;
+                    requested_model = None;
                 }
+            }
+            "stream" => {
+                stream = serde_json::from_slice::<bool>(&body[f.value.start..f.value.end])
+                    .unwrap_or(false);
             }
             "core_parameters" => {
                 core_param_span = Some(f.value);
@@ -308,9 +389,7 @@ pub fn rewrite_request_body<'a>(
 
     let mut nested_fields: Vec<TopField<'_>> = Vec::new();
     let mut nested_scan_ok = true;
-    if normalize_chat_thinking
-        && let Some(span) = last_kwargs_span
-    {
+    if normalize_chat_thinking && let Some(span) = last_kwargs_span {
         let raw = &body[span.start..span.end];
         let trimmed = trim_ascii_whitespace(raw);
         if trimmed.first() == Some(&b'{') {
@@ -333,9 +412,7 @@ pub fn rewrite_request_body<'a>(
     let mut thinking_remaps: Vec<ByteSpan> = Vec::new();
     let mut thinking_removals: Vec<ByteSpan> = Vec::new();
     if normalize_chat_thinking && nested_scan_ok {
-        let enable_thinking = fields
-            .iter()
-            .any(|f| f.key.as_ref() == "enable_thinking")
+        let enable_thinking = fields.iter().any(|f| f.key.as_ref() == "enable_thinking")
             || nested_fields
                 .iter()
                 .any(|f| f.key.as_ref() == "enable_thinking");
@@ -361,6 +438,7 @@ pub fn rewrite_request_body<'a>(
     }
 
     let steered = last_model_is_steered;
+    let mut steering_audit = SteeringAudit::None;
     let mut reps = Vec::new();
     if steered {
         let primary_json =
@@ -381,6 +459,7 @@ pub fn rewrite_request_body<'a>(
 
             match core_param_span {
                 None => {
+                    steering_audit = SteeringAudit::Default(alpha);
                     let prefix = if fields.is_empty() {
                         r#""core_parameters":{"#
                     } else {
@@ -396,27 +475,46 @@ pub fn rewrite_request_body<'a>(
                 Some(span) => {
                     let cp_raw = trim_ascii_whitespace(&body[span.start..span.end]);
                     if cp_raw == b"null" {
+                        steering_audit = SteeringAudit::Default(alpha);
                         let replacement = format!("{{{param_key_json}:{alpha_literal}}}");
                         reps.push(ByteReplacement {
                             start: span.start,
                             end: span.end,
                             body: replacement.into_bytes(),
                         });
-                    } else if cp_raw.first() == Some(&b'{')
-                        && let Ok(mut cp_map) =
-                            serde_json::from_slice::<BTreeMap<String, Box<RawValue>>>(cp_raw)
-                        && (!allow_override || !cp_map.contains_key(param_name))
-                        && let Ok(raw_alpha) = RawValue::from_string(alpha_literal)
-                    {
-                        // Parse only the small core_parameters map, preserving exact
-                        // raw JSON literals of sibling keys.
-                        cp_map.insert(param_name.to_owned(), raw_alpha);
-                        if let Ok(encoded) = serde_json::to_vec(&cp_map) {
-                            reps.push(ByteReplacement {
-                                start: span.start,
-                                end: span.end,
-                                body: encoded,
-                            });
+                    } else if cp_raw.first() == Some(&b'{') {
+                        match serde_json::from_slice::<BTreeMap<String, Box<RawValue>>>(cp_raw) {
+                            Ok(mut cp_map) => {
+                                if let Some(caller_raw) = cp_map.get(param_name) {
+                                    if allow_override {
+                                        steering_audit = match parse_numeric_raw(caller_raw) {
+                                            Some(value) => SteeringAudit::Caller(value),
+                                            None => SteeringAudit::CallerNonNumeric,
+                                        };
+                                    } else {
+                                        steering_audit = SteeringAudit::OverrideIgnored(alpha);
+                                    }
+                                } else {
+                                    steering_audit = SteeringAudit::Default(alpha);
+                                }
+                                if (!allow_override || !cp_map.contains_key(param_name))
+                                    && let Ok(raw_alpha) = RawValue::from_string(alpha_literal)
+                                {
+                                    // Parse only the small core_parameters map, preserving exact
+                                    // raw JSON literals of sibling keys.
+                                    cp_map.insert(param_name.to_owned(), raw_alpha);
+                                    if let Ok(encoded) = serde_json::to_vec(&cp_map) {
+                                        reps.push(ByteReplacement {
+                                            start: span.start,
+                                            end: span.end,
+                                            body: encoded,
+                                        });
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                steering_audit = SteeringAudit::Unparsed;
+                            }
                         }
                     }
                     // Non-object core_parameters (for example [] or 1) are left
@@ -441,10 +539,27 @@ pub fn rewrite_request_body<'a>(
         });
     }
 
+    let meta = RequestMeta {
+        requested_model,
+        stream,
+        steering: if steered {
+            steering_audit
+        } else {
+            SteeringAudit::None
+        },
+    };
     if reps.is_empty() {
-        return (Cow::Borrowed(body), false);
+        return RewriteResult {
+            body: Cow::Borrowed(body),
+            steered: false,
+            meta,
+        };
     }
-    (Cow::Owned(apply_replacements(body, reps)), steered)
+    RewriteResult {
+        body: Cow::Owned(apply_replacements(body, reps)),
+        steered,
+        meta,
+    }
 }
 
 /// Rewrites Helios's emitted primary model ID to `steered_model` in top-level
@@ -464,7 +579,8 @@ pub fn rewrite_response_model<'a>(
         return Cow::Borrowed(payload);
     };
 
-    let steered_json = serde_json::to_vec(steered_model).expect("string JSON encoding is infallible");
+    let steered_json =
+        serde_json::to_vec(steered_model).expect("string JSON encoding is infallible");
     let mut reps: Vec<ByteReplacement> = Vec::new();
 
     for f in &fields {
@@ -513,7 +629,7 @@ pub fn rewrite_response_model<'a>(
 }
 
 /// Inspects a client-to-server `/v1/responses` WebSocket text frame. Returns
-/// `(payload, is_response_create, is_steered)`.
+/// the rewrite result and whether the frame is a `response.create` turn.
 pub fn rewrite_ws_client_frame<'a>(
     payload: &'a [u8],
     primary_model: &str,
@@ -521,9 +637,20 @@ pub fn rewrite_ws_client_frame<'a>(
     param_name: &str,
     alpha: f64,
     allow_override: bool,
-) -> (Cow<'a, [u8]>, bool, bool) {
+) -> (RewriteResult<'a>, bool) {
     let Ok((fields, _)) = scan_top_level_fields(payload) else {
-        return (Cow::Borrowed(payload), false, false);
+        return (
+            RewriteResult {
+                body: Cow::Borrowed(payload),
+                steered: false,
+                meta: RequestMeta {
+                    requested_model: None,
+                    stream: false,
+                    steering: SteeringAudit::Unparsed,
+                },
+            },
+            false,
+        );
     };
     let mut is_create = false;
     for f in &fields {
@@ -534,9 +661,16 @@ pub fn rewrite_ws_client_frame<'a>(
         }
     }
     if !is_create {
-        return (Cow::Borrowed(payload), false, false);
+        return (
+            RewriteResult {
+                body: Cow::Borrowed(payload),
+                steered: false,
+                meta: RequestMeta::default(),
+            },
+            false,
+        );
     }
-    let (rewritten, steered) = rewrite_request_body(
+    let result = rewrite_request_body(
         payload,
         primary_model,
         steered_model,
@@ -546,7 +680,7 @@ pub fn rewrite_ws_client_frame<'a>(
         allow_override,
         false,
     );
-    (rewritten, true, steered)
+    (result, true)
 }
 
 #[inline]
@@ -584,7 +718,7 @@ mod tests {
     const STEERED: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless";
 
     fn rewrite<'a>(body: &'a str, normalize: bool) -> (Cow<'a, [u8]>, bool) {
-        rewrite_request_body(
+        let result = rewrite_request_body(
             body.as_bytes(),
             PRIMARY,
             STEERED,
@@ -593,7 +727,8 @@ mod tests {
             true,
             true,
             normalize,
-        )
+        );
+        (result.body, result.steered)
     }
 
     fn has_key_recursive(value: &serde_json::Value, key: &str) -> bool {
@@ -611,7 +746,7 @@ mod tests {
         let strict = r#"{"type":"function","function":{"name":"run","strict":true,"parameters":{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"integer"}},"required":["z","a"]}}}"#;
 
         let unsteered = format!(r#"{{"model":"{PRIMARY}","tools":[{strict}]}}"#);
-        let (out, flag) = rewrite_request_body(
+        let result = rewrite_request_body(
             unsteered.as_bytes(),
             PRIMARY,
             STEERED,
@@ -621,12 +756,12 @@ mod tests {
             true,
             true,
         );
-        assert!(!flag);
-        assert!(matches!(out, Cow::Borrowed(_)));
-        assert_eq!(out.as_ref(), unsteered.as_bytes());
+        assert!(!result.steered);
+        assert!(matches!(result.body, Cow::Borrowed(_)));
+        assert_eq!(result.body.as_ref(), unsteered.as_bytes());
 
         let steered_req = format!(r#"{{"model":"{STEERED}","tools":[{strict}]}}"#);
-        let (out, flag) = rewrite_request_body(
+        let result = rewrite_request_body(
             steered_req.as_bytes(),
             PRIMARY,
             STEERED,
@@ -636,10 +771,10 @@ mod tests {
             true,
             true,
         );
-        assert!(flag);
-        let out_str = std::str::from_utf8(&out).unwrap();
+        assert!(result.steered);
+        let out_str = std::str::from_utf8(&result.body).unwrap();
         assert!(out_str.contains(strict));
-        let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&result.body).unwrap();
         assert_eq!(parsed["model"], PRIMARY);
         assert_eq!(parsed["core_parameters"]["steering_scale"], 1.0);
     }
@@ -689,9 +824,7 @@ mod tests {
                 serde_json::json!({"enable_thinking": false, "other": 2}),
             ),
             (
-                format!(
-                    r#"{{"model":"{PRIMARY}","thinking":"yes","enable_thinking":null}}"#
-                ),
+                format!(r#"{{"model":"{PRIMARY}","thinking":"yes","enable_thinking":null}}"#),
                 serde_json::Value::Null,
                 serde_json::Value::Null,
             ),
@@ -715,7 +848,10 @@ mod tests {
             assert!(!steered);
             let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
             assert_eq!(
-                parsed.get("enable_thinking").cloned().unwrap_or(serde_json::Value::Null),
+                parsed
+                    .get("enable_thinking")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
                 expected_top,
                 "body {body}"
             );
@@ -724,7 +860,10 @@ mod tests {
                 "thinking remained in {out:?}"
             );
             if !expected_nested.is_null() {
-                assert_eq!(parsed["chat_template_kwargs"], expected_nested, "body {body}");
+                assert_eq!(
+                    parsed["chat_template_kwargs"], expected_nested,
+                    "body {body}"
+                );
             }
             if body.contains("\"other\":2") {
                 assert_eq!(parsed["chat_template_kwargs"]["other"], 2);
@@ -786,15 +925,16 @@ mod tests {
             let extra = raw_kwargs
                 .map(|raw| format!(r#","chat_template_kwargs":{raw}"#))
                 .unwrap_or_default();
-            let body = format!(
-                r#"{{"model":"{PRIMARY}","thinking":true{extra}}}"#
-            );
+            let body = format!(r#"{{"model":"{PRIMARY}","thinking":true{extra}}}"#);
             let (out, steered) = rewrite(&body, true);
             assert!(!steered);
             let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
             assert_eq!(parsed["enable_thinking"], true);
             assert_eq!(
-                parsed.get("chat_template_kwargs").cloned().unwrap_or(serde_json::Value::Null),
+                parsed
+                    .get("chat_template_kwargs")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
                 expected_kwargs
             );
             assert!(!has_key_recursive(&parsed, "thinking"));
@@ -865,7 +1005,10 @@ mod tests {
         let out_str = std::str::from_utf8(&out).unwrap();
         assert!(out_str.contains(r#""chat_template_kwargs":{"thinking":false}"#));
         let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
-        assert_eq!(parsed["chat_template_kwargs"], serde_json::json!({"enable_thinking": true}));
+        assert_eq!(
+            parsed["chat_template_kwargs"],
+            serde_json::json!({"enable_thinking": true})
+        );
         assert!(!parsed.as_object().unwrap().contains_key("thinking"));
     }
 
@@ -891,23 +1034,189 @@ mod tests {
         assert_eq!(parsed["chat_template_kwargs"]["thinking"], false);
         assert!(!parsed.as_object().unwrap().contains_key("enable_thinking"));
 
-        let ws = format!(
-            r#"{{"type":"response.create","model":"{STEERED}","thinking":true}}"#
+        let ws = format!(r#"{{"type":"response.create","model":"{STEERED}","thinking":true}}"#);
+        let (result, is_create) =
+            rewrite_ws_client_frame(ws.as_bytes(), PRIMARY, STEERED, "steering_scale", 1.0, true);
+        assert!(is_create);
+        assert!(result.steered);
+        let parsed: serde_json::Value = serde_json::from_slice(&result.body).unwrap();
+        assert_eq!(parsed["model"], PRIMARY);
+        assert_eq!(parsed["thinking"], true);
+        assert!(!parsed.as_object().unwrap().contains_key("enable_thinking"));
+    }
+
+    #[test]
+    fn steering_audit_mirrors_injection_semantics() {
+        let cases = [
+            (
+                format!(r#"{{"model":"{STEERED}","messages":[]}}"#),
+                true,
+                SteeringAudit::Default(1.0),
+                "1.0",
+            ),
+            (
+                format!(
+                    r#"{{"model":"{STEERED}","core_parameters":{{"steering_scale":2.5,"other":1}}}}"#
+                ),
+                true,
+                SteeringAudit::Caller(2.5),
+                "2.5",
+            ),
+            (
+                format!(r#"{{"model":"{STEERED}","core_parameters":{{"steering_scale":"high"}}}}"#),
+                true,
+                SteeringAudit::CallerNonNumeric,
+                "-",
+            ),
+            (
+                format!(r#"{{"model":"{STEERED}","core_parameters":null}}"#),
+                true,
+                SteeringAudit::Default(1.0),
+                "1.0",
+            ),
+            (
+                format!(r#"{{"model":"{STEERED}","core_parameters":[]}}"#),
+                true,
+                SteeringAudit::None,
+                "-",
+            ),
+            (
+                format!(r#"{{"model":"{PRIMARY}","messages":[]}}"#),
+                false,
+                SteeringAudit::None,
+                "-",
+            ),
+        ];
+        for (body, steered, expected, scale) in cases {
+            let result = rewrite_request_body(
+                body.as_bytes(),
+                PRIMARY,
+                STEERED,
+                "steering_scale",
+                1.0,
+                true,
+                true,
+                false,
+            );
+            assert_eq!(result.steered, steered, "body {body}");
+            assert_eq!(result.meta.steering, expected, "body {body}");
+            assert_eq!(
+                result
+                    .meta
+                    .steering
+                    .scale_string()
+                    .as_deref()
+                    .unwrap_or("-"),
+                scale,
+                "body {body}"
+            );
+        }
+
+        // Override disabled ignores a numeric caller value and injects alpha.
+        let body = format!(r#"{{"model":"{STEERED}","core_parameters":{{"steering_scale":2.5}}}}"#);
+        let result = rewrite_request_body(
+            body.as_bytes(),
+            PRIMARY,
+            STEERED,
+            "steering_scale",
+            1.0,
+            true,
+            false,
+            false,
         );
-        let (out, is_create, steered) = rewrite_ws_client_frame(
-            ws.as_bytes(),
+        assert_eq!(result.meta.steering, SteeringAudit::OverrideIgnored(1.0));
+        let sent: serde_json::Value = serde_json::from_slice(&result.body).unwrap();
+        assert_eq!(sent["core_parameters"]["steering_scale"], 1.0);
+
+        // Alias-only routes (inject_param=false) keep the steered model rewrite
+        // and report steering None.
+        let body = format!(r#"{{"model":"{STEERED}","prompt":"hi"}}"#);
+        let result = rewrite_request_body(
+            body.as_bytes(),
+            PRIMARY,
+            STEERED,
+            "steering_scale",
+            1.0,
+            false,
+            true,
+            false,
+        );
+        assert!(result.steered);
+        assert_eq!(result.meta.steering, SteeringAudit::None);
+        assert_eq!(result.meta.requested_model.as_deref(), Some(STEERED));
+    }
+
+    #[test]
+    fn request_meta_tracks_requested_model_stream_and_unparsed_bodies() {
+        let body = format!(
+            r#"{{"model":"{PRIMARY}","stream":true,"model":"{STEERED}","core_parameters":{{"steering_scale":2}}}}"#
+        );
+        let result = rewrite_request_body(
+            body.as_bytes(),
+            PRIMARY,
+            STEERED,
+            "steering_scale",
+            1.0,
+            true,
+            true,
+            false,
+        );
+        assert_eq!(result.meta.requested_model.as_deref(), Some(STEERED));
+        assert!(result.meta.stream);
+        assert_eq!(result.meta.steering, SteeringAudit::Caller(2.0));
+
+        let non_string_model = format!(r#"{{"model":"{STEERED}","model":123,"stream":"yes"}}"#);
+        let result = rewrite_request_body(
+            non_string_model.as_bytes(),
+            PRIMARY,
+            STEERED,
+            "steering_scale",
+            1.0,
+            true,
+            true,
+            false,
+        );
+        assert_eq!(result.meta.requested_model, None);
+        assert!(!result.meta.stream);
+        assert!(!result.steered);
+
+        let malformed = b"{\"model\":";
+        let result = rewrite_request_body(
+            malformed,
+            PRIMARY,
+            STEERED,
+            "steering_scale",
+            1.0,
+            true,
+            true,
+            false,
+        );
+        assert_eq!(result.meta.steering, SteeringAudit::Unparsed);
+        assert_eq!(result.meta.requested_model, None);
+        assert!(matches!(result.body, Cow::Borrowed(_)));
+
+        let ws = format!(
+            r#"{{"type":"response.create","model":"{STEERED}","stream":true,"core_parameters":{{"steering_scale":1.5}}}}"#
+        );
+        let (result, is_create) =
+            rewrite_ws_client_frame(ws.as_bytes(), PRIMARY, STEERED, "steering_scale", 1.0, true);
+        assert!(is_create);
+        assert_eq!(result.meta.requested_model.as_deref(), Some(STEERED));
+        assert!(result.meta.stream);
+        assert_eq!(result.meta.steering, SteeringAudit::Caller(1.5));
+
+        let non_create = format!(r#"{{"type":"response.cancel","model":"{STEERED}"}}"#);
+        let (result, is_create) = rewrite_ws_client_frame(
+            non_create.as_bytes(),
             PRIMARY,
             STEERED,
             "steering_scale",
             1.0,
             true,
         );
-        assert!(is_create);
-        assert!(steered);
-        let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
-        assert_eq!(parsed["model"], PRIMARY);
-        assert_eq!(parsed["thinking"], true);
-        assert!(!parsed.as_object().unwrap().contains_key("enable_thinking"));
+        assert!(!is_create);
+        assert!(!result.steered);
+        assert!(matches!(result.body, Cow::Borrowed(_)));
     }
 
     #[test]

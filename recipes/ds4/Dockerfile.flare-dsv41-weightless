@@ -70,7 +70,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # flag must be rejected so this cannot pass vacuously.
 RUN /out/flare run --prestaged --help >/dev/null \
     && ! /out/flare run --flare-build-gate-unknown-flag --help >/dev/null 2>&1 \
-    && /out/flare-glp-proxy --help | grep -F -- '--steered-alpha'
+    && /out/flare-glp-proxy --help | grep -F -- '--steered-alpha' \
+    && /out/flare-glp-proxy --help | grep -F -- '--no-request-log' \
+    && /out/flare-glp-proxy --help | grep -F -- '--trusted-proxies'
 
 FROM debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
 

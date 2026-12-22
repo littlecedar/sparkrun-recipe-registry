@@ -10,6 +10,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::io::Read;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -35,7 +36,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
+use crate::client_ip::TrustedProxies;
 use crate::json_rewrite::{rewrite_request_body, rewrite_response_model};
+use crate::request_log::{ErrorCode, RequestLogContext, RequestLogger, wrap_logged_response};
 use crate::ws::{handle_responses_websocket, is_websocket_upgrade};
 
 pub type ProxyBody = BoxBody<Bytes, std::io::Error>;
@@ -53,6 +56,10 @@ pub struct Config {
     pub allow_alpha_override: bool,
     pub max_body_bytes: usize,
     pub startup_api_key: Option<String>,
+    /// Plain stderr request/response log lines (default true in the CLI).
+    pub request_log: bool,
+    /// Direct peers allowed to supply client-IP forwarding headers.
+    pub trusted_proxies: TrustedProxies,
 }
 
 #[derive(Debug)]
@@ -66,6 +73,29 @@ impl fmt::Display for ProxyError {
 
 impl std::error::Error for ProxyError {}
 
+/// Local failure with a closed log code; client status and body stay identical
+/// to the pre-logging proxy responses.
+#[derive(Debug, Clone)]
+pub struct Rejection {
+    pub status: StatusCode,
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl Rejection {
+    pub fn new(status: StatusCode, code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn openai_response(self) -> Response<ProxyBody> {
+        openai_error(self.status, &self.message)
+    }
+}
+
 pub struct Proxy {
     upstream_scheme: String,
     upstream_authority: String,
@@ -77,6 +107,9 @@ pub struct Proxy {
     allow_alpha_override: bool,
     max_body_bytes: usize,
     startup_api_key: Option<String>,
+    request_log: bool,
+    trusted_proxies: TrustedProxies,
+    logger: RequestLogger,
     client: Client<HttpConnector, ProxyBody>,
 }
 
@@ -152,6 +185,13 @@ impl Proxy {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
 
+        let request_log = cfg.request_log;
+        let logger = if request_log {
+            RequestLogger::stderr()
+        } else {
+            RequestLogger::disabled()
+        };
+
         Ok(Self {
             upstream_scheme: scheme.to_owned(),
             upstream_authority: authority.as_str().to_owned(),
@@ -163,8 +203,29 @@ impl Proxy {
             allow_alpha_override: cfg.allow_alpha_override,
             max_body_bytes,
             startup_api_key,
+            request_log,
+            trusted_proxies: cfg.trusted_proxies,
+            logger,
             client,
         })
+    }
+
+    /// Replaces the log sink (used by tests to capture buffer lines).
+    pub fn with_logger(mut self, logger: RequestLogger) -> Self {
+        self.logger = if self.request_log {
+            logger
+        } else {
+            RequestLogger::disabled()
+        };
+        self
+    }
+
+    pub fn request_log_enabled(&self) -> bool {
+        self.request_log
+    }
+
+    pub fn trusted_proxies(&self) -> &TrustedProxies {
+        &self.trusted_proxies
     }
 
     pub fn upstream_authority(&self) -> &str {
@@ -232,11 +293,12 @@ impl Proxy {
             .body(full_body(Bytes::new()))
             .map_err(|e| (ProxyError(format!("probe request build failed: {e}")), true))?;
 
-        let resp = self
-            .client
-            .request(req)
-            .await
-            .map_err(|e| (ProxyError(format!("upstream /v1/models probe failed: {e}")), false))?;
+        let resp = self.client.request(req).await.map_err(|e| {
+            (
+                ProxyError(format!("upstream /v1/models probe failed: {e}")),
+                false,
+            )
+        })?;
 
         let status = resp.status();
         let body = read_bounded_body(resp.into_body(), 4 << 20)
@@ -306,29 +368,58 @@ impl Proxy {
         ))
     }
 
-    pub async fn handle(self: Arc<Self>, req: Request<Incoming>) -> Response<ProxyBody> {
+    pub async fn handle(
+        self: Arc<Self>,
+        req: Request<Incoming>,
+        peer: SocketAddr,
+    ) -> Response<ProxyBody> {
+        let ctx = if self.request_log_enabled() {
+            Arc::new(RequestLogContext::from_request(
+                &self.logger,
+                &req,
+                peer,
+                &self.trusted_proxies,
+            ))
+        } else {
+            Arc::new(RequestLogContext::disabled())
+        };
+        let resp = self.dispatch(req, Arc::clone(&ctx)).await;
+        ctx.emit_landing();
+        if !ctx.enabled() {
+            return resp;
+        }
+        wrap_logged_response(ctx, resp)
+    }
+
+    async fn dispatch(
+        self: Arc<Self>,
+        req: Request<Incoming>,
+        ctx: Arc<RequestLogContext>,
+    ) -> Response<ProxyBody> {
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
 
         match (method, path.as_str()) {
-            (Method::GET, "/v1/models") => self.handle_models_list(req).await,
+            (Method::GET, "/v1/models") => self.handle_models_list(req, ctx).await,
             (Method::GET, p) if p.starts_with("/v1/models/") => {
-                self.handle_model_retrieve(req).await
+                self.handle_model_retrieve(req, ctx).await
             }
-            (Method::GET, "/v1/model/info" | "/model/info") => self.handle_model_info(req).await,
-            (Method::GET, "/api/tags") => self.handle_ollama_tags(req).await,
-            (Method::POST, "/api/show") => self.handle_ollama_show(req).await,
+            (Method::GET, "/v1/model/info" | "/model/info") => {
+                self.handle_model_info(req, ctx).await
+            }
+            (Method::GET, "/api/tags") => self.handle_ollama_tags(req, ctx).await,
+            (Method::POST, "/api/show") => self.handle_ollama_show(req, ctx).await,
             (Method::POST, "/tokenize" | "/v1/messages/count_tokens") => {
-                self.handle_json_rewrite(req, false, false).await
+                self.handle_json_rewrite(req, false, false, ctx).await
             }
             (Method::GET, "/v1/responses") if is_websocket_upgrade(req.method(), req.headers()) => {
-                handle_responses_websocket(self, req).await
+                handle_responses_websocket(self, req, ctx).await
             }
             (
                 Method::POST,
                 "/v1/chat/completions" | "/v1/completions" | "/v1/responses" | "/v1/messages",
-            ) => self.handle_json_rewrite(req, true, true).await,
-            _ => self.handle_passthrough(req).await,
+            ) => self.handle_json_rewrite(req, true, true, ctx).await,
+            _ => self.handle_passthrough(req, ctx).await,
         }
     }
 
@@ -377,12 +468,25 @@ impl Proxy {
             .map_err(|e| ProxyError(format!("upstream request failed: {e}")))
     }
 
-    async fn handle_passthrough(&self, req: Request<Incoming>) -> Response<ProxyBody> {
+    async fn handle_passthrough(
+        &self,
+        req: Request<Incoming>,
+        ctx: Arc<RequestLogContext>,
+    ) -> Response<ProxyBody> {
         let (parts, body) = req.into_parts();
+        let streaming_request = parts.headers.contains_key(CONTENT_LENGTH)
+            || parts.headers.contains_key(http::header::TRANSFER_ENCODING);
+        ctx.set_request_bytes(if streaming_request { None } else { Some(0) });
+        ctx.emit_landing();
         let path = parts.uri.path();
         let query = parts.uri.query();
         let Ok(uri) = self.upstream_uri(path, query) else {
-            return plain_error(StatusCode::BAD_REQUEST, "invalid request URI");
+            return plain_failure(
+                &ctx,
+                StatusCode::BAD_REQUEST,
+                ErrorCode::InvalidUri,
+                "invalid request URI",
+            );
         };
         let mut req_builder = Request::builder().method(parts.method).uri(uri);
         if let Some(dst_headers) = req_builder.headers_mut() {
@@ -393,15 +497,31 @@ impl Proxy {
         }
         let stream_body: ProxyBody = body.map_err(std::io::Error::other).boxed();
         let Ok(up_req) = req_builder.body(stream_body) else {
-            return plain_error(StatusCode::BAD_GATEWAY, "failed forwarding request");
+            return plain_failure(
+                &ctx,
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::InternalError,
+                "failed forwarding request",
+            );
         };
         match self.client.request(up_req).await {
-            Ok(resp) => stream_raw_response(resp),
-            Err(_) => plain_error(StatusCode::BAD_GATEWAY, "upstream unavailable"),
+            Ok(resp) => stream_raw_response(Arc::clone(&ctx), resp),
+            Err(_) => plain_failure(
+                &ctx,
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::UpstreamUnavailable,
+                "upstream unavailable",
+            ),
         }
     }
 
-    async fn handle_models_list(&self, req: Request<Incoming>) -> Response<ProxyBody> {
+    async fn handle_models_list(
+        &self,
+        req: Request<Incoming>,
+        ctx: Arc<RequestLogContext>,
+    ) -> Response<ProxyBody> {
+        ctx.set_request_bytes(Some(0));
+        ctx.emit_landing();
         let query = req.uri().query().map(str::to_owned);
         let resp = match self
             .send_upstream_bytes(
@@ -415,37 +535,51 @@ impl Proxy {
             .await
         {
             Ok(r) => r,
-            Err(_) => return plain_error(StatusCode::BAD_GATEWAY, "upstream unavailable"),
+            Err(_) => {
+                return plain_failure(
+                    &ctx,
+                    StatusCode::BAD_GATEWAY,
+                    ErrorCode::UpstreamUnavailable,
+                    "upstream unavailable",
+                );
+            }
         };
 
         let status = resp.status();
         let headers = resp.headers().clone();
-        let Ok(raw) = read_bounded_body(resp.into_body(), METADATA_BODY_LIMIT).await else {
-            return plain_error(StatusCode::BAD_GATEWAY, "failed reading upstream response");
+        let raw = match read_bounded_body(resp.into_body(), METADATA_BODY_LIMIT).await {
+            Ok(raw) => raw,
+            Err(err) => return upstream_read_failure(&ctx, err),
         };
         if status != StatusCode::OK {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         }
 
         let Ok(mut doc) = serde_json::from_slice::<Value>(&raw) else {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         };
         let Some(data) = doc.get_mut("data").and_then(Value::as_array_mut) else {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         };
         let Some(primary_card) = data.first().cloned() else {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         };
         let steered_card = self.clone_steered_card(primary_card);
         data.push(steered_card);
 
         match serde_json::to_vec(&doc) {
-            Ok(encoded) => bytes_response(status, &headers, Bytes::from(encoded), true),
-            Err(_) => bytes_response(status, &headers, raw, false),
+            Ok(encoded) => bytes_response(&ctx, status, &headers, Bytes::from(encoded), true),
+            Err(_) => bytes_response(&ctx, status, &headers, raw, false),
         }
     }
 
-    async fn handle_model_retrieve(&self, req: Request<Incoming>) -> Response<ProxyBody> {
+    async fn handle_model_retrieve(
+        &self,
+        req: Request<Incoming>,
+        ctx: Arc<RequestLogContext>,
+    ) -> Response<ProxyBody> {
+        ctx.set_request_bytes(Some(0));
+        ctx.emit_landing();
         let suffix = req
             .uri()
             .path()
@@ -453,7 +587,7 @@ impl Proxy {
             .unwrap_or_default();
         let decoded = percent_decode_str(suffix).decode_utf8_lossy();
         if decoded.as_ref() != self.steered_model {
-            return self.handle_passthrough(req).await;
+            return self.handle_passthrough(req, ctx).await;
         }
 
         let query = req.uri().query().map(str::to_owned);
@@ -470,25 +604,33 @@ impl Proxy {
             .await
         {
             Ok(r) => r,
-            Err(_) => return plain_error(StatusCode::BAD_GATEWAY, "upstream unavailable"),
+            Err(_) => {
+                return plain_failure(
+                    &ctx,
+                    StatusCode::BAD_GATEWAY,
+                    ErrorCode::UpstreamUnavailable,
+                    "upstream unavailable",
+                );
+            }
         };
 
         let status = resp.status();
         let headers = resp.headers().clone();
-        let Ok(raw) = read_bounded_body(resp.into_body(), METADATA_BODY_LIMIT).await else {
-            return plain_error(StatusCode::BAD_GATEWAY, "failed reading upstream response");
+        let raw = match read_bounded_body(resp.into_body(), METADATA_BODY_LIMIT).await {
+            Ok(raw) => raw,
+            Err(err) => return upstream_read_failure(&ctx, err),
         };
         if status != StatusCode::OK {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         }
 
         let Ok(card) = serde_json::from_slice::<Value>(&raw) else {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         };
         let steered_card = self.clone_steered_card(card);
         match serde_json::to_vec(&steered_card) {
-            Ok(encoded) => bytes_response(status, &headers, Bytes::from(encoded), true),
-            Err(_) => bytes_response(status, &headers, raw, false),
+            Ok(encoded) => bytes_response(&ctx, status, &headers, Bytes::from(encoded), true),
+            Err(_) => bytes_response(&ctx, status, &headers, raw, false),
         }
     }
 
@@ -513,7 +655,13 @@ impl Proxy {
         card
     }
 
-    async fn handle_model_info(&self, req: Request<Incoming>) -> Response<ProxyBody> {
+    async fn handle_model_info(
+        &self,
+        req: Request<Incoming>,
+        ctx: Arc<RequestLogContext>,
+    ) -> Response<ProxyBody> {
+        ctx.set_request_bytes(Some(0));
+        ctx.emit_landing();
         let path = req.uri().path().to_owned();
         let query = req.uri().query().map(str::to_owned);
         let resp = match self
@@ -528,26 +676,34 @@ impl Proxy {
             .await
         {
             Ok(r) => r,
-            Err(_) => return plain_error(StatusCode::BAD_GATEWAY, "upstream unavailable"),
+            Err(_) => {
+                return plain_failure(
+                    &ctx,
+                    StatusCode::BAD_GATEWAY,
+                    ErrorCode::UpstreamUnavailable,
+                    "upstream unavailable",
+                );
+            }
         };
 
         let status = resp.status();
         let headers = resp.headers().clone();
-        let Ok(raw) = read_bounded_body(resp.into_body(), METADATA_BODY_LIMIT).await else {
-            return plain_error(StatusCode::BAD_GATEWAY, "failed reading upstream response");
+        let raw = match read_bounded_body(resp.into_body(), METADATA_BODY_LIMIT).await {
+            Ok(raw) => raw,
+            Err(err) => return upstream_read_failure(&ctx, err),
         };
         if status != StatusCode::OK {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         }
 
         let Ok(mut doc) = serde_json::from_slice::<Value>(&raw) else {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         };
         let Some(data) = doc.get_mut("data").and_then(Value::as_array_mut) else {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         };
         let Some(mut steered) = data.first().cloned() else {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         };
         if let Some(obj) = steered.as_object_mut() {
             obj.insert(
@@ -558,12 +714,18 @@ impl Proxy {
         data.push(steered);
 
         match serde_json::to_vec(&doc) {
-            Ok(encoded) => bytes_response(status, &headers, Bytes::from(encoded), true),
-            Err(_) => bytes_response(status, &headers, raw, false),
+            Ok(encoded) => bytes_response(&ctx, status, &headers, Bytes::from(encoded), true),
+            Err(_) => bytes_response(&ctx, status, &headers, raw, false),
         }
     }
 
-    async fn handle_ollama_tags(&self, req: Request<Incoming>) -> Response<ProxyBody> {
+    async fn handle_ollama_tags(
+        &self,
+        req: Request<Incoming>,
+        ctx: Arc<RequestLogContext>,
+    ) -> Response<ProxyBody> {
+        ctx.set_request_bytes(Some(0));
+        ctx.emit_landing();
         let query = req.uri().query().map(str::to_owned);
         let resp = match self
             .send_upstream_bytes(
@@ -577,26 +739,34 @@ impl Proxy {
             .await
         {
             Ok(r) => r,
-            Err(_) => return plain_error(StatusCode::BAD_GATEWAY, "upstream unavailable"),
+            Err(_) => {
+                return plain_failure(
+                    &ctx,
+                    StatusCode::BAD_GATEWAY,
+                    ErrorCode::UpstreamUnavailable,
+                    "upstream unavailable",
+                );
+            }
         };
 
         let status = resp.status();
         let headers = resp.headers().clone();
-        let Ok(raw) = read_bounded_body(resp.into_body(), METADATA_BODY_LIMIT).await else {
-            return plain_error(StatusCode::BAD_GATEWAY, "failed reading upstream response");
+        let raw = match read_bounded_body(resp.into_body(), METADATA_BODY_LIMIT).await {
+            Ok(raw) => raw,
+            Err(err) => return upstream_read_failure(&ctx, err),
         };
         if status != StatusCode::OK {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         }
 
         let Ok(mut doc) = serde_json::from_slice::<Value>(&raw) else {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         };
         let Some(models) = doc.get_mut("models").and_then(Value::as_array_mut) else {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         };
         let Some(mut steered) = models.first().cloned() else {
-            return bytes_response(status, &headers, raw, false);
+            return bytes_response(&ctx, status, &headers, raw, false);
         };
         if let Some(obj) = steered.as_object_mut() {
             let orig_digest = obj
@@ -615,20 +785,29 @@ impl Proxy {
         models.push(steered);
 
         match serde_json::to_vec(&doc) {
-            Ok(encoded) => bytes_response(status, &headers, Bytes::from(encoded), true),
-            Err(_) => bytes_response(status, &headers, raw, false),
+            Ok(encoded) => bytes_response(&ctx, status, &headers, Bytes::from(encoded), true),
+            Err(_) => bytes_response(&ctx, status, &headers, raw, false),
         }
     }
 
-    async fn handle_ollama_show(&self, req: Request<Incoming>) -> Response<ProxyBody> {
+    async fn handle_ollama_show(
+        &self,
+        req: Request<Incoming>,
+        ctx: Arc<RequestLogContext>,
+    ) -> Response<ProxyBody> {
         let query = req.uri().query().map(str::to_owned);
         let headers = req.headers().clone();
-        let (body, decompressed) = match self.read_and_decode_request_body(req).await {
-            Ok(pair) => pair,
-            Err((status, msg)) => return openai_error(status, &msg),
+        let (body, decompressed, raw_len) = match self.read_and_decode_request_body(req, &ctx).await
+        {
+            Ok(value) => value,
+            Err(rejection) => {
+                ctx.set_error(rejection.code);
+                ctx.emit_landing();
+                return rejection.openai_response();
+            }
         };
 
-        let (rewritten, steered) = rewrite_request_body(
+        let result = rewrite_request_body(
             &body,
             &self.primary_model,
             &self.steered_model,
@@ -638,10 +817,18 @@ impl Proxy {
             false,
             false,
         );
+        let crate::json_rewrite::RewriteResult {
+            body: rewritten,
+            steered,
+            meta,
+        } = result;
         let out_bytes = match rewritten {
             Cow::Borrowed(_) => body,
             Cow::Owned(vec) => Bytes::from(vec),
         };
+        ctx.set_meta(&meta, steered);
+        ctx.set_request_bytes(Some(raw_len));
+        ctx.emit_landing();
 
         let resp = match self
             .send_upstream_bytes(
@@ -655,20 +842,28 @@ impl Proxy {
             .await
         {
             Ok(r) => r,
-            Err(_) => return plain_error(StatusCode::BAD_GATEWAY, "upstream unavailable"),
+            Err(_) => {
+                return plain_failure(
+                    &ctx,
+                    StatusCode::BAD_GATEWAY,
+                    ErrorCode::UpstreamUnavailable,
+                    "upstream unavailable",
+                );
+            }
         };
 
         let status = resp.status();
         let resp_headers = resp.headers().clone();
-        let Ok(raw) = read_bounded_body(resp.into_body(), METADATA_BODY_LIMIT).await else {
-            return plain_error(StatusCode::BAD_GATEWAY, "failed reading upstream response");
+        let raw = match read_bounded_body(resp.into_body(), METADATA_BODY_LIMIT).await {
+            Ok(raw) => raw,
+            Err(err) => return upstream_read_failure(&ctx, err),
         };
         if !steered || status != StatusCode::OK {
-            return bytes_response(status, &resp_headers, raw, false);
+            return bytes_response(&ctx, status, &resp_headers, raw, false);
         }
 
         let Ok(mut doc) = serde_json::from_slice::<Value>(&raw) else {
-            return bytes_response(status, &resp_headers, raw, false);
+            return bytes_response(&ctx, status, &resp_headers, raw, false);
         };
         if let Some(info) = doc.get_mut("model_info").and_then(Value::as_object_mut) {
             info.insert(
@@ -677,8 +872,8 @@ impl Proxy {
             );
         }
         match serde_json::to_vec(&doc) {
-            Ok(encoded) => bytes_response(status, &resp_headers, Bytes::from(encoded), true),
-            Err(_) => bytes_response(status, &resp_headers, raw, false),
+            Ok(encoded) => bytes_response(&ctx, status, &resp_headers, Bytes::from(encoded), true),
+            Err(_) => bytes_response(&ctx, status, &resp_headers, raw, false),
         }
     }
 
@@ -687,18 +882,24 @@ impl Proxy {
         req: Request<Incoming>,
         inject_param: bool,
         rewrite_response: bool,
+        ctx: Arc<RequestLogContext>,
     ) -> Response<ProxyBody> {
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
         let query = req.uri().query().map(str::to_owned);
         let headers = req.headers().clone();
 
-        let (body, decompressed) = match self.read_and_decode_request_body(req).await {
-            Ok(pair) => pair,
-            Err((status, msg)) => return openai_error(status, &msg),
+        let (body, decompressed, raw_len) = match self.read_and_decode_request_body(req, &ctx).await
+        {
+            Ok(value) => value,
+            Err(rejection) => {
+                ctx.set_error(rejection.code);
+                ctx.emit_landing();
+                return rejection.openai_response();
+            }
         };
 
-        let (rewritten, steered) = rewrite_request_body(
+        let result = rewrite_request_body(
             &body,
             &self.primary_model,
             &self.steered_model,
@@ -708,10 +909,18 @@ impl Proxy {
             self.allow_alpha_override,
             path == "/v1/chat/completions",
         );
+        let crate::json_rewrite::RewriteResult {
+            body: rewritten,
+            steered,
+            meta,
+        } = result;
         let out_bytes = match rewritten {
             Cow::Borrowed(_) => body,
             Cow::Owned(vec) => Bytes::from(vec),
         };
+        ctx.set_meta(&meta, steered);
+        ctx.set_request_bytes(Some(raw_len));
+        ctx.emit_landing();
 
         let resp = match self
             .send_upstream_bytes(
@@ -725,35 +934,56 @@ impl Proxy {
             .await
         {
             Ok(r) => r,
-            Err(_) => return plain_error(StatusCode::BAD_GATEWAY, "upstream unavailable"),
+            Err(_) => {
+                return plain_failure(
+                    &ctx,
+                    StatusCode::BAD_GATEWAY,
+                    ErrorCode::UpstreamUnavailable,
+                    "upstream unavailable",
+                );
+            }
         };
 
         let status = resp.status();
         // Fast pass-through for unsteered requests, non-2xx responses, or routes
         // whose response carries no model field (/tokenize, count_tokens).
         if !steered || !rewrite_response || !status.is_success() {
-            return stream_raw_response(resp);
+            return stream_raw_response(Arc::clone(&ctx), resp);
         }
 
         let is_sse = resp
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .map(|ct| ct.trim_start().to_ascii_lowercase().starts_with("text/event-stream"))
+            .map(|ct| {
+                ct.trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("text/event-stream")
+            })
             .unwrap_or(false);
 
         if is_sse {
-            return self.stream_rewritten_sse(resp);
+            return self.stream_rewritten_sse(resp, ctx);
         }
 
         let resp_headers = resp.headers().clone();
         let raw = match read_bounded_body(resp.into_body(), self.max_body_bytes).await {
             Ok(bytes) => bytes,
-            Err(BodyReadError::TooLarge) => {
-                return plain_error(StatusCode::BAD_GATEWAY, "upstream response exceeds limit");
+            Err(BodyReadError::TooLarge { .. }) => {
+                return plain_failure(
+                    &ctx,
+                    StatusCode::BAD_GATEWAY,
+                    ErrorCode::UpstreamBodyTooLarge,
+                    "upstream response exceeds limit",
+                );
             }
-            Err(BodyReadError::Io) => {
-                return plain_error(StatusCode::BAD_GATEWAY, "failed reading upstream response");
+            Err(BodyReadError::Io { .. }) => {
+                return plain_failure(
+                    &ctx,
+                    StatusCode::BAD_GATEWAY,
+                    ErrorCode::UpstreamBodyReadFailed,
+                    "failed reading upstream response",
+                );
             }
         };
 
@@ -762,14 +992,19 @@ impl Proxy {
             Cow::Borrowed(_) => raw,
             Cow::Owned(vec) => Bytes::from(vec),
         };
-        bytes_response(status, &resp_headers, rewritten, true)
+        bytes_response(&ctx, status, &resp_headers, rewritten, true)
     }
 
-    fn stream_rewritten_sse(self: Arc<Self>, resp: Response<Incoming>) -> Response<ProxyBody> {
+    fn stream_rewritten_sse(
+        self: Arc<Self>,
+        resp: Response<Incoming>,
+        ctx: Arc<RequestLogContext>,
+    ) -> Response<ProxyBody> {
         let (parts, mut incoming) = resp.into_parts();
         let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(32);
         let max_line_bytes = self.max_body_bytes;
         let proxy = Arc::clone(&self);
+        let stream_ctx = Arc::clone(&ctx);
 
         tokio::spawn(async move {
             let mut pending: Vec<u8> = Vec::with_capacity(4096);
@@ -777,6 +1012,7 @@ impl Proxy {
                 let frame = match frame_res {
                     Ok(f) => f,
                     Err(e) => {
+                        stream_ctx.set_error(ErrorCode::UpstreamBodyReadFailed);
                         let _ = tx.send(Err(std::io::Error::other(e))).await;
                         return;
                     }
@@ -806,6 +1042,7 @@ impl Proxy {
                     pending.drain(..consumed);
                 }
                 if pending.len() > max_line_bytes {
+                    stream_ctx.set_error(ErrorCode::SseLineTooLarge);
                     let _ = tx
                         .send(Err(std::io::Error::other("SSE line exceeds body limit")))
                         .await;
@@ -832,9 +1069,14 @@ impl Proxy {
             copy_response_headers(dst_headers, &parts.headers);
             dst_headers.remove(CONTENT_LENGTH);
         }
-        builder
-            .body(body)
-            .unwrap_or_else(|_| plain_error(StatusCode::BAD_GATEWAY, "SSE response build error"))
+        builder.body(body).unwrap_or_else(|_| {
+            plain_failure(
+                &ctx,
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::UpstreamResponseBuildFailed,
+                "SSE response build error",
+            )
+        })
     }
 
     fn rewrite_sse_data_line<'a>(&self, line: &'a [u8]) -> Cow<'a, [u8]> {
@@ -873,38 +1115,52 @@ impl Proxy {
     async fn read_and_decode_request_body(
         &self,
         req: Request<Incoming>,
-    ) -> Result<(Bytes, bool), (StatusCode, String)> {
+        ctx: &RequestLogContext,
+    ) -> Result<(Bytes, bool, usize), Rejection> {
         let encoding = parse_content_encoding(req.headers())?;
         let raw = match read_bounded_body(req.into_body(), self.max_body_bytes).await {
             Ok(b) => b,
-            Err(BodyReadError::TooLarge) => {
-                return Err((
+            Err(BodyReadError::TooLarge { bytes }) => {
+                ctx.set_request_bytes(Some(bytes));
+                return Err(Rejection::new(
                     StatusCode::PAYLOAD_TOO_LARGE,
-                    "request body exceeds limit".into(),
+                    ErrorCode::BodyTooLarge,
+                    "request body exceeds limit",
                 ));
             }
-            Err(BodyReadError::Io) => {
-                return Err((
+            Err(BodyReadError::Io { bytes }) => {
+                ctx.set_request_bytes(Some(bytes));
+                return Err(Rejection::new(
                     StatusCode::BAD_REQUEST,
-                    "failed reading request body".into(),
+                    ErrorCode::InvalidRequestBody,
+                    "failed reading request body",
                 ));
             }
         };
 
+        let raw_len = raw.len();
         let Some(codec) = encoding else {
-            return Ok((raw, false));
+            return Ok((raw, false, raw_len));
         };
 
         let limit = self.max_body_bytes;
-        let decoded = tokio::task::spawn_blocking(move || decompress_body(&raw, codec, limit))
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "decompression worker interrupted".into(),
-                )
-            })??;
-        Ok((Bytes::from(decoded), true))
+        let decoded =
+            match tokio::task::spawn_blocking(move || decompress_body(&raw, codec, limit)).await {
+                Ok(Ok(decoded)) => decoded,
+                Ok(Err(rejection)) => {
+                    ctx.set_request_bytes(Some(raw_len));
+                    return Err(rejection);
+                }
+                Err(_) => {
+                    ctx.set_request_bytes(Some(raw_len));
+                    return Err(Rejection::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        ErrorCode::DecompressionInterrupted,
+                        "decompression worker interrupted",
+                    ));
+                }
+            };
+        Ok((Bytes::from(decoded), true, raw_len))
     }
 }
 
@@ -920,13 +1176,14 @@ enum ContentCodec {
 /// `deflate`, `br`, `zstd`) and fails closed with `415 Unsupported Media Type`
 /// on unknown or stacked encodings so a steered request can never bypass model
 /// inspection.
-fn parse_content_encoding(headers: &HeaderMap) -> Result<Option<ContentCodec>, (StatusCode, String)> {
+fn parse_content_encoding(headers: &HeaderMap) -> Result<Option<ContentCodec>, Rejection> {
     let mut encodings: Vec<String> = Vec::new();
     for val in headers.get_all(CONTENT_ENCODING) {
         let Ok(s) = val.to_str() else {
-            return Err((
+            return Err(Rejection::new(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "unsupported Content-Encoding".into(),
+                ErrorCode::InvalidContentEncoding,
+                "unsupported Content-Encoding",
             ));
         };
         for part in s.split(',') {
@@ -940,9 +1197,10 @@ fn parse_content_encoding(headers: &HeaderMap) -> Result<Option<ContentCodec>, (
         return Ok(None);
     }
     if encodings.len() > 1 {
-        return Err((
+        return Err(Rejection::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "stacked Content-Encoding values are unsupported".into(),
+            ErrorCode::InvalidContentEncoding,
+            "stacked Content-Encoding values are unsupported",
         ));
     }
     match encodings[0].as_str() {
@@ -951,8 +1209,9 @@ fn parse_content_encoding(headers: &HeaderMap) -> Result<Option<ContentCodec>, (
         "deflate" => Ok(Some(ContentCodec::Deflate)),
         "br" => Ok(Some(ContentCodec::Brotli)),
         "zstd" => Ok(Some(ContentCodec::Zstd)),
-        other => Err((
+        other => Err(Rejection::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ErrorCode::InvalidContentEncoding,
             format!("unsupported Content-Encoding {other:?}"),
         )),
     }
@@ -960,14 +1219,11 @@ fn parse_content_encoding(headers: &HeaderMap) -> Result<Option<ContentCodec>, (
 
 /// Matches `helios/src/server/http.rs::decode_json_body` decompression codecs
 /// and `window_log_max(25)` zstd guard.
-fn decompress_body(
-    bytes: &[u8],
-    codec: ContentCodec,
-    limit: usize,
-) -> Result<Vec<u8>, (StatusCode, String)> {
+fn decompress_body(bytes: &[u8], codec: ContentCodec, limit: usize) -> Result<Vec<u8>, Rejection> {
     let invalid = |e: std::io::Error| {
-        (
+        Rejection::new(
             StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidCompressedBody,
             format!("invalid compressed request: {e}"),
         )
     };
@@ -988,9 +1244,10 @@ fn decompress_body(
         .read_to_end(&mut out)
         .map_err(invalid)?;
     if out.len() > limit {
-        return Err((
+        return Err(Rejection::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "decoded request exceeds body limit".into(),
+            ErrorCode::DecodedBodyTooLarge,
+            "decoded request exceeds body limit",
         ));
     }
     Ok(out)
@@ -998,15 +1255,15 @@ fn decompress_body(
 
 #[derive(Debug)]
 enum BodyReadError {
-    TooLarge,
-    Io,
+    TooLarge { bytes: usize },
+    Io { bytes: usize },
 }
 
 impl fmt::Display for BodyReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooLarge => f.write_str("body exceeds size limit"),
-            Self::Io => f.write_str("body stream read error"),
+            Self::TooLarge { .. } => f.write_str("body exceeds size limit"),
+            Self::Io { .. } => f.write_str("body stream read error"),
         }
     }
 }
@@ -1014,10 +1271,16 @@ impl fmt::Display for BodyReadError {
 async fn read_bounded_body(mut body: Incoming, limit: usize) -> Result<Bytes, BodyReadError> {
     let mut out = Vec::new();
     while let Some(frame_res) = body.frame().await {
-        let frame = frame_res.map_err(|_| BodyReadError::Io)?;
+        let frame = match frame_res {
+            Ok(frame) => frame,
+            Err(_) => {
+                return Err(BodyReadError::Io { bytes: out.len() });
+            }
+        };
         if let Ok(data) = frame.into_data() {
-            if out.len().saturating_add(data.len()) > limit {
-                return Err(BodyReadError::TooLarge);
+            let bytes = out.len().saturating_add(data.len());
+            if bytes > limit {
+                return Err(BodyReadError::TooLarge { bytes });
             }
             out.extend_from_slice(&data);
         }
@@ -1069,23 +1332,62 @@ impl Stream for ChannelStream {
 }
 
 pub fn full_body(bytes: Bytes) -> ProxyBody {
-    Full::new(bytes)
-        .map_err(|never| match never {})
-        .boxed()
+    Full::new(bytes).map_err(|never| match never {}).boxed()
 }
 
-pub fn stream_raw_response(resp: Response<Incoming>) -> Response<ProxyBody> {
+fn plain_failure(
+    ctx: &RequestLogContext,
+    status: StatusCode,
+    code: ErrorCode,
+    message: &str,
+) -> Response<ProxyBody> {
+    ctx.set_error(code);
+    plain_error(status, message)
+}
+
+fn upstream_read_failure(ctx: &RequestLogContext, err: BodyReadError) -> Response<ProxyBody> {
+    let code = match err {
+        BodyReadError::TooLarge { .. } => ErrorCode::UpstreamBodyTooLarge,
+        BodyReadError::Io { .. } => ErrorCode::UpstreamBodyReadFailed,
+    };
+    plain_failure(
+        ctx,
+        StatusCode::BAD_GATEWAY,
+        code,
+        "failed reading upstream response",
+    )
+}
+
+fn stream_raw_response(
+    ctx: Arc<RequestLogContext>,
+    resp: Response<Incoming>,
+) -> Response<ProxyBody> {
     let (parts, body) = resp.into_parts();
     let mut builder = Response::builder().status(parts.status);
     if let Some(dst) = builder.headers_mut() {
         copy_response_headers(dst, &parts.headers);
     }
+    let body_ctx = Arc::clone(&ctx);
     builder
-        .body(body.map_err(std::io::Error::other).boxed())
-        .unwrap_or_else(|_| plain_error(StatusCode::BAD_GATEWAY, "response forward error"))
+        .body(
+            body.map_err(move |e| {
+                body_ctx.set_error(ErrorCode::UpstreamBodyReadFailed);
+                std::io::Error::other(e)
+            })
+            .boxed(),
+        )
+        .unwrap_or_else(|_| {
+            plain_failure(
+                &ctx,
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::UpstreamResponseBuildFailed,
+                "response forward error",
+            )
+        })
 }
 
 fn bytes_response(
+    ctx: &RequestLogContext,
     status: StatusCode,
     src_headers: &HeaderMap,
     body: Bytes,
@@ -1101,9 +1403,14 @@ fn bytes_response(
             dst.insert(CONTENT_LENGTH, len);
         }
     }
-    builder
-        .body(full_body(body))
-        .unwrap_or_else(|_| plain_error(StatusCode::INTERNAL_SERVER_ERROR, "response build error"))
+    builder.body(full_body(body)).unwrap_or_else(|_| {
+        plain_failure(
+            ctx,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::InternalError,
+            "response build error",
+        )
+    })
 }
 
 pub fn plain_error(status: StatusCode, message: &str) -> Response<ProxyBody> {
@@ -1227,21 +1534,31 @@ pub fn parse_duration(spec: &str) -> Result<Duration, String> {
         return Err("duration must not be empty".into());
     }
     if let Some(ms) = s.strip_suffix("ms") {
-        let n: u64 = ms.parse().map_err(|_| format!("invalid duration {spec:?}"))?;
+        let n: u64 = ms
+            .parse()
+            .map_err(|_| format!("invalid duration {spec:?}"))?;
         return Ok(Duration::from_millis(n));
     }
     if let Some(secs) = s.strip_suffix('s') {
-        let n: u64 = secs.parse().map_err(|_| format!("invalid duration {spec:?}"))?;
+        let n: u64 = secs
+            .parse()
+            .map_err(|_| format!("invalid duration {spec:?}"))?;
         return Ok(Duration::from_secs(n));
     }
     if let Some(mins) = s.strip_suffix('m') {
-        let n: u64 = mins.parse().map_err(|_| format!("invalid duration {spec:?}"))?;
+        let n: u64 = mins
+            .parse()
+            .map_err(|_| format!("invalid duration {spec:?}"))?;
         return Ok(Duration::from_secs(n.saturating_mul(60)));
     }
     if let Some(hours) = s.strip_suffix('h') {
-        let n: u64 = hours.parse().map_err(|_| format!("invalid duration {spec:?}"))?;
+        let n: u64 = hours
+            .parse()
+            .map_err(|_| format!("invalid duration {spec:?}"))?;
         return Ok(Duration::from_secs(n.saturating_mul(3600)));
     }
-    let n: u64 = s.parse().map_err(|_| format!("invalid duration {spec:?}"))?;
+    let n: u64 = s
+        .parse()
+        .map_err(|_| format!("invalid duration {spec:?}"))?;
     Ok(Duration::from_secs(n))
 }
