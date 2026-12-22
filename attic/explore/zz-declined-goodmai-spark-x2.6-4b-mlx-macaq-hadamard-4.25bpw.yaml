@@ -1,0 +1,64 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 7382561d01e8 for
+# goodmai/Spark-X2.6-4B-MLX-MACaQ-Hadamard-4.25bpw, proposed as a
+# newer quantisation of XHToken/Spark-X2.6-4B. It is an Apple Silicon
+# MLX build (HF library_name: mlx-lm, tags mlx/mxfp4/apple-silicon,
+# shipped macaq_model.py with online Hadamard rotation, Basalt/MLX
+# serving only) with no loadable path in this lane's CUDA/sm_121
+# lmsysorg/sglang:v1.0.0-cu130 runtime. The live arm is the deliberately
+# bf16 measured control for the FP8/INT8 tier A/B, so swapping in a
+# lossy 4.25bpw third-party pack would invalidate the control and its
+# receipt. The finding carries no resolved 40-character model_revision,
+# so none is pinned here. The base model XHToken/Spark-X2.6-4B is
+# Apache-2.0, which is not the blocker.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: goodmai/Spark-X2.6-4B-MLX-MACaQ-Hadamard-4.25bpw
+container: lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 7382561d01e8:
+  goodmai/Spark-X2.6-4B-MLX-MACaQ-Hadamard-4.25bpw. An Apple Silicon MLX
+  build (library_name: mlx-lm, tags mlx/mxfp4/apple-silicon, shipped
+  macaq_model.py with online Hadamard rotation, Basalt/MLX serving only)
+  with no loadable path in this lane's CUDA/sm_121 SGLang runtime. The
+  live arm is the deliberately bf16 measured control for the FP8/INT8
+  tier A/B, so a lossy 4.25bpw third-party pack would invalidate the
+  control and its receipt. The finding carries no resolved 40-character
+  model_revision. Not adopted; archival only.
+
+metadata:
+  model_url: https://huggingface.co/goodmai/Spark-X2.6-4B-MLX-MACaQ-Hadamard-4.25bpw
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "4.11B"
+  model_dtype: mxfp4
+  tags: declined, mlx, mxfp4, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: goodmai/Spark-X2.6-4B-MLX-MACaQ-Hadamard-4.25bpw
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.85
+  max_model_len: 131072
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}

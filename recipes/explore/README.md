@@ -2070,3 +2070,20 @@ An archival tombstone at
 [`attic/explore/zz-declined-flung-8b-engine.yaml`](../../attic/explore/zz-declined-flung-8b-engine.yaml)
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
+
+### Update finding `7382561d01e8` — `goodmai/Spark-X2.6-4B-MLX-MACaQ-Hadamard-4.25bpw` (declined 2026-12-22)
+
+The `D:newer-quantisation` finding proposes swapping the Spark-X2.6 bf16 control arm for
+`goodmai/Spark-X2.6-4B-MLX-MACaQ-Hadamard-4.25bpw`. It is **not adopted**: the repo is an Apple
+Silicon MLX build (`library_name: mlx-lm`, tags `mlx`/`mxfp4`/`apple-silicon`, shipped
+`macaq_model.py` with online Hadamard rotation, Basalt/MLX serving only), so it has no loadable
+path in this lane's CUDA/sm_121 `lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97`
+runtime. `recipes/explore/spark-x2.6-4b-bf16-sglang.yaml` (model `XHToken/Spark-X2.6-4B` @
+`e37ab0fa41e1215bb676f4558168ba73ec6feb4c`) is the deliberately bf16 measured control for the
+FP8/INT8 tier A/B, so swapping in a lossy 4.25bpw third-party pack would invalidate the control
+and its 2026-10-22 receipt; the live recipe is unchanged. The finding also carries no resolved
+40-character `model_revision`, so none is pinned. The base model's Apache-2.0 license is recorded
+and is not a blocker. An archival tombstone at
+[`attic/explore/zz-declined-goodmai-spark-x2.6-4b-mlx-macaq-hadamard-4.25bpw.yaml`](../../attic/explore/zz-declined-goodmai-spark-x2.6-4b-mlx-macaq-hadamard-4.25bpw.yaml)
+records the declined repo so the update census skips it; it is archival-only, not a runnable arm
+and must not be booted.
