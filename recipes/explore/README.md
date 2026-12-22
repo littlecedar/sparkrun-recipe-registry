@@ -605,12 +605,19 @@ verdict and its same-window pair live in the parent section above; the receipt i
 llama.cpp (stock-upstream build) · **1 node (TP=1)** · **probe, not shippable — the MTP draft-length harness**.
 
 The Mellum Q4_K_M arm plus the checkpoint's own MTP head — a full draft model in the same repo, served
-from the pool snapshot — on the upstream build the shipped pin has no `graph_mtp` for. What to watch:
+from the pool snapshot — on the retained stock-upstream MTP build. What to watch:
 `-o spec_draft_n_max=<n>` is the knob under test, and the arm is measured-rejected at every draft
 length and quantization tried (parent section); its standing use is the retest harness for the next
 upstream move.
 
-**Engine pin (re-pinned 2026-11-03).** `container:` is
+**Engine pin (re-pinned 2026-12-22).** `container:` is
+`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71…` — the
+stock-upstream `b80ec40` build (2026-12-08 CUDA 13.5.0 rebuild), shared with the shipped Hy-MT3,
+3D and cybersec llama.cpp arms and the `zz-llamacpp-cuda135-engine-bump` boot vehicle. The
+same-model plain-decode control is
+`attic/explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-a37cc46.yaml`; launch it with the same
+`container:` override (`-o container=ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71`)
+so the MTP drafter is the only variable. The previous pin (2026-11-03) was
 `ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8…` — the stock-upstream
 `a37cc4610` build, the engine every 2026-10-22 cell in the parent section ran on, and the one image
 the tree's other stock-upstream arms already share. The pin it replaces,
@@ -648,6 +655,19 @@ the push: a newly created package starts private and needs its visibility flippe
   Engine identity verified from the image, not the tag: `sha256:a28fde60…` carries RepoDigest
   `…@sha256:ef2d4bc8…` with empty `RepoTags` (digest pulls store untagged) and was re-tagged
   `upstream-a37cc46-cu130` immediately, because an untagged image is what a peer's prune deletes.
+
+- **Retest state (2026-12-22, prepared on `b80ec40-20261210`).** The owner retention stands, and the
+  pin moved to `upstream-b80ec40-20261210@sha256:c6eddf71…` so the next single-node A/B measures the
+  MTP arm against the same-model plain control on one engine. Both arms use the recipe geometry
+  (ctx 131,072, `parallel: 10`, `--load-mode none`, `--kv-unified`); the probe keeps
+  `spec_draft_n_max: 1`. The bounded ladder is c1/c2/c5/c10 at pp2048/tg128, with acceptance and
+  mean-accepted-length recorded for the MTP side; receipts belong under
+  `~/benchmarks/mellum-mtp-b80ec40-20261222/` (ladder JSON, serve-log capture, health/metadata,
+  acceptance). A receipt has not yet been recorded in this checkout; the verdict remains
+  **measured-rejected / watch** until the ladder data exists. **Standing retest trigger:** re-run
+  this A/B when upstream llama.cpp publishes a commit after `b80ec40` touching
+  `src/models/mellum.cpp`, `common/speculative.cpp` or `ggml-cuda`, or when a new published
+  `littlecedar-llamacpp` `upstream-<ref>-<date>` digest supersedes `b80ec40-20261210`.
 
 ## [nemotron-3.5-lightning-30b-a3b-nvfp4-vllm](nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml)
 
