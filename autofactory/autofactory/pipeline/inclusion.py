@@ -9,7 +9,7 @@ import re
 import shutil
 from typing import Any
 
-from autofactory import autonomy, gates, recipe_index, reclaim as reclaim_mod, repin, repin_ingest, security
+from autofactory import autonomy, gates, readme_index, recipe_index, reclaim as reclaim_mod, repin, repin_ingest, security
 from autofactory.commit_message import inclusion_commit, inclusion_pr_body
 from autofactory.pipeline import stage_run_progress
 from autofactory.pipeline.preprod import (
@@ -1076,6 +1076,12 @@ def apply_inclusion_decision(
         if entry not in prev:
             manifest.write_text(prev.rstrip() + "\n" + entry + "\n", encoding="utf-8")
             touched.append(f"attic/{lane}/ARMS-MANIFEST.md")
+        if item.recipe_path:
+            readme_changed, _removed = readme_index.remove_retired_recipes_from_root_readme(
+                ws.path, [item.recipe_path]
+            )
+            if readme_changed and "README.md" not in touched:
+                touched.append("README.md")
 
     # Local hygiene check on all touched tracked files before committing/pushing.
     hygiene_errors = []
