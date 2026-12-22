@@ -662,7 +662,7 @@
     "vllm"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/hy/zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml",
+   "shipped_path": "recipes/hy/hy4-flash-220b-nvfp4-tp2-vllm.yaml",
    "sizes": [
     "220B"
    ]
@@ -3635,13 +3635,15 @@
    "model_dtype": "nvfp4",
    "model_params": "220B",
    "model_revision": "30f201acf0b4f9ba178817bcbc04ccfa3ec473f9",
-   "path": "recipes/hy/zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml",
+   "path": "recipes/hy/hy4-flash-220b-nvfp4-tp2-vllm.yaml",
    "quant": "nvfp4",
    "runtime": "vllm",
    "served": "tencent/Hy4-flash",
    "status": "shipped",
    "tags": [
-    "explore",
+    "hy",
+    "hy4",
+    "nvfp4",
     "reasoning",
     "tools",
     "multimodal",
@@ -10432,6 +10434,6 @@
    ]
   }
  ],
- "source_commit": "93fe0255ecb9141c6716dd83bc029f2bcc6ff0e1",
+ "source_commit": "69691492d3b9a025aaa7d6799ff2c17e56626510",
  "version": 1
 }
