@@ -91,6 +91,7 @@ ms	tests	kind	unit
 215	13	module	tests.test_metrics_rollout
 161	5	module	tests.test_mimo_fused_qkv_scale_mod
 58	5	module	tests.test_mistral_multimodal_embed
+135	9	module	tests.test_mistral_recipes
 116	20	module	tests.test_mods_lane_locality
 10171	52	module	tests.test_needle_haystack
 95	3	class	tests.test_needle_haystack.NegativeControls
