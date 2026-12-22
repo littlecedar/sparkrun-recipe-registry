@@ -1,8 +1,8 @@
 """Guards for the `cybersec` lane's abliterated/uncensored arms.
 
-The lane ships seven guarded arms over seven recipe files: the Qwen3.8-Flash-Next and
-Nex-N2.5-mini checkpoints each carry both their SGLang and card-documented vLLM route for the
-same checkpoint at the same pinned revision.
+The lane ships six guarded arms over six recipe files: the Nex-N2.5-mini checkpoint
+carries both its SGLang and card-documented vLLM route for the same checkpoint at the
+same pinned revision.
 
 These are red-team checkpoints: refusal-trained behaviour has been removed on purpose, so
 the properties worth pinning are not quality ones -- they are *identity* ones. Each arm
@@ -56,17 +56,13 @@ ARMS: dict[str, tuple[str, str]] = {
         "orcarouter/Nex-N2.5-mini-Uncensored-NVFP4",
         "orcarouter/Nex-N2.5-mini-Uncensored-NVFP4",
     ),
-    # The card-documented vLLM routes for the same two checkpoints. Same identity
+    # The card-documented vLLM route for the same checkpoint. Same identity
     # invariants as the SGLang arms: one checkpoint, one pinned revision, repo-id served name.
     "nex-n2.5-mini-uncensored-nvfp4-vllm.yaml": (
         "orcarouter/Nex-N2.5-mini-Uncensored-NVFP4",
         "orcarouter/Nex-N2.5-mini-Uncensored-NVFP4",
     ),
     "qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml": (
-        "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
-        "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
-    ),
-    "qwen3.8-flash-next-uncensored-nvfp4-vllm.yaml": (
         "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
         "orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4",
     ),
