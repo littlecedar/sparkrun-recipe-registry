@@ -4602,7 +4602,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-vllm:wemm-video-0.31.0-sm121-tf5130@sha256:9dba68d5b0ea065db45c9f79a9796025cdba278f54bba881e1fa9bd751e28caa",
+   "container": "ghcr.io/littlecedar/littlecedar-vllm:wemm-video-0.31.0-sm121-tf5130@sha256:e88b223350a3d86223ccd5728512e53a9466c3d29eac0084a5c46df4a0bdb604",
    "draft_model": "",
    "eval_only": false,
    "family": "wemm-video-35ba3b",
