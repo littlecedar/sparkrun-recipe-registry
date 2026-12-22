@@ -1312,7 +1312,7 @@ class OmpRunnerTests(unittest.TestCase):
     def test_fit_needs_build_requires_a_structured_container_build(self) -> None:
         block = {
             "package": "littlecedar-vllm",
-            "dockerfile": "recipes/explore/Dockerfile.xing4.1-vllm",
+            "dockerfile": "recipes/explore/Dockerfile.kolibri1-llamacpp",
             "tag": "xing4.1-0.33.0-xing41",
             "recipe_path": "recipes/explore/zz-xing4.1-preview-nvfp4-vllm-tp2.yaml",
             "context": ".",

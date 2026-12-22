@@ -126,9 +126,8 @@ lives among these mods: the lane-local `fix-sglang-radix-chunked-insert` (Apache
 
 ## Unmounted mods
 
-Three mods in this registry are mounted by **no shipped recipe**, plus one archived provenance copy
-(the vision trial below, now folded into the launcher mod). Their dispositions are recorded here so they
-are not lost to grep.
+Four live mods in this registry are mounted by **no shipped recipe**, plus archived provenance copies
+(their dispositions are recorded here so they are not lost to grep).
 
 - **`drop-caches` (top-level, shared).** The fail-closed replacement for `@eugr/mods/drop-caches`. No
   shipped recipe mounts it — four lanes (qwen4, ds4, qwen3, ornith) list eugr's inert copy — but it stays
@@ -136,14 +135,12 @@ are not lost to grep.
   `mods/drop-caches/README.md`; the exception is recorded in root `AGENTS.md` and
   `tests/test_mods_lane_locality.py`.
 
-- **`skip-labquant-vision-tower`** (`recipes/qwen4/mods/skip-labquant-vision-tower`). Set
-  `language_model_only: true` in the patched `config.json` so SGLang can load the old labquant export
-  whose vision tower was MXFP8-quantised (the scales had no destination under `quant_config=None`).
-  **Dropped as obsolete** on the current step-5500 labquant revision: that revision ships the vision
-  tower **BF16** and already lists `model.visual.*` in `quantization_config.ignore`, so the load failure
-  is gone and the export **serves vision again** — the mod is now deliberately absent from the shipped
-  recipe (it survives only in archived arms under `attic/qwen4/arms/`). Source: `attic/qwen4/AGENTS.md`
-  (mods chain) and `recipes/qwen4/README.md`.
+- **`dsv41-engram-fetch`** (`recipes/cybersec/mods/dsv41-engram-fetch`). Pre-launch Engram-table fetch
+  wrapping the live `tools/build-dsv41-engram.py`; unmounted since 2026-10-17, the shipped TensorFold
+  TP=2 arm reads node-local Engram tables or the launcher's `--stock-model` pack, so this remains the
+  out-of-band pre-warm path. Guarded by `tests/test_dsv41_engram_builder.py`, and
+  `tests/test_cybersec_recipes.py` asserts it is not mounted. Source:
+  `recipes/cybersec/mods/dsv41-engram-fetch/README.md`.
 
 - **`fix-sglang-radix-chunked-insert`** (`recipes/qwen4/mods/fix-sglang-radix-chunked-insert`). Defers
   chunked-prefill radix-cache inserts to request completion, stopping the hybrid (Mamba/GDN) radix cache
@@ -155,6 +152,21 @@ are not lost to grep.
   code** (Apache-2.0 headers retained). Source:
   `recipes/qwen4/mods/fix-sglang-radix-chunked-insert/README.md`; `attic/qwen4/AGENTS.md` (records the
   stream as closed with anchors re-verified).
+
+- **`vllm-mimo-diffkv-forward-diag`** (`recipes/explore/mods/vllm-mimo-diffkv-forward-diag`). Read-only
+  instrumentation for the open zero-attention defect on `recipes/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml`:
+  patches `TritonAttentionDiffKVImpl.forward` to log bounded activation evidence and changes no kernel
+  arithmetic; drop it once the cause is fixed. Source:
+  `recipes/explore/mods/vllm-mimo-diffkv-forward-diag/README.md`.
+
+- **`skip-labquant-vision-tower`** (`attic/qwen4/mods/skip-labquant-vision-tower`). Set
+  `language_model_only: true` in the patched `config.json` so SGLang can load the old labquant export
+  whose vision tower was MXFP8-quantised (the scales had no destination under `quant_config=None`).
+  **Dropped as obsolete** on the current step-5500 labquant revision: that revision ships the vision
+  tower **BF16** and already lists `model.visual.*` in `quantization_config.ignore`, so the load failure
+  is gone and the export **serves vision again** — the mod is now deliberately absent from the shipped
+  recipe and archived with the arms under `attic/qwen4/arms/` that name it. Source: `attic/qwen4/AGENTS.md`
+  (mods chain) and `recipes/qwen4/README.md`.
 
 - **`dsv41-vision-overlay`** — **SHIPPED 2026-10-15, now archived as provenance.** The experimental
   trial that gave the TensorFold DSV41 TP=2 lane image input was folded into
