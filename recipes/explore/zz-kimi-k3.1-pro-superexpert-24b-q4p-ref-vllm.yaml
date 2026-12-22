@@ -44,13 +44,17 @@ description: >-
   legs a1/a2): watchdog `healthy` at 116-118 s, `/v1/models` 200 with the served id, image
   `vllm/vllm-openai:v0.33.0@sha256:d825baf9…`; its LOAD REPORT showed every checkpoint
   `*.weight.scale` UNEXPECTED and model `*.scale` MISSING (random init) and its chat-only
-  instruments hit the old designed 400. SERVING REPAIR (2026-12-18): serve.py remaps
-  `*.weight.scale` -> `*.scale` into the state dict passed to from_pretrained, verifies/binds
-  every scale (refusing to start if any stays unbound), and overrides num_attention_heads /
-  num_key_value_heads to 56 at head_dim 128 when hidden_size 7168 is not divisible by the
-  configured 96 heads (the remote q_proj reshape used 96x74 and lost 64 dims). Chat completions
-  now return HTTP 200 through the plain-text adapter shim; acceptance is a boot with scales bound
-  (no MISSING `*.scale`), a decoded token from raw /v1/completions (no q_proj shape 500), HTTP
+  instruments hit the old designed 400. SERVING REPAIR (2026-12-18): serve.py builds the model
+  from the fixed config via from_config and passes the raw checkpoint state dict (including raw
+  `weight.scale` keys) to load_state_dict(strict=False), failing on any non-scale
+  missing/unexpected key (the remote _load_from_state_dict expects raw `weight` + `weight.scale`
+  keys, so pre-remapped `*.scale` keys left all 254 scales missing); it then binds every raw
+  checkpoint `*.weight.scale` tensor to the model's `*.scale` parameter (refusing to start if any
+  stays unbound), and overrides num_attention_heads / num_key_value_heads to 56 at
+  head_dim 128 when hidden_size 7168 is not divisible by the configured 96 heads (the remote
+  q_proj reshape used 96x74 and lost 64 dims). Chat completions now return HTTP 200 through the
+  plain-text adapter shim; acceptance is a boot with scales bound (no unbound-scale error), a
+  decoded token from raw /v1/completions (no q_proj shape 500), HTTP
   200 chat JSON for basic and tool-bearing requests, and non-empty throughput cells with zero
   transport/HTTP errors on the re-run tools leg. Neither --enable-auto-tool-choice nor
   --tool-call-parser is added (serve.py is not vLLM's OpenAI server). The boot is not
