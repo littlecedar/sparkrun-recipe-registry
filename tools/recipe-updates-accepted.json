@@ -105,6 +105,12 @@
       "ref": "^local-inference-lab/PaddleOCR-VL-1\\.8-FLARE$",
       "reason": "Declined: local-inference-lab/PaddleOCR-VL-1.8-FLARE (sha a4e9d22a6db2dcab2d592f9a5fd52275a4dcb11b) is a HyperFlare SM120/gb10 core pack (config.json + publisher.json + signed payloads, run via the flutter/flare binary and gated on unmerged NVIDIA/hyperflare-inference PRs #1297 and #1298), not a safetensors checkpoint loadable by recipes/media/paddleocr-vl-1.8-0.9b-bf16-ocr-vllm.yaml's stock vLLM 0.33.0 lane, which already serves the upstream PaddlePaddle/PaddleOCR-VL-1.8 BF16 at ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
       "since": "2026-12-21"
+    },
+    {
+      "class": "quant",
+      "ref": "^SC117/Qwen3[.]8-Flash-Next-abliterated-UD-GGUF$",
+      "reason": "abliterated 144-tensor derivative of unsloth/Qwen3.8-Flash-Next-GGUF, not a newer quantisation of the same checkpoint; cybersec capability lane, and no matching UD-Q3_K_XL tier (only UD-IQ1_S/IQ2_XS/UD-IQ3_XXS/UD-IQ4_XS)",
+      "since": "2026-12-16"
     }
   ],
   "lint_baseline": {
