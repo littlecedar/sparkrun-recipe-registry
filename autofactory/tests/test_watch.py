@@ -3657,3 +3657,13 @@ class TechnicalFailureWatchTests(_DBTestCase):
         finding = self._class_finding(snapshot, "truncated_finish_payload")
         self.assertTrue(repairs.apply_allowlist(self.db, finding, snapshot).applied)
         self.assertNotIn("workspace_path", self.db.get_item(item.id).spec)
+
+    def test_benchmark_timeout_cleanup_failure_surfaces_as_technical_finding(self):
+        self._tech_item(
+            "Timed out",
+            "benchmark_timeout: benchmark timeout with unconfirmed remote cleanup "
+            "alive for recipes/qwen4/arm.yaml (receipt rcpt-1)",
+        )
+        finding = self._class_finding(self._snapshot(), "benchmark_timeout")
+        self.assertEqual(len(finding.evidence["items"]), 1)
+        self.assertIn("cleanup", finding.evidence["items"][0]["instruction"].lower())

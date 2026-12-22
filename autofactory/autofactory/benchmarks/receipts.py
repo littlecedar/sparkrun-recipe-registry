@@ -38,7 +38,10 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from autofactory.benchmarks.stalls import stall_reason_text
-from autofactory.benchmarks.working_conditions import working_conditions_problems
+from autofactory.benchmarks.working_conditions import (
+    terminal_failure_reason,
+    working_conditions_problems,
+)
 from autofactory.db import FactoryDB
 from autofactory.models import Receipt, utc_now_iso
 
@@ -145,6 +148,9 @@ def _valid_chat_throughput_pass(throughput: dict[str, Any]) -> tuple[bool, list[
     reasons: list[str] = []
     if not isinstance(throughput, dict) or not throughput:
         return False, ["throughput payload missing or empty"]
+    terminal_reason = terminal_failure_reason(throughput)
+    if terminal_reason:
+        return False, [terminal_reason]
     if throughput.get("ok") is False:
         reasons.append(f"throughput.ok is False ({throughput.get('detail') or 'no detail'})")
     cells = throughput.get("cells")
@@ -262,6 +268,7 @@ def _valid_chat_quality(
     axes = quality.get("axes")
     if not isinstance(axes, dict) or not axes:
         reasons.append("quality.axes missing or empty")
+        axes = {}
     contract = axes.get("contract")
     if isinstance(contract, dict):
         if not contract.get("ok"):
@@ -347,6 +354,9 @@ def _valid_pooling_pass(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     if not isinstance(throughput, dict) or not throughput:
         return False, ["pooling payload missing or empty"]
+    terminal_reason = terminal_failure_reason(throughput)
+    if terminal_reason:
+        return False, [terminal_reason]
     if throughput.get("dim_ok") is False:
         reasons.append("pooling embedding dimension check failed")
     cells = throughput.get("cells")
@@ -372,6 +382,9 @@ def _valid_decision_pass(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     if not isinstance(throughput, dict) or not throughput:
         return False, ["decision payload missing or empty"]
+    terminal_reason = terminal_failure_reason(throughput)
+    if terminal_reason:
+        return False, [terminal_reason]
     cells = throughput.get("cells")
     if not isinstance(cells, list) or not cells:
         detail = throughput.get("detail")
@@ -409,6 +422,9 @@ def _valid_media_pass(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     if not isinstance(throughput, dict) or not throughput:
         return False, ["media payload missing or empty"]
+    terminal_reason = terminal_failure_reason(throughput)
+    if terminal_reason:
+        return False, [terminal_reason]
     req = throughput.get("tasks_requested", 0)
     ok_n = throughput.get("tasks_succeeded", 0)
     rate = throughput.get("tasks_per_sec", 0)

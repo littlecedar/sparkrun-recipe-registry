@@ -41,6 +41,8 @@ from autofactory.benchmarks.working_conditions import (
     PREHEAT_PROMPT,
     make_preheat_record,
     run_preheat,
+    run_two_pass,
+    working_conditions_problems,
 )
 from autofactory.benchmarks.throughput import (
     GB10_MEMORY_BANDWIDTH_GB_S,
@@ -49,6 +51,8 @@ from autofactory.benchmarks.throughput import (
     PP_ROOF_TOKENS_PER_SEC,
     TG_ROOF_TOKENS_PER_SEC,
     SlotGrantError,
+    ThroughputResult,
+    _ssh_failure_detail,
     build_benchmark_command,
     check_slot_grant,
     measured_decode_tps,
@@ -477,6 +481,86 @@ class ThroughputTests(unittest.TestCase):
         self.assertIsNone(task_text2)
         self.assertIn("throughput-logs/benchmark-console.log", res2.artifact_sha256)
         self.assertNotIn("throughput-logs/runs/000_d0_c1.log", res2.artifact_sha256)
+
+    def test_terminal_timeout_keeps_transport_error_and_stderr_and_skips_run_download(self) -> None:
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        seen: list[str] = []
+
+        def _handle(node: NodeConfig, cmd: str, _stdin: str | None) -> SSHResult | None:
+            seen.append(cmd)
+            if "STATE=" in cmd:
+                return SSHResult(node.host, cmd, 0, "STATE=terminated\nPGID=4242\n", "")
+            if "benchmark performance" in cmd:
+                return SSHResult(
+                    node.host,
+                    cmd,
+                    None,
+                    "State directory: /home/op/.cache/sparkrun/benchmarks/bench_test1\n"
+                    "progress-stdout tail\n",
+                    "progress-stderr line\n",
+                    transport_error="ssh command timed out after 4800.0s",
+                    timed_out=True,
+                )
+            if cmd.startswith("mkdir -p "):
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh.add_handler(_handle)
+        ssh.set_remote_files(
+            fleet.head_node,
+            "/home/op/.cache/sparkrun/benchmarks/bench_test1/runs",
+            {"000_d0_c1.log": b"must not be downloaded\n"},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ready_ctx(Path(td))
+            res = run_throughput_benchmark(ctx, ssh, granted_slots=12, concurrency_rungs=(1,))
+            console = (
+                ctx.local_receipt_dir / "throughput-logs" / "benchmark-console.log"
+            ).read_text(encoding="utf-8")
+        self.assertFalse(res.ok)
+        self.assertTrue(res.terminal)
+        self.assertTrue(res.timed_out)
+        self.assertIsNone(res.returncode)
+        self.assertEqual(res.transport_error, "ssh command timed out after 4800.0s")
+        self.assertEqual(res.remote_cleanup_state, "terminated")
+        self.assertIn("remote cleanup terminated", res.detail)
+        self.assertIn("ssh command timed out after 4800.0s", res.detail)
+        self.assertIn("progress-stderr line", res.detail)
+        self.assertIn("progress-stderr line", console)
+        self.assertIn("benchmark timeout", res.detail)
+        self.assertIn("throughput-logs/benchmark-console.log", res.artifact_sha256)
+        self.assertNotIn("throughput-logs/runs/000_d0_c1.log", res.artifact_sha256)
+        self.assertEqual([c for c in ssh.calls if c.kind == "download"], [])
+        wrapped = next(cmd for cmd in seen if "benchmark performance" in cmd)
+        self.assertIn("setsid --wait", wrapped)
+        self.assertIn(".owned-run-", wrapped)
+        payload = res.to_dict()
+        self.assertTrue(payload["terminal"])
+        self.assertTrue(payload["timed_out"])
+        self.assertEqual(payload["transport_error"], "ssh command timed out after 4800.0s")
+        self.assertEqual(payload["remote_cleanup_state"], "terminated")
+        self.assertIn("progress-stderr line", payload["detail"])
+        self.assertTrue(payload["marker_dir"].startswith("/home/op/"))
+
+        # Mutation control: the old ``stderr or stdout or transport_error`` tail
+        # silently drops the timeout whenever progress stderr is non-empty.
+        raw = SSHResult(
+            fleet.head_node.host,
+            "benchmark",
+            None,
+            "progress-stdout\n",
+            "progress-stderr line\n",
+            transport_error="ssh command timed out after 4800.0s",
+            timed_out=True,
+        )
+        old_tail = (
+            raw.stderr.strip() or raw.stdout.strip() or raw.transport_error or ""
+        )[-1000:]
+        self.assertNotIn("timed out", old_tail)
+        detail = _ssh_failure_detail(raw)
+        self.assertIn("ssh command timed out after 4800.0s", detail)
+        self.assertIn("progress-stderr line", detail)
 
 
     def test_multi_host_benchmark_command_targets_rank_zero(self) -> None:
@@ -1580,6 +1664,129 @@ class WorkingConditionTests(unittest.TestCase):
             },
         )
         self.assertTrue(verdict.measured, verdict.reasons)
+
+    def test_terminal_cold_timeout_skips_preheat_warm_and_is_unmeasured(self) -> None:
+        events: list[str] = []
+        preheat_calls: list[dict[str, Any]] = []
+        cold = ThroughputResult(
+            ok=False,
+            profile_path="/staged/profile.yaml",
+            command="sparkrun benchmark performance",
+            returncode=None,
+            detail="benchmark timeout: did not exit normally; remote cleanup alive",
+            timed_out=True,
+            transport_error="ssh command timed out after 4800.0s",
+            remote_cleanup_state="alive",
+            remote_cleanup_detail="pgid=4242 survived TERM and KILL",
+            terminal=True,
+            marker_dir="/remote/outputs/.owned-run-abc",
+        ).to_dict()
+
+        def _run_pass(pass_name: str) -> dict[str, Any]:
+            events.append(pass_name)
+            return cold
+
+        def _preheat(cold_payload: dict[str, Any]) -> dict[str, Any]:
+            preheat_calls.append(cold_payload)
+            return {"ok": True}
+
+        payload = run_two_pass(lane_kind="chat", run_pass=_run_pass, preheat=_preheat)
+        self.assertEqual(events, ["cold"])
+        self.assertEqual(preheat_calls, [])
+        self.assertFalse(payload["ok"])
+        wc = payload["working_conditions"]
+        skipped = {"ok": False, "skipped": "cold pass terminal failure"}
+        self.assertEqual(wc["preheat"], skipped)
+        self.assertEqual(wc["warm"], skipped)
+        self.assertEqual(payload["preheat"], skipped)
+        self.assertEqual(payload["warm"], skipped)
+        self.assertTrue(wc["cold"]["timed_out"])
+        failure = payload["terminal_failure"]
+        self.assertEqual(failure["pass"], "cold")
+        self.assertTrue(failure["timed_out"])
+        self.assertEqual(failure["transport_error"], "ssh command timed out after 4800.0s")
+        self.assertEqual(failure["remote_cleanup_state"], "alive")
+        self.assertEqual(failure["marker_dir"], "/remote/outputs/.owned-run-abc")
+
+        problems = working_conditions_problems(payload)
+        self.assertTrue(
+            any(
+                "ssh command timed out after 4800.0s" in reason
+                and "remote cleanup alive" in reason
+                for reason in problems
+            ),
+            problems,
+        )
+        verdict = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=payload,
+            quality={
+                "ok": True,
+                "axes": {"contract": {"ok": True, "passed": 1, "total": 1, "error_count": 0}},
+            },
+        )
+        self.assertFalse(verdict.measured)
+        self.assertTrue(
+            any(
+                "ssh command timed out after 4800.0s" in reason
+                and "remote cleanup alive" in reason
+                for reason in verdict.reasons
+            ),
+            verdict.reasons,
+        )
+
+    def test_default_chat_runner_skips_quality_on_terminal_throughput(self) -> None:
+        terminal = ThroughputResult(
+            ok=False,
+            profile_path="/staged/profile.yaml",
+            command="sparkrun benchmark performance",
+            returncode=None,
+            detail="benchmark timeout: ssh command timed out after 4800.0s; remote cleanup terminated",
+            timed_out=True,
+            transport_error="ssh command timed out after 4800.0s",
+            remote_cleanup_state="terminated",
+            remote_cleanup_detail="pgid=4242",
+            terminal=True,
+            marker_dir="/remote/outputs/.owned-run-xyz",
+        )
+
+        def _fake_tp(_ctx, _transport, **kwargs):
+            self.assertEqual(kwargs.get("pass_name"), "cold")
+            return terminal
+
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ready_ctx(Path(td))
+            item = SimpleNamespace(
+                recipe_path="recipes/qwen4/arm.yaml",
+                spec={},
+                target_lane="qwen4",
+            )
+            with mock.patch(
+                "autofactory.pipeline.perf.run_throughput_benchmark", side_effect=_fake_tp
+            ), mock.patch(
+                "autofactory.pipeline.perf.run_preheat",
+                side_effect=AssertionError("terminal throughput must skip preheat"),
+            ), mock.patch(
+                "autofactory.pipeline.perf.run_eval_suite",
+                side_effect=AssertionError("terminal throughput must skip eval"),
+            ), mock.patch(
+                "autofactory.pipeline.perf.run_refusal_suite",
+                side_effect=AssertionError("terminal throughput must skip refusal"),
+            ):
+                tp, quality = _default_benchmark_runner(
+                    item, ctx, mock.Mock(), "chat"
+                )
+        self.assertFalse(tp["ok"])
+        self.assertTrue(tp["terminal"])
+        self.assertFalse(quality["ok"])
+        self.assertEqual(
+            quality["skipped"], "throughput ladder terminal transport failure"
+        )
+        self.assertEqual(quality["transport_error"], "ssh command timed out after 4800.0s")
+        self.assertEqual(quality["remote_cleanup_state"], "terminated")
+        self.assertEqual(quality["marker_dir"], "/remote/outputs/.owned-run-xyz")
 
     def test_default_pooling_and_decision_runners_use_two_passes(self) -> None:
         calls: list[str] = []

@@ -346,6 +346,38 @@ class OtherCardTests(unittest.TestCase):
         self.assertTrue(any(row["href"] == "/api/receipts/rcpt-1/files" for row in card["evidence"]))
         self.assertEqual(card["estimates"]["time"], "90s time to readiness")
 
+    def test_receipt_card_surfaces_benchmark_timeout_and_cleanup(self) -> None:
+        card = cards.receipt_card(
+            {
+                "id": "rcpt-timeout",
+                "item_id": "item-1",
+                "recipe_path": "recipes/qwen4/arm.yaml",
+                "hosts": ["node-1"],
+                "measured": False,
+                "boot_verdict": "healthy",
+                "oom_verdict": "clean",
+                "throughput": {
+                    "ok": False,
+                    "timed_out": True,
+                    "terminal": True,
+                    "transport_error": "ssh command timed out after 4800.0s",
+                    "remote_cleanup_state": "alive",
+                    "remote_cleanup_detail": "pgid=4242 survived TERM and KILL",
+                    "detail": "benchmark timeout; remote cleanup alive (unconfirmed)",
+                },
+            }
+        )
+        timeout_rows = [row for row in card["summary"] if row["label"] == "Timeout"]
+        self.assertEqual(len(timeout_rows), 1)
+        text = timeout_rows[0]["text"]
+        self.assertIn("timed out", text)
+        self.assertIn("ssh command timed out after 4800.0s", text)
+        self.assertIn("remote cleanup alive", text)
+        self.assertIn("pgid=4242", text)
+        field_rows = [row for row in card["fields"] if row["label"] == "Timeout"]
+        self.assertEqual(len(field_rows), 1)
+        self.assertEqual(field_rows[0]["value"], text)
+
     def test_shipped_card_prefers_cached_merge_time(self) -> None:
         card = cards.shipped_card(
             {

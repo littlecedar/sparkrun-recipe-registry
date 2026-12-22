@@ -657,6 +657,17 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A timed-out remote benchmark no longer leaves an orphaned `sparkrun benchmark`
+  process holding the state-directory lock for the next pass. Performance Assessment
+  runs the ladder in an owned `setsid --wait` process group with recorded PGID,
+  boot id and starttime markers, and on SSH timeout/no-probe issues one bounded
+  verified TERM -> KILL cleanup and records `remote_cleanup_state`/detail. A
+  terminal cold timeout skips preheat and the warm pass (and quality eval/refusal),
+  preserves `transport_error` alongside stderr instead of letting progress stderr
+  hide the timeout, stops the ladder harvest before downloading a live run's logs,
+  and is refused as unmeasured with timeout/cleanup evidence in the receipt and UI.
+  Unconfirmed cleanup fails closed with no requeue and a `benchmark_timeout`
+  technical `FAILURE_TRIAGE` gate; confirmed cleanup keeps the normal capped retry.
 - A self-deploy pause request timeout no longer aborts the deploy and strands the scheduler
   paused. `autofactory-deploy` treats the pause call as idempotent: after an HTTP timeout it
   re-reads `/api/status` (falling back to `scheduler-state.json` and recent `scheduler.paused`

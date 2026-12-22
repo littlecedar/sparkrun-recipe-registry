@@ -72,6 +72,20 @@ CLASSES: tuple[FailureClass, ...] = (
         "Read the recipe's model and revision, then rebind the benchmark instrument to them.",
     ),
     FailureClass(
+        "benchmark_timeout",
+        (
+            r"benchmark_timeout",
+            r"ssh (?:command|transfer) timed out after",
+            r"benchmark timeout",
+            r"remote cleanup[=: ]+(?:alive|unverified|no_probe)\b",
+            r"remote cleanup (?:alive|unverified|no_probe)\b",
+        ),
+        "Verify the remote benchmark process group is dead from its marker "
+        "directory, boot id and starttime (TERM -> KILL, confirmed cleanup state), "
+        "then inspect the timeout/transport error and stderr tail; retry only "
+        "after cleanup is confirmed and the sparkrun benchmark lock is free.",
+    ),
+    FailureClass(
         "quality_transport_error",
         (
             r"transport/HTTP error",

@@ -2245,6 +2245,33 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertNotIn("0 drained", page)
         self.assertNotIn("Include drained", page)
 
+    def test_receipt_card_renders_timeout_summary_from_terminal_throughput(self) -> None:
+        from autofactory.webdjango import cards
+
+        card = cards.receipt_card(
+            {
+                "id": "rcpt-timeout-ui",
+                "item_id": "item-1",
+                "recipe_path": "recipes/qwen4/arm.yaml",
+                "hosts": ["node-31"],
+                "measured": False,
+                "boot_verdict": "healthy",
+                "oom_verdict": "clean",
+                "throughput": {
+                    "ok": False,
+                    "timed_out": True,
+                    "terminal": True,
+                    "transport_error": "ssh command timed out after 4800.0s",
+                    "remote_cleanup_state": "alive",
+                    "detail": "benchmark timeout; remote cleanup alive",
+                },
+            }
+        )
+        timeout = [row for row in card["summary"] if row["label"] == "Timeout"]
+        self.assertEqual(len(timeout), 1)
+        self.assertIn("remote cleanup alive", timeout[0]["text"])
+        self.assertIn("timed out", timeout[0]["text"])
+
     def test_no_board_page_uses_retired_pr_wording(self) -> None:
         pages = (
             "/board/",
