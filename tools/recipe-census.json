@@ -2341,7 +2341,7 @@
     "vllm"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/media/zz-inworld-voice-isolator-gpu-script.yaml",
+   "shipped_path": "recipes/media/inworld-voice-isolator-gpu-script.yaml",
    "sizes": [
     "64.0M"
    ]
@@ -4136,6 +4136,34 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "voice-isolator",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "Apache-2.0",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "inworld/voice-isolator",
+   "model_dtype": "fp32",
+   "model_params": "64.0M",
+   "model_revision": "9b0285b3fe8403aa8e2f1dbb2165a80a4294c970",
+   "path": "recipes/media/inworld-voice-isolator-gpu-script.yaml",
+   "quant": "fp32",
+   "runtime": "vllm",
+   "served": "inworld/voice-isolator",
+   "status": "shipped",
+   "tags": [
+    "media",
+    "audio",
+    "voice-isolation",
+    "denoising",
+    "streaming"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/remsky/kokoro-fastapi-cpu@sha256:f54c5960c2b9387f6349080a9944f8bc7e8cdb98a4ef9238cb0b0f9ff9795f44",
    "draft_model": "",
    "eval_only": false,
@@ -4510,35 +4538,6 @@
     "multimodal",
     "moe",
     "nvfp4"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "voice-isolator",
-   "kv_dtype": "",
-   "lane": "media",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "inworld/voice-isolator",
-   "model_dtype": "fp32",
-   "model_params": "64.0M",
-   "model_revision": "9b0285b3fe8403aa8e2f1dbb2165a80a4294c970",
-   "path": "recipes/media/zz-inworld-voice-isolator-gpu-script.yaml",
-   "quant": "fp32",
-   "runtime": "vllm",
-   "served": "inworld/voice-isolator",
-   "status": "shipped",
-   "tags": [
-    "media",
-    "audio",
-    "voice-isolation",
-    "denoising",
-    "streaming",
-    "draft"
    ]
   },
   {
@@ -10434,6 +10433,6 @@
    ]
   }
  ],
- "source_commit": "f9e7ad277cd0bddae4cfa16728059b5715934b55",
+ "source_commit": "649c5d90000955cb59ab2f341bf0e2a278544588",
  "version": 1
 }
