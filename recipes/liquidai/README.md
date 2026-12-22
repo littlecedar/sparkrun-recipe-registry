@@ -178,13 +178,14 @@ cell of 0 on the first boot is a **parser** question before it is a model questi
 serve log's template/tool lines, then add a parser flag only if the engine lists one for this
 template. Receipts belong in `~/benchmarks/liquidai-<date>/`.
 
-## Control arm — `zz-liquidai-lfm3-1.7b-base-f16-llamacpp` (control; 2026-11-07 local-conversion boot)
+## Control arm — `zz-liquidai-lfm3-1.7b-base-f16-llamacpp` (control; second boot 2026-12-22, local-conversion cells 2026-11-07)
 
 The fine-tune control for this lane's LFM3 instruct pair: `LiquidAI/LFM3-1.7B-Base`, the same
 tokenizer and conv+attention body without instruction training. It is retained as the lane's
 explicit unpromoted control (`zz-`) while the treated pair is live, and retires with the treated
-pair rather than being promoted. The pinned public-mirror arm keeps `zz-` until its confirming
-second boot reproduces the cells. Recipe [`zz-liquidai-lfm3-1.7b-base-f16-llamacpp.yaml`](zz-liquidai-lfm3-1.7b-base-f16-llamacpp.yaml).
+pair rather than being promoted. The pinned public-mirror arm ran its confirming second boot on
+2026-12-22 (healthy, teardown-clean, OOM-clean, working pin unchanged) and stays `zz-`/unpromoted.
+Recipe [`zz-liquidai-lfm3-1.7b-base-f16-llamacpp.yaml`](zz-liquidai-lfm3-1.7b-base-f16-llamacpp.yaml).
 
 **Why an F16 GGUF and not a vendor mirror.** No first-party base GGUF exists —
 `LiquidAI/LFM3-1.7B-GGUF` carries the *instruct* weights only (BF16/F16/NVFP4/Q4_K_M/Q5_K_M/Q6_K/Q8_0/
@@ -241,14 +242,31 @@ python3 raw-ladder.py     # repeat at c=1 n=5 and quote medians, never one sampl
 absence of a template, not the model. `tools/run-arm.sh` should not drive this arm either: its generic
 branch runs the chat ladder and the standard suite, both of which address `/v1/chat/completions`.
 
+**Second boot (2026-12-22, node-30, receipt `rcpt-ba0da5a19c5b`, task
+`sparkrun_5b7c571477b2f4cc_f0d18ccc1a14`) — pinned public mirror.** The verification boot of the
+pinned recipe (same `model`/`model_revision`/container digest, `parallel: 10` at `ctx_size: 32768`,
+raw completions only) loaded
+`mradermacher/LFM3-1.7B-Base-GGUF` snapshot `d38a4ad4d8c96fe96100848c5bc0cc058c4f298b`
+(`LFM3-1.7B-Base.f16.gguf`), reported `n_slots = 10, n_ctx_slot = 32768, kv_unified = 'true'`,
+and listened on `http://0.0.0.0:8000`. Boot verdict **healthy**, teardown **clean**, OOM verdict
+**clean**, TTR 13.5 s. Serve log harvested at
+`run-e300c695e7a1/serve-live-node-30-sparkrun_5b7c571477b2f4cc_f0d18ccc1a14_solo.log`;
+receipt path `~/benchmarks/liquidai-20261222/zz-liquidai-lfm3-1.7b-base-f16-llamacpp/`.
+
+**Acceptance cell (tied to `rcpt-ba0da5a19c5b`):**
+
+| cell | result |
+|---|---|
+| boot health (pinned mirror) | healthy — pinned snapshot loaded, 10 slots at 32,768 ctx, `/v1/models` ready |
+| teardown / oom | clean / clean, TTR 13.5 s |
+| raw-completion c1/c10 pp/tg | not captured in this receipt (readiness probe only, prompt eval 11 tokens); the 2026-11-07 cells below are the earlier local conversion and are not reproduced for the pinned mirror |
+
 **Measurement (2026-11-07, `.30`, task `sparkrun_8570e971ede06a8c_1bf4b73daabb`) — earlier local
 conversion, not the pinned mirror.** First boot, `raw-ladder.py` against the live serve, medians of
 five runs per cell, `cache_prompt: false`. These cells came from the earlier 3,466,613,856 B local
-conversion (`7bca5038…`); the pinned public mirror `mradermacher/LFM3-1.7B-Base-GGUF@d38a4ad4…` is
-a distinct artifact and has not been booted. Its confirming second boot is requested on 2026-12-22
-and its receipt belongs at `~/benchmarks/liquidai-20261222/zz-liquidai-lfm3-1.7b-base-f16-llamacpp/`
-(raw-completion c1/c10 ladder, five samples per cell, `cache_prompt: false`); the cells below are
-historical until that receipt replaces them:
+conversion (`7bca5038…`), not the pinned public mirror
+`mradermacher/LFM3-1.7B-Base-GGUF@d38a4ad4…`; they remain labelled as historical local-conversion
+cells:
 
 | cell | pp t/s | tg t/s |
 |---|---:|---:|
@@ -264,7 +282,7 @@ tool batteries speak chat and would score a missing template. Receipt
 claimed from these numbers alone: the instruct arms were measured under `llama-benchy`'s depth-0
 shape, and a base decoder's `tg` over a filler prompt is not the same measurement.
 
-**Launch (verification boot requested 2026-12-22):**
+**Launch (second boot confirmed 2026-12-22):**
 
 ```bash
 sparkrun run recipes/liquidai/zz-liquidai-lfm3-1.7b-base-f16-llamacpp.yaml -H <node> --cluster WOPR
