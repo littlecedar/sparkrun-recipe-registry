@@ -2197,6 +2197,116 @@ class SupportPipelineTests(unittest.TestCase):
         updated = self.db.get_item(item.id)
         self.assertEqual((updated.stage, updated.status), (Stage.DONE, ItemStatus.DONE))
 
+    def test_repair_verifying_defers_while_checks_are_pending(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            spec={"merge_fix": {"pr_number": 43, "head_sha": "a" * 40}},
+        )
+        pending = {
+            "state": "OPEN",
+            "url": "https://github.com/littlecedar/sparkrun-recipe-registry/pull/43",
+            "headRefOid": "b" * 40,
+            "statusCheckRollup": [{"name": "gate", "status": "IN_PROGRESS"}],
+        }
+        payload = {
+            "verdict": "inconclusive",
+            "checks": [{"name": "gate", "result": "pending", "evidence": "running"}],
+            "reason": "the gate is still running",
+        }
+        omp = OmpRunner(omp_bin="/bin/true")
+        with mock.patch.object(
+            OmpRunner,
+            "run_stage",
+            return_value=OmpRunResult(
+                ok=True, stage="verifying", returncode=0, payload=payload
+            ),
+        ) as run_stage, mock.patch(
+            "autofactory.pipeline.support.probe_pr_state", return_value=pending
+        ), mock.patch(
+            "autofactory.pipeline.support.repair_supersession", return_value=None
+        ):
+            res = run_support_stage(
+                self.db,
+                cfg,
+                omp,
+                item,
+                repo_dir=Path(cfg.app.paths.repo_dir),
+                receipts_root=self.tmp / "state" / "receipts",
+                transcript_dir=self.tmp / "state" / "sessions" / "support",
+            )
+        self.assertEqual(run_stage.call_count, 3)
+        self.assertTrue(res.ok, res.error)
+        self.assertTrue(res.deferred)
+        self.assertEqual(res.exec_status, "deferred")
+        self.assertIn("pending", res.detail)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        self.assertGreater(updated.next_retry_at, time.time())
+        runs = self.db.list_stage_runs(item_id=item.id)
+        self.assertEqual(runs[-1].status, "deferred")
+        self.assertEqual(runs[-1].error_class, "repair_checks_pending")
+        self.assertEqual(
+            [
+                event.event_type
+                for event in self.db.list_recent_events(
+                    entity_type="item", entity_id=item.id
+                )
+                if event.event_type == "resolver.escalated"
+            ],
+            [],
+        )
+
+    def test_repair_verifying_red_checks_do_not_defer(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            spec={"merge_fix": {"pr_number": 44, "head_sha": "a" * 40}},
+        )
+        red = {
+            "state": "OPEN",
+            "url": "https://github.com/littlecedar/sparkrun-recipe-registry/pull/44",
+            "headRefOid": "b" * 40,
+            "statusCheckRollup": [
+                {"name": "gate", "status": "COMPLETED", "conclusion": "FAILURE"}
+            ],
+        }
+        payload = {
+            "verdict": "inconclusive",
+            "checks": [{"name": "gate", "result": "red", "evidence": "failed"}],
+            "reason": "the gate failed",
+        }
+        omp = OmpRunner(omp_bin="/bin/true")
+        with mock.patch.object(
+            OmpRunner,
+            "run_stage",
+            return_value=OmpRunResult(
+                ok=True, stage="verifying", returncode=0, payload=payload
+            ),
+        ), mock.patch(
+            "autofactory.pipeline.support.probe_pr_state", return_value=red
+        ), mock.patch(
+            "autofactory.pipeline.support.repair_supersession", return_value=None
+        ):
+            res = run_support_stage(
+                self.db,
+                cfg,
+                omp,
+                item,
+                repo_dir=Path(cfg.app.paths.repo_dir),
+                receipts_root=self.tmp / "state" / "receipts",
+                transcript_dir=self.tmp / "state" / "sessions" / "support",
+            )
+        self.assertFalse(res.deferred)
+        self.assertIsNotNone(res.gate)
+        self.assertEqual(len(self.db.list_gates(item_id=item.id)), 1)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+
     def test_closed_repair_pr_retires_without_a_verifying_turn(self) -> None:
         cfg = _cfg(self.tmp)
         item = self._running(
