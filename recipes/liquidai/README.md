@@ -154,8 +154,8 @@ build carries; a d1 arm alone covers the endpoint and head-semantics question th
 then extends with audio (§[zz-liquidai-d1-omni-2b-q8-systemone-llamacpp](#zz-liquidai-d1-omni-2b-q8-systemone-llamacpp)).
 
 **The fleet-smoke vehicle** is [`zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml`](zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml):
-a cheap boot check for every `littlecedar-llamacpp` rebuild over the Omarchy LoRA kit, not a lane
-arm. Its 2026-12-13 digest re-resolution is recorded in the footnotes below.
+a cheap boot check for every `littlecedar-llamacpp` rebuild, not a lane arm. Its contract and
+2026-12-13 digest re-resolution are recorded in §Fleet-smoke vehicle and the footnotes below.
 
 **Engine routes (2026-11-07 survey).** llama.cpp is the only LFM3-capable *pinned* engine this
 registry holds: the `upstream-b80ec40` image carries `LLM_ARCH_LFM3` and covers the whole
@@ -177,6 +177,42 @@ arms need the media lane's `Cactus-Compute/whistle` WER chain (§Instruments).
 cell of 0 on the first boot is a **parser** question before it is a model question: check the
 serve log's template/tool lines, then add a parser flag only if the engine lists one for this
 template. Receipts belong in `~/benchmarks/liquidai-<date>/`.
+
+## Fleet-smoke vehicle — zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp
+
+[`zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml`](zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml) is a
+standing cheap boot check for every `littlecedar-llamacpp` image rebuild. It is **not a lane arm**:
+it has no ladder or suite cells of its own, is never promoted customer-facing, and stays `zz-`. It
+reuses `openmodelkit/LFM3-1.7B-Q4_K_M-llamacpp-OMK` at
+`model_revision: fc7c656b72f4984b0745849fafbaae8606e917f2` (1.10 GB), boots on one DGX Spark
+(`min_nodes: 1`, `max_nodes: 1`), and exists only to prove the new image's loader, chat template
+and `/v1/chat/completions` serve line.
+
+**Trigger — the next `littlecedar-llamacpp` rebuild.** The `build-upstream` leg of
+[`.github/workflows/llamacpp-engine.yml`](../../.github/workflows/llamacpp-engine.yml) runs on its
+weekly Monday schedule, on a push touching `recipes/explore/Dockerfile.llamacpp-upstream` or the
+workflow on an `autofactory/**` branch, and on `workflow_dispatch`. It publishes
+`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-<short>-<YYYYMMDD>`; each such rebuild is the
+vehicle's cue.
+
+**Re-pin contract.** Resolve the new tag's digest, then set the recipe's `container:` line to
+`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-<short>-<YYYYMMDD>@sha256:<digest>`. It is
+currently pinned to
+`upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b`.
+Keep `entrypoint: ""` and the explicit `llama-server` command unchanged. The 2026-12-13 digest
+re-resolution footnote below records the prior `upstream-b80ec40` tag move; the
+[`recipes/explore/README.md`](../explore/README.md) move note records the 2026-12-16 move of this
+vehicle into the Liquid AI lane.
+
+**Acceptance check.** Validate the recipe and boot it on one DGX Spark:
+
+```bash
+HOME="$PWD/.local/sparkrun-home" sparkrun recipe validate --json recipes/liquidai/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml
+```
+
+Then send one `POST /v1/chat/completions` request against the served model. A non-empty completion
+plus a recorded boot receipt decides that the image serves; any validation, boot or completion
+failure keeps or reverts the recipe to the previous digest.
 
 ## Control arm — `zz-liquidai-lfm3-1.7b-base-f16-llamacpp` (control; second boot 2026-12-22, local-conversion cells 2026-11-07)
 
