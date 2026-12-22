@@ -524,6 +524,84 @@ class WaitDeadlineTests(unittest.TestCase):
         self.assertIs(self.db.get_item(job.id).status, ItemStatus.BLOCKED)
         self.assertEqual(self.db.list_gates(item_id=job.id), [])
 
+    def test_blocked_merge_job_skips_only_while_its_resolver_case_is_live(self) -> None:
+        case = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Resolver case",
+            item_id="item-resolver-live",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            spec={
+                "resolver_case": {
+                    "key": "merge_queue:example/repo:43:abc",
+                    "family": "merge_queue_ejection",
+                    "state": "new",
+                }
+            },
+            actor="test",
+        )
+        job = self.db.create_item(
+            kind=ItemKind.MERGE_PR,
+            title="Merge PR #43",
+            item_id="item-merge-pr-43",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            pr_url="https://github.com/example/repo/pull/43",
+            pr_branch="autofactory/owner-43",
+            spec={
+                "merge": {
+                    "pr_number": 43,
+                    "pr_url": "https://github.com/example/repo/pull/43",
+                    "blocked_reason": "PR #43 left the merge queue (lost)",
+                    "queue_resolver_case": case.id,
+                    "queue_state": "exhausted",
+                }
+            },
+        )
+        blocked = self.db.transition_item(
+            job.id,
+            to_status=ItemStatus.BLOCKED,
+            actor="test",
+            updates={
+                "spec": {
+                    "merge": {
+                        **job.spec["merge"],
+                        "state": "blocked",
+                    }
+                }
+            },
+        )
+        self._stamp(blocked.id, 5 * 3600)
+        skipped = waits.sweep(self.db, T0, "test", repo_dir=Path("/tmp"))
+        self.assertEqual(skipped["resolved"], [])
+        self.assertIs(self.db.get_item(job.id).status, ItemStatus.BLOCKED)
+
+        # A retired case no longer owns the marker; the expired wait escalates
+        # to the owner instead of auto-closing a non-conflict PR.
+        self.db.transition_item(
+            case.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+            reason="case retired",
+        )
+        closed: list[int] = []
+        with mock.patch(
+            "autofactory.scheduler._close_pull_request",
+            side_effect=lambda n, c, **_: closed.append(n),
+        ):
+            report = waits.sweep(self.db, T0, "test", repo_dir=Path("/tmp"))
+        self.assertEqual(len(report["resolved"]), 1)
+        self.assertEqual(report["resolved"][0]["outcome"], "escalate")
+        self.assertEqual(report["resolved"][0]["reason"], "wait_deadline_alert")
+        self.assertEqual(closed, [])
+        self.assertIs(self.db.get_item(job.id).status, ItemStatus.BLOCKED)
+        gates = self.db.list_gates(item_id=job.id, gate_type=GateType.FAILURE_TRIAGE)
+        self.assertEqual(len(gates), 1)
+
     def test_file_and_default_over_ceiling_clamped_unless_operator_override(self) -> None:
         path = Path(self._td.name) / "budget.json"
         store = BudgetStore(path)

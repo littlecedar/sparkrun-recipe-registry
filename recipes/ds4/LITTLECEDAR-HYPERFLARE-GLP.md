@@ -195,12 +195,13 @@ Key properties:
 The serving image is built by
 [`Dockerfile.flare-dsv41-weightless`](Dockerfile.flare-dsv41-weightless) and
 pinned in the recipe as
-`ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc`.
+`ghcr.io/littlecedar/littlecedar-flare@sha256:38a80af915b6f6dd0d41651875d6743b942c656cfbd7a00d60a0f0f81eddde47`.
 
 - **Single Rust 1.94.1 build stage.** The image compiles two binaries:
   - `/usr/local/bin/flare` — the Hyperflare serving runtime built from
-    `littlecedar/hyperflare-inference@d1010f77395f66ada1de0c38daf23875c30b6568`
-    (see [Hyperflare-Inference fork](#hyperflare-inference-fork)).
+    `littlecedar/hyperflare-inference@acc2dca502a86baaba1d8b0618c3fa0b49cacf47`
+    (upstream v0.7.9 `1eb3ad45` plus the four fork preparation commits; see
+    [Hyperflare-Inference fork](#hyperflare-inference-fork)).
   - `/usr/local/bin/flare-glp-proxy` — the model-alias proxy from
     [`flare-glp-proxy/`](flare-glp-proxy/).
 - **Minimal arm64 runtime image.** Debian Trixie slim with `libibverbs1`,
@@ -212,7 +213,7 @@ pinned in the recipe as
   fork commit, compiles `flare-cli` and the proxy, runs the proxy release tests,
   and gates the result on `--prestaged` parsing, `--steered-alpha`, dynamic
   linking, and arm64 RDMA provider checks. The image is published as
-  `ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias`;
+  `ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-acc2dca5-thinking-alias`;
   the recipe pins the immutable digest above.
 
 The prepared core is the published Hugging Face repository
@@ -429,7 +430,7 @@ Key settings in
 |:--|:--|:--|
 | `model` / `model_revision` | `deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaa...` | Selects the runtime-cache leaf and served metadata; the top-level checkpoint is not the served package. Changing it moves `/cache/runtime` and orphans trust/plugin state. |
 | `flare_glp.source` | littlecedar core @ `94496e4a...`, publisher `littlecedar` / `Little Cedar Group` | Published prepared core and production trust identity |
-| `container` | `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a...` | Public arm64 serving image digest |
+| `container` | `ghcr.io/littlecedar/littlecedar-flare@sha256:38a80af9...` | Public arm64 serving image digest (Hyperflare-Inference v0.7.9 + fork preparation commits) |
 | `runtime` / `executor` | `flare-glp` / `flare-glp-docker` | Structured runtime and coordinated teardown; the recipe-level executor overrides cluster `docker` |
 | `min_nodes` / `max_nodes` | `4` / `4` | One TP rank per GB10 host |
 | `distribution_config.models.entries` | littlecedar core @ `94496e4a...`, GLP repo @ `6f87d6a0...` | Pulls missing gated snapshots into the HF cache and reuses complete ones; prevents fallback to the top-level checkpoint. Containers are omitted, so sparkrun distributes the pinned image digest by default. The WOPR cluster profile leaves per-launch model distribution to the shared BeeGFS cache, which already holds the snapshots. |
@@ -442,7 +443,7 @@ Key settings in
 | `defaults.max_num_seqs` | `16` | Passed as `--max-concurrency`; scheduler concurrency/KV slot cap |
 | `defaults.kv_cache_limit` | `8388608` (default); `10485760` (`-debloat-safe`) | Passed as `--kv-cache-limit`; default 8,388,608 tokens = 65,536 KV pages for desktop-full hosts; `-debloat-safe` keeps the 10,485,760-token cap (81,920 KV pages nominal), where the 2026-12-21 production boot (before `memory_limit`) self-limited to 81,009 pages (10,369,152 tokens) `limited by memory` |
 | `defaults.memory_limit` | `"-7.9GiB"` | Passed as `--memory-limit=-7.9GiB`; explicit Flare host reserve replaces the implicit 8.1469 GiB reserve + 64 MiB headroom, freeing ~252.8 MiB to cover the 84-92 MiB KV shortfall and admit nominal 81,920 pages (10,485,760 tokens) at the `-debloat-safe` cap; not yet re-booted at this reserve |
-| `defaults.embedding_table_storage` | `disk` | Engram stays disk-backed; plugin also accepts `ram`/`hybrid` with conflict checks, but the recipe stays on disk because hybrid promotion exceeds safe headroom |
+| `defaults.embedding_table_storage` | `disk` | Engram stays disk-backed; plugin accepts `disk`/`ram` with conflict checks (upstream v0.7.9 removed the `hybrid` selector and folds whole-table promotion into `disk`), but the recipe stays on disk because table promotion exceeds safe headroom |
 | `defaults.embedding_table_cache_size` | `16GiB` (default); `20GiB` (`-debloat-safe`) | Desktop-full host safe default; `-debloat-safe` keeps the 20 GiB size selected from the deterministic fixed-prompt profile in [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md) |
 | `defaults.embedding_table_resident_scales` | `true` | Pins Engram scales in host RAM per rank; requires disk storage |
 | `defaults.embedding_table_workers` | `1` | Disk read worker count retained after the RAM A/B sweep in [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md#retained-settings-and-decision) |
@@ -459,12 +460,13 @@ Key settings in
 
 ## Changes from baseline Hyperflare-Inference
 
-Baseline here means upstream `NVIDIA/hyperflare-inference` at its main commit
-`cfc388f6` plus upstream recipes. The littlecedar stack changes these areas:
+Baseline here means upstream `NVIDIA/hyperflare-inference` at release
+`v0.7.9` (`1eb3ad45`) plus upstream recipes. The littlecedar stack changes these
+areas:
 
 | Area | Baseline Hyperflare-Inference | Little Cedar Hyperflare-GLP stack | Evidence |
 |:--|:--|:--|:--|
-| Serving runtime | Stock `flare`/Helios serving one prepared core | Same Flare/Helios serving code, compiled from the littlecedar fork pin `d1010f77`; the fork delta is in Ignition preparation only | [`Dockerfile.flare-dsv41-weightless`](Dockerfile.flare-dsv41-weightless); littlecedar fork commits below |
+| Serving runtime | Stock `flare`/Helios serving one prepared core | Same Flare/Helios serving code, compiled from the littlecedar fork pin `acc2dca5` (v0.7.9 + four preparation commits); the fork delta is in Ignition preparation only | [`Dockerfile.flare-dsv41-weightless`](Dockerfile.flare-dsv41-weightless); littlecedar fork commits below |
 | Model preparation | Upstream DeepSeek V4.1 preparation without GLP v3 | GLP v3 GGUF loader, projective steering contract, hyper-connection fold + attention writer wiring, baked directions in exported core | `littlecedar/hyperflare-recipes` fork @ `f6d78680` |
 | Model presentation | One served model name | `flare-glp-proxy` presents unsteered and steered aliases from one core; injects `core_parameters.steering_scale` and rewrites responses | [`flare-glp-proxy/`](flare-glp-proxy/) |
 | Sparkrun integration | `sparkrun-flare` runtime/executor; `command:` launch wrappers | `flare-glp` runtime plugin + `flare-glp-docker` executor: structured flags, rank-0 supervisor, published-source hardlink staging, coordinated teardown | [`plugins/flare_glp_runtime.py`](../../plugins/flare_glp_runtime.py); commits `a8797a5f`, `22971bb7` |
@@ -480,21 +482,21 @@ runtime/executor.
 
 ### Hyperflare-Inference fork
 
-`littlecedar/hyperflare-inference` branch
-`bugfix/ignition-shared-fs-checkpoint-source` at
-`d1010f77395f66ada1de0c38daf23875c30b6568` is four commits ahead of upstream
-`NVIDIA/hyperflare-inference` main `cfc388f6` (2026-12-17):
+`littlecedar/hyperflare-inference` branch `repin/v0.7.9-prep` at
+`acc2dca502a86baaba1d8b0618c3fa0b49cacf47` is four commits ahead of upstream
+`NVIDIA/hyperflare-inference` tag `v0.7.9` (`1eb3ad45`), rebased 2026-12-22:
 
 | Commit | Change | Why it exists |
 |:--|:--|:--|
-| `bc9856e7ecb007d833ab2d2e77b4a72ec0244c8f` | Open checkpoint sources `O_DIRECT` when accepted; cache resolved snapshot paths; reduce duplicate per-read validation | Mixed buffered `RootSource` and direct `b12x` opens on BeeGFS returned errno 121; symlink re-resolution on every read was expensive |
-| `6a22bbde38a4374cab076c641a9bd2744d4bdeb2` | Open only `.safetensors` checkpoint files `O_DIRECT`; keep metadata files buffered; align header inspection with direct fallback | Prevents metadata reads such as `model.safetensors.index.json` from failing with errno 121 while direct descriptors remain open |
-| `3c3e0e5e6fc36bc1a22022eb1e183d39897259d7` | Per-reader-thread aligned scratch and one-window bounded `preadv`; single post-read source validation | Removes the shared 64 KiB scratch lock serializing concurrent checkpoint reads on BeeGFS |
-| `d1010f77395f66ada1de0c38daf23875c30b6568` | Include indexed selector-handle attributes in `unbacked_sources` for AOT `aot_forward` | Shared packed-speculative stage templates guard on `selector_handles[0]`; warming a shared stage for the next layer failed with a Dynamo guard error |
+| `cbd404911e3d481ec6fedbcba7faf925e89f6af2` | Open checkpoint sources `O_DIRECT` when accepted; cache resolved snapshot paths; reduce duplicate per-read validation | Mixed buffered `RootSource` and direct `b12x` opens on BeeGFS returned errno 121; symlink re-resolution on every read was expensive |
+| `762a632377176e6f52e59c51762fbb7e4521dc2e` | Open only `.safetensors` checkpoint files `O_DIRECT`; keep metadata files buffered; align header inspection with direct fallback | Prevents metadata reads such as `model.safetensors.index.json` from failing with errno 121 while direct descriptors remain open |
+| `1cb573710d9e36a51e131b80c9df4664dc2efb17` | Per-reader-thread aligned scratch and one-window bounded `preadv`; single post-read source validation | Removes the shared 64 KiB scratch lock serializing concurrent checkpoint reads on BeeGFS |
+| `acc2dca502a86baaba1d8b0618c3fa0b49cacf47` | Include indexed selector-handle attributes in `unbacked_sources` for AOT `aot_forward` | Shared packed-speculative stage templates guard on `selector_handles[0]`; warming a shared stage for the next layer failed with a Dynamo guard error |
 
 All four commits touch Ignition preparation (`ignition/preparation/` and its
-tests), not the Flare/Helios serving crates. The serving image's config label
-records `FLARE_REF=d1010f77395f66ada1de0c38daf23875c30b6568`.
+tests), not the Flare/Helios serving crates; they cherry-pick cleanly onto
+v0.7.9. The serving image's config label records
+`FLARE_REF=acc2dca502a86baaba1d8b0618c3fa0b49cacf47`.
 
 ### Hyperflare-recipes fork
 
@@ -595,21 +597,21 @@ control or received an invalid-request error.
 ```mermaid
 flowchart LR
   subgraph Upstream["Upstream baseline"]
-    HFI["NVIDIA/hyperflare-inference<br/>upstream/main cfc388f6<br/>v0.7.5-10-gcfc388f6<br/>Apache-2.0"]
+    HFI["NVIDIA/hyperflare-inference<br/>v0.7.9 1eb3ad45<br/>Apache-2.0"]
     HFR["local-inference-lab/hyperflare-recipes<br/>upstream/main ba577682<br/>Apache-2.0"]
     CKPT["deepseek-ai/DeepSeek-V4.1-Flash-1214<br/>@1589ebaad349c28fa53ee02584ff0b48c1728522<br/>MIT"]
     GLPPUB["msuiche/DeepSeek-V4.1-Flash-1214-<br/>msuiche-cyber-GLP-L40<br/>@6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2<br/>MIT, gated auto"]
   end
 
   subgraph Forks["Little Cedar forks"]
-    LFI["littlecedar/hyperflare-inference<br/>branch bugfix/ignition-shared-fs-checkpoint-source<br/>@d1010f77 (4 commits ahead)<br/>v0.7.5-14-gd1010f77"]
+    LFI["littlecedar/hyperflare-inference<br/>branch repin/v0.7.9-prep<br/>@acc2dca5 (4 commits ahead)<br/>v0.7.9-4-gacc2dca5"]
     LFR["littlecedar/hyperflare-recipes<br/>branch feature/glp-steering-deepseek<br/>@f6d78680 (4 commits ahead)"]
   end
 
   subgraph Images["Registry build artifacts"]
-    PREP["Dockerfile.flare-dsv41-weightless-prepare<br/>local-only tag littlecedar-flare-prepare:dsv41-weightless-a0df39ba"]
-    SERVE["Dockerfile.flare-dsv41-weightless<br/>Rust 1.94.1 arm64<br/>tag littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias"]
-    IMG["ghcr.io/littlecedar/littlecedar-flare<br/>@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc"]
+    PREP["Dockerfile.flare-dsv41-weightless-prepare<br/>local-only tag littlecedar-flare-prepare:dsv41-weightless-acc2dca5"]
+    SERVE["Dockerfile.flare-dsv41-weightless<br/>Rust 1.94.1 arm64<br/>tag littlecedar-flare:dsv41-weightless-acc2dca5-thinking-alias"]
+    IMG["ghcr.io/littlecedar/littlecedar-flare<br/>@sha256:38a80af915b6f6dd0d41651875d6743b942c656cfbd7a00d60a0f0f81eddde47"]
     EXPORT["export-flare-dsv41-weightless-core.sh<br/>ignition export/join + flare inspect"]
     SIGN["publish-flare-dsv41-weightless-hf.sh<br/>ignition sign + HfApi upload"]
   end
@@ -636,21 +638,23 @@ flowchart LR
 ```
 
 The following pins were verified in the repository, in local checkouts of the
-two forks, and against public Hugging Face and GHCR metadata on 2026-12-21.
-Commit IDs and digests are the authority; prose names are labels.
+two forks, and against public Hugging Face and GHCR metadata on 2026-12-21;
+the serving-image re-pin to Hyperflare-Inference v0.7.9 was verified against
+GHCR metadata on 2026-12-22. Commit IDs and digests are the authority; prose
+names are labels.
 
 | Component | Source and pin | Artifact / digest | Notes and sources |
 |:--|:--|:--|:--|
-| Hyperflare-Inference upstream | `NVIDIA/hyperflare-inference`, `upstream/main` `cfc388f6ec8be98238366534eff97c9d36b358c0` (`v0.7.5-10-gcfc388f6`, 2026-12-17) | Baseline source tree | Apache-2.0; local checkout reports default branch `main`; GitHub API confirms `NVIDIA/hyperflare-inference` |
-| Hyperflare-Inference fork | `littlecedar/hyperflare-inference`, branch `bugfix/ignition-shared-fs-checkpoint-source`, commit `d1010f77395f66ada1de0c38daf23875c30b6568` (`v0.7.5-14-gd1010f77`, 2026-12-17) | Built into `flare` in the serving image; `FLARE_REF` label on the image config is `d1010f77...` | Four commits ahead of upstream main; Apache-2.0; see [Hyperflare-Inference fork](#hyperflare-inference-fork) |
+| Hyperflare-Inference upstream | `NVIDIA/hyperflare-inference`, tag `v0.7.9`, commit `1eb3ad4557466162a463270542217440d2ac24da` | Baseline source tree | Apache-2.0; GitHub API confirms `NVIDIA/hyperflare-inference` |
+| Hyperflare-Inference fork | `littlecedar/hyperflare-inference`, branch `repin/v0.7.9-prep`, commit `acc2dca502a86baaba1d8b0618c3fa0b49cacf47` (`v0.7.9-4-gacc2dca5`) | Built into `flare` in the serving image; `FLARE_REF` label on the image config is `acc2dca5...` | Four commits ahead of upstream v0.7.9; Apache-2.0; see [Hyperflare-Inference fork](#hyperflare-inference-fork) |
 | Hyperflare-recipes upstream | `local-inference-lab/hyperflare-recipes`, base `ba5776820a0dca643d7e05670f39bd5b9db4b3a6` | Baseline recipes tree | Apache-2.0; `hyperflare_recipes` source |
 | Hyperflare-recipes fork | `littlecedar/hyperflare-recipes`, branch `feature/glp-steering-deepseek`, commit `f6d786809b1946fd46e8b32193ffb2a7a96b75a2` (2026-12-17) | Built into the local preparation image only | Four commits ahead of base; Apache-2.0; see [Hyperflare-recipes fork](#hyperflare-recipes-fork) |
 | Base model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214`, revision `1589ebaad349c28fa53ee02584ff0b48c1728522` | Source weights for export; also top-level runtime-cache identity selector in the recipe | HF API on 2026-12-21: sha matches revision, `gated: false`, `license:mit`, created 2026-12-12, last modified 2026-12-14; recipe metadata: 552B, mxfp4, 1M context |
 | GLP steering vector | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40`, revision `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`, file `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` | SHA-256 `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633`; HF tree API size 617,664 bytes | HF API on 2026-12-21: sha matches, `gated: auto`, `license:mit`, `base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214`, tags include `weightless`, `control-vector`, `refusal-ablation`; recipe and runbook record GLP-L40 spec-v3, layers 1-30, alpha 1.0. HF repo README returned 401 anonymously, so card text was not re-read for this document. Loader contract is in `hyperflare-recipes` commit `3503c449`; staging and digest verification are in [`mods/glp-vector-stage`](mods/glp-vector-stage/README.md) and the export/publish scripts. |
 | Published serving core | `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless`, revision `94496e4adea3256a4b9f873fb67c5539b202fe20` | Prepared TP=4 GLP core; tree includes `model.safetensors`, `weights/tp4/rank-0..3`, `deployments/gb10-tp4-cluster/`, `README.md` | HF API on 2026-12-21: sha matches, `gated: auto`, `license:mit`, `base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214`, tags include `flare`, `helios`, `gb10`, `sm121`, `glp-steering`; created 2026-12-17, last modified 2026-12-18. Publisher profile in recipe and runbook; trust generated from `flare_glp.source` at serve boot. |
-| Serving image | `Dockerfile.flare-dsv41-weightless`; local build tag `littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias`; repinned by commit `0369c31dba3da734908bf0fd7f8259cd77490196` | `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc` | GHCR manifest/config read on 2026-12-21: single `linux/arm64` image, created 2026-12-18T23:09:45-05:00, config digest `sha256:6159bd7f327c4e01b122e9f144762ec1f42ce4ebfce84d4c35382ea9574d4519`, labels: source `https://github.com/littlecedar/sparkrun-recipe-registry`, description pinning Flare `d1010f77...`, licenses `Apache-2.0 AND AGPL-3.0-or-later`. Built with Rust 1.94.1; contains `flare` and `flare-glp-proxy`, no core/checkpoint/GLP file. |
+| Serving image | `Dockerfile.flare-dsv41-weightless`; local build tag `littlecedar-flare:dsv41-weightless-acc2dca5-thinking-alias` | `ghcr.io/littlecedar/littlecedar-flare@sha256:38a80af915b6f6dd0d41651875d6743b942c656cfbd7a00d60a0f0f81eddde47` | GHCR manifest/config read on 2026-12-22: single `linux/arm64` image, config digest `sha256:cba10f4c610a7ddd5e80dec55c000eda681656fa2175ad764d681b086e81629d`, labels: source `https://github.com/littlecedar/sparkrun-recipe-registry`, description pinning Flare `acc2dca5...`, licenses `Apache-2.0 AND AGPL-3.0-or-later`. Built with Rust 1.94.1; contains `flare` and `flare-glp-proxy`, no core/checkpoint/GLP file. |
 | Model-alias proxy | [`recipes/ds4/flare-glp-proxy`](flare-glp-proxy/) (Rust crate, `AGPL-3.0-or-later`) | Compiled into the serving image as `/usr/local/bin/flare-glp-proxy` | Introduced in commit `22971bb7`; Chat thinking alias normalization in commit `ebaef64b`; image repin in `0369c31d` states it carries the thinking-alias build. The image label records the Flare commit but not a proxy source commit; the proxy-commit association comes from the commit message rather than an image label. |
-| Preparation image | `Dockerfile.flare-dsv41-weightless-prepare`; local tag `littlecedar-flare-prepare:dsv41-weightless-a0df39ba` | Local-only build; no GHCR package declared | Bundles `ignition` with the GLP v3 recipes fork, `flare` for offline `flare inspect`, and `huggingface-hub`; built on arm64 GB10 per runbook |
+| Preparation image | `Dockerfile.flare-dsv41-weightless-prepare`; local tag `littlecedar-flare-prepare:dsv41-weightless-acc2dca5` | Local-only build; no GHCR package declared | Bundles `ignition` with the GLP v3 recipes fork, `flare` for offline `flare inspect`, and `huggingface-hub`; built on arm64 GB10 per runbook |
 | Registry recipe | [`recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml) | Shipped arm (`lcg_favorite`) | Stack introduced in `22971bb7`; migrated to the `flare-glp` runtime plugin in `a8797a5f`; publisher-source and tune changes through `e13896c4` and `5384cf5d`; promoted with 20 GiB cache, 10,485,760-token KV cap and `max_num_seqs: 16` (kept by `-debloat-safe`); default arm uses desktop-full host safe defaults (16 GiB cache, 8,388,608-token KV cap); current pins are in the YAML |
 
 The export and publishing pipeline is scripted in
@@ -712,13 +716,13 @@ Not independently verified here (open items):
   contract. A future check with an accepted account should record the card's
   vector metadata and an independent SHA-256 of the 617,664-byte file.
 - **Proxy build provenance label.** The serving image label pins
-  `FLARE_REF=d1010f77...` but has no proxy source revision label or build
+  `FLARE_REF=acc2dca5...` but has no proxy source revision label or build
   receipt; the proxy-to-image association relies on commit `0369c31d`'s
   message and the image creation timestamp. Adding an image revision label or
   reproducible build metadata on the next image build would make this
   cryptographic rather than documentary.
 - **Preparation image provenance.** The preparation image default
-  `littlecedar-flare-prepare:dsv41-weightless-a0df39ba` is local-only and has no
+  `littlecedar-flare-prepare:dsv41-weightless-acc2dca5` is local-only and has no
   published digest. Reproducing the export requires rebuilding it from the
   pinned Dockerfile/fork inputs on an arm64 host.
 - **Core and vector bytes.** This document did not re-download or byte-hash the
@@ -771,9 +775,9 @@ Not independently verified here (open items):
   [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md),
   [`comparison-1017-1214.md`](comparison-1017-1214.md)
 - Upstream Hyperflare-Inference:
-  <https://github.com/NVIDIA/hyperflare-inference/tree/cfc388f6ec8be98238366534eff97c9d36b358c0>
+  <https://github.com/NVIDIA/hyperflare-inference/tree/1eb3ad4557466162a463270542217440d2ac24da>
 - Little Cedar Hyperflare-Inference fork:
-  <https://github.com/littlecedar/hyperflare-inference/tree/d1010f77395f66ada1de0c38daf23875c30b6568>
+  <https://github.com/littlecedar/hyperflare-inference/tree/acc2dca502a86baaba1d8b0618c3fa0b49cacf47>
 - Little Cedar Hyperflare-recipes fork:
   <https://github.com/littlecedar/hyperflare-recipes/tree/f6d786809b1946fd46e8b32193ffb2a7a96b75a2>
 - Base model:

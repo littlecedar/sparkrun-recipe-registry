@@ -27,9 +27,9 @@ The `flare` image is built with the pinned Hyperflare source and
 ## Architecture
 
 - **Stock Hyperflare runtime (`flare`):** Built from
-  `littlecedar/hyperflare-inference@d1010f77395f66ada1de0c38daf23875c30b6568`
-  (checkpoint source fix for shared filesystems and AOT selector-handle guard
-  fix). The `flare-glp` plugin runs rank 0 on loopback (`127.0.0.1:18000`) with
+  `littlecedar/hyperflare-inference@acc2dca502a86baaba1d8b0618c3fa0b49cacf47`
+  (upstream v0.7.9 plus the fork's checkpoint-source and AOT selector-handle
+  preparation fixes). The `flare-glp` plugin runs rank 0 on loopback (`127.0.0.1:18000`) with
   `--served-model-name deepseek-ai/DeepSeek-V4.1-Flash-1214`; ranks 1–3 join
   rank 0's TCP rendezvous (`rendezvous_port`, default `29800`) over switched
   ConnectX-7 RoCEv2 (`--roce-switch-only`).
@@ -59,7 +59,7 @@ All cluster build and qualification scripts for this lane live in `recipes/ds4/`
 
 | Script / Dockerfile | Purpose |
 |---|---|
-| `Dockerfile.flare-dsv41-weightless` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@d1010f77395f66ada1de0c38daf23875c30b6568`) and `flare-glp-proxy` for arm64 GB10. |
+| `Dockerfile.flare-dsv41-weightless` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@acc2dca502a86baaba1d8b0618c3fa0b49cacf47`) and `flare-glp-proxy` for arm64 GB10. |
 | `Dockerfile.flare-dsv41-weightless-prepare` | arm64 GB10 Ignition preparation and signing image (`ignition` + `littlecedar/hyperflare-recipes` GLP v3 + `flare` + `huggingface-hub`). Supports pinned Git refs (`RECIPES_REF`) or BuildKit `--build-context recipes_local=<dir>`. |
 | `build-flare-dsv41-weightless-images.sh` | Builds serving and/or preparation images on an arm64 DGX Spark, verifies GLP v3 build gates, and pushes or streams images to peer hosts over SSH. |
 | `export-flare-dsv41-weightless-core.sh` | Runs preflight on 4 Sparks, verifies `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` (SHA-256 `8361f1d1...b633`) from the configured HF cache, seeds the shared `0600` `agent.token` and development trust files, runs concurrent 4-rank `ignition export` / `ignition join` (`sparkarena` GB10 TP=4 profile), verifies all 4 ranks with `flare inspect --json`, and optionally stages a local development core copy into `sparkrun`'s model-keyed host runtime cache (`~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077/flare/{core,trust}`, legacy path; use `--no-stage` for published-source serving). |
@@ -93,13 +93,14 @@ All cluster build and qualification scripts for this lane live in `recipes/ds4/`
    ```
 
 The defaults pin
-`littlecedar/hyperflare-inference@d1010f77395f66ada1de0c38daf23875c30b6568`
-for the shared-filesystem checkpoint source fix and the AOT selector-handle
-guard fix. Both `build-flare-dsv41-weightless.sh`
+`littlecedar/hyperflare-inference@acc2dca502a86baaba1d8b0618c3fa0b49cacf47`
+(upstream v0.7.9 `1eb3ad45` plus the shared-filesystem checkpoint-source and
+AOT selector-handle preparation fixes). Both `build-flare-dsv41-weightless.sh`
 and `build-flare-dsv41-weightless-images.sh` accept `--flare-repo URL` and
 `--flare-ref REF`, and the top-level driver forwards them to the image builder.
-Once the fix lands upstream, steer a build with
-`--flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main`.
+Steer a build at another ref with
+`--flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main`
+(the fork preparation fixes are not upstream yet).
 
 ## Structured recipe defaults
 
@@ -116,7 +117,7 @@ weightless recipe sets them explicitly):
 | `rendezvous_port` | `29800` | Rank-0 TCP rendezvous port |
 | `offline` / `prestaged` | `false` | Pass `--offline` / `--prestaged` to every rank |
 | `roce_switch_only` | `false` | Pass `--roce-switch-only` for switched CX7 fabrics |
-| `embedding_table_storage` / `embedding_table_cache_size` | unset / unset | Engram storage (`disk`, `ram`, or `hybrid`) and host RAM cache size (`hybrid` promotes complete `(layer, event)` tables in ascending layer order while they fit the budget) |
+| `embedding_table_storage` / `embedding_table_cache_size` | unset / unset | Engram storage (`disk` or `ram`) and host RAM cache size (`disk` promotes complete `(layer, event)` tables in ascending layer order while they fit the budget; upstream v0.7.9 removed the separate `hybrid` selector) |
 | `embedding_table_resident_scales` / `embedding_table_workers` | unset / unset | Pin Engram scales in host RAM and set the disk worker count (`1`, `2`, `4`, or `8`) |
 | `no_advertise` | `true` with GLP | Keep rank-0 Flare out of discovery behind the proxy |
 | `served_model_name` | required with GLP | Primary unsteered model name |

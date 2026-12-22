@@ -325,17 +325,6 @@ Lane doc: [`recipes/hy/README.md`](recipes/hy/README.md).
 |:-------|:------|-------:|-------:|-------:|--------:|-----:|-----:|:----|---:|:------------|
 | hy-mt3-30b-a3b-q4km-llamacpp | ✨🚀 | 58.6 | 73.8 | 87.0 | 95.7 | — | — | /v1/chat/completions | 1 | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |
 
-# CI
-
-| Workflow | Trigger | What it does |
-|---|---|---|
-| [`gate.yml`](.github/workflows/gate.yml) | push to `main`, every PR, manual | `uv sync --frozen`, unittest discovery, `sparkrun recipe validate`, `bash -n` on mod scripts, `py_compile` |
-| [`refresh-sweep.yml`](.github/workflows/refresh-sweep.yml) | daily 06:17 UTC, manual | pin-drift sweep: exit 0 clean, 1 drift, 2 could not run; either non-zero opens or updates the single `pin-drift` issue |
-| [`llamacpp-engine.yml`](.github/workflows/llamacpp-engine.yml) | weekly, push to a build input, manual | pinned llama.cpp refs against upstream, releases and feature gates; a push that changes one of the three Dockerfiles (or the workflow) — or a manual dispatch — builds the three arm64 GB10 llama.cpp images (upstream, kolibri1, decision2) on `ubuntu-24.04-arm` — no node, and every tag lands in the one already-public GHCR package |
-
-* _No workflow fails a run for drift — the report and the issue are the signal — and CI never bumps a pin._
-* _A pin edit must satisfy the daily sweep: move the pin, or retire the hold in [`tools/refresh-sweep-accepted.json`](tools/refresh-sweep-accepted.json); a hold that matches nothing is `stale-acceptance` and does gate._
-
 # License Policy
 
 The registry carries **recipes and mods, not weights**: each recipe names a Hub repo id and revision, and the downloader fetches the checkpoint under that repo's own terms. Derivatives are carried when their license permits redistribution; vendored images and mods stay under their upstream licenses. Non-commercial and gated checkpoints are carried only where their license allows the intended use — `📜` marks them. Where the registry only references upstream work, it redistributes nothing.

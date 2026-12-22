@@ -102,6 +102,219 @@ def is_case(item: Item) -> bool:
     return bool(case_spec(item))
 
 
+def case_is_terminal(item: Item, case: Mapping[str, Any] | None = None) -> bool:
+    """True when a resolver case can no longer consume turns."""
+    record = case if isinstance(case, Mapping) else case_spec(item)
+    state = str(record.get("state") or "new")
+    if state in TERMINAL_STATES:
+        return True
+    return item.stage in {Stage.DONE, Stage.RETIRED} or item.status in {
+        ItemStatus.DONE,
+        ItemStatus.RETIRED,
+    }
+
+
+def merge_queue_case_active(db: FactoryDB, merge: Mapping[str, Any]) -> bool:
+    """True while a merge job's queue resolver case still owns its ejection."""
+    case_item_id = str(merge.get("queue_resolver_case") or "")
+    if not case_item_id or case_item_id == "unavailable":
+        return False
+    case_item = db.get_item(case_item_id)
+    if case_item is None:
+        return False
+    case = case_spec(case_item)
+    if not case:
+        return False
+    return not case_is_terminal(case_item, case)
+
+
+def _merge_job_owns_case(db: FactoryDB, case: Mapping[str, Any]) -> bool:
+    key = str(case.get("key") or "")
+    family = str(case.get("family") or "")
+    for item in db.list_items():
+        if item.kind is not ItemKind.MERGE_PR:
+            continue
+        if item.stage in {Stage.DONE, Stage.RETIRED} or item.status in {
+            ItemStatus.DONE,
+            ItemStatus.RETIRED,
+        }:
+            continue
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+        if not merge_queue_case_active(db, merge):
+            continue
+        ref_item = db.get_item(str(merge.get("queue_resolver_case") or ""))
+        ref_case = case_spec(ref_item) if ref_item is not None else {}
+        if key and str(ref_case.get("key") or "") == key:
+            return True
+        if family and str(ref_case.get("family") or "") == family:
+            return True
+    return False
+
+
+def _strip_queue_ownership(merge: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in dict(merge).items()
+        if not str(key).startswith(("queue_", "batch_"))
+    }
+
+
+def _release_merge_job(
+    db: FactoryDB,
+    job: Item,
+    case_item_id: str,
+    *,
+    actor: str,
+    reason: str,
+) -> Item | None:
+    """Clear one merge job's resolver ownership, re-queueing it when blocked."""
+    for _attempt in range(2):
+        current = db.get_item(job.id)
+        if current is None:
+            return None
+        spec = dict(current.spec) if isinstance(current.spec, dict) else {}
+        merge = (
+            dict(spec.get("merge"))
+            if isinstance(spec.get("merge"), dict)
+            else {}
+        )
+        if str(merge.get("queue_resolver_case") or "") != case_item_id:
+            return None
+        prior_reason = str(merge.get("blocked_reason") or "")
+        cleaned = _strip_queue_ownership(merge)
+        terminal = current.stage in {Stage.DONE, Stage.RETIRED} or current.status in {
+            ItemStatus.DONE,
+            ItemStatus.RETIRED,
+        }
+        pending_gates = [
+            gate
+            for gate in db.list_gates(item_id=current.id)
+            if gate.status in {GateStatus.PENDING, GateStatus.DEFERRED}
+        ]
+        requeue = (
+            not terminal
+            and current.status is ItemStatus.BLOCKED
+            and not pending_gates
+            and not merge.get("escalated")
+            and not merge.get("conflict_verdict")
+        )
+        if requeue:
+            cleaned.update(
+                {
+                    "state": "queued",
+                    "mode": "",
+                    "owner": "",
+                    "armed_head": "",
+                    "armed_at": 0.0,
+                    "blocked_reason": "",
+                    "prior_blocked_reason": prior_reason
+                    or str(cleaned.get("prior_blocked_reason") or ""),
+                    "conflict_verdict": False,
+                }
+            )
+            cleaned.pop("conflict_verdict", None)
+        new_spec = {**spec, "merge": cleaned}
+        try:
+            if requeue:
+                updated = db.transition_item(
+                    current.id,
+                    to_status=ItemStatus.QUEUED,
+                    expected_status=ItemStatus.BLOCKED,
+                    updates={"spec": new_spec, "next_retry_at": 0.0},
+                    actor=actor,
+                    reason=(
+                        f"resolver case {case_item_id} closed; merge job re-queued: "
+                        f"{reason}"
+                    )[:300],
+                )
+            else:
+                if cleaned == merge:
+                    return None
+                updated = db.update_item(
+                    current.id,
+                    expected_version=current.version,
+                    actor=actor,
+                    spec=new_spec,
+                )
+            db.append_event(
+                "item",
+                current.id,
+                "item.merge_resolver_released",
+                actor=actor,
+                payload={
+                    "case_item_id": case_item_id,
+                    "disposition": "requeued" if requeue else "ownership_cleared",
+                    "reason": str(reason)[:500],
+                    "prior_blocked_reason": prior_reason,
+                },
+            )
+            return updated
+        except (ConflictError, InvalidTransitionError):
+            continue
+    return None
+
+
+def release_merge_jobs_for_case(
+    db: FactoryDB,
+    case_item: Item,
+    *,
+    actor: str,
+    reason: str = "",
+) -> list[str]:
+    """Release every merge job whose queue ownership points at this case."""
+    case = case_spec(case_item)
+    if not case:
+        return []
+    job_ids: list[str] = []
+    for value in case.get("affected") or []:
+        job_ids.append(str(value))
+    for entry in case.get("evidence") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        for field in ("merge_item_id", "item_id"):
+            value = str(entry.get(field) or "")
+            if value:
+                job_ids.append(value)
+    for item in db.list_items():
+        if item.kind is not ItemKind.MERGE_PR:
+            continue
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+        if str(merge.get("queue_resolver_case") or "") == case_item.id:
+            job_ids.append(item.id)
+    released: list[str] = []
+    seen: set[str] = set()
+    for job_id in job_ids:
+        if not job_id or job_id == case_item.id or job_id in seen:
+            continue
+        seen.add(job_id)
+        job = db.get_item(job_id)
+        if job is None or job.kind is not ItemKind.MERGE_PR:
+            continue
+        updated = _release_merge_job(
+            db,
+            job,
+            case_item.id,
+            actor=actor,
+            reason=reason or "resolver case closed",
+        )
+        if updated is None:
+            continue
+        released.append(job.id)
+        _record(
+            db,
+            case_item.id,
+            "resolver.merge_job_released",
+            {
+                "merge_item_id": job.id,
+                "reason": str(reason or "resolver case closed")[:500],
+            },
+            actor=actor,
+        )
+    return released
+
+
 def _turn_ceiling(budget_store: Any = None, stage: str = "resolver") -> tuple[float, int]:
     """A step's live per-turn money and wall clock, else the shipped defaults."""
     if budget_store is not None:
@@ -436,6 +649,9 @@ def _exhaust(
             )
         except (ConflictError, InvalidTransitionError):
             saved = db.get_item(saved.id) or saved
+    release_merge_jobs_for_case(
+        db, saved, actor=actor, reason=f"resolver stopped ({state}); verdict recorded"
+    )
     return saved
 
 
@@ -2409,6 +2625,10 @@ def _anomaly_clear(db: FactoryDB, cfg: FactoryConfig, case: Mapping[str, Any]) -
         # closes its own never-started case, and an evicted case iterates until
         # it is verified, rejected, or a ceiling opens an owner card.
         return False
+    if family == "merge_queue_ejection" or key.startswith("merge_queue:"):
+        # The merge job keeps the anomaly alive while it still owns the case;
+        # once it merges, retires, or releases the ownership the case clears.
+        return not _merge_job_owns_case(db, case)
     resolver_cfg = getattr(cfg.app, "resolver", None)
     candidates = health.resolver_candidates(
         db,
@@ -2449,6 +2669,9 @@ def _close_cleared(
             )
         except (ConflictError, InvalidTransitionError):
             saved = db.get_item(saved.id) or saved
+    release_merge_jobs_for_case(
+        db, saved, actor=actor, reason="resolver anomaly cleared elsewhere"
+    )
     return saved
 
 
@@ -2457,7 +2680,7 @@ def _retire_case(db: FactoryDB, item: Item, *, reason: str, actor: str) -> Item:
     if item.status in {ItemStatus.RETIRED, ItemStatus.DONE}:
         return item
     try:
-        return db.transition_item(
+        saved = db.transition_item(
             item.id,
             to_stage=Stage.RETIRED,
             to_status=ItemStatus.RETIRED,
@@ -2465,7 +2688,9 @@ def _retire_case(db: FactoryDB, item: Item, *, reason: str, actor: str) -> Item:
             reason=reason[:300],
         )
     except (ConflictError, InvalidTransitionError):
-        return db.get_item(item.id) or item
+        saved = db.get_item(item.id) or item
+    release_merge_jobs_for_case(db, saved, actor=actor, reason=reason)
+    return saved
 
 
 def _linked_gates(db: FactoryDB, item: Item, case: Mapping[str, Any]) -> list[Gate]:
@@ -2945,6 +3170,22 @@ def sweep(
         case = case_spec(item)
         if not case:
             continue
+        if case_is_terminal(item, case):
+            try:
+                release_merge_jobs_for_case(
+                    db,
+                    item,
+                    actor=actor,
+                    reason=f"resolver case {case.get('state') or 'terminal'}",
+                )
+            except Exception as exc:  # noqa: BLE001 - one case must not stop the sweep
+                _record(
+                    db,
+                    item.id,
+                    "resolver.sweep_error",
+                    {"error": str(exc)[:1000]},
+                    actor=actor,
+                )
         before = str(case.get("state") or "new")
         try:
             saved, case = _advance_case(

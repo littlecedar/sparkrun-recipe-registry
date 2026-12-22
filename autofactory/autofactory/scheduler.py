@@ -606,9 +606,6 @@ def auto_queue_merge_jobs(
     for number, view in sorted(ordered, key=lambda pair: pair[0]):
         branch = str(view.get("headRefName") or "")
         detail = {"branch": branch}
-        if not branch.startswith("autofactory/"):
-            skip(number, "branch_not_factory", **detail)
-            continue
         state = str(view.get("state") or "").upper()
         draft = view.get("isDraft")
         if state not in {"OPEN", "CLOSED", "MERGED"} or not isinstance(draft, bool):
@@ -790,6 +787,8 @@ def _legacy_auto_retry_blocked_merges(
         "escalated": [],
         "closed": [],
     }
+    from autofactory import resolver as resolver_mod
+
     view_by_number: dict[int, Mapping[str, Any]] = {}
     for view in views:
         try:
@@ -870,6 +869,10 @@ def _legacy_auto_retry_blocked_merges(
             # The owner holds the choice; a decided gate is applied elsewhere.
             skip(number, "retry_escalated", merge_item_id=job.id)
             continue
+        if resolver_mod.merge_queue_case_active(db, merge):
+            # A live queue-ejection resolver case owns the block.
+            skip(number, "queue_resolver_case", merge_item_id=job.id)
+            continue
         reason = str(merge.get("blocked_reason") or "")
         view = view_by_number.get(number)
         if view is None:
@@ -926,20 +929,27 @@ def _legacy_auto_retry_blocked_merges(
             else:
                 skip(number, "retry_repair_missing", merge_item_id=job.id)
             continue
-        owner_id, basis, owner_detail = _owner_decision(
-            _linked_items(
-                items_by_pr,
-                items_by_branch,
-                items_by_id,
-                number,
+        if _merge_requester(merge) == "operator":
+            # t11: an operator Merge-button job is eligible on the PR's own
+            # safety rules even when the policy owner gate no longer passes.
+            owner_id = str(merge.get("source_item_id") or job.id)
+            basis = "operator_merge_request"
+            owner_detail = {}
+        else:
+            owner_id, basis, owner_detail = _owner_decision(
+                _linked_items(
+                    items_by_pr,
+                    items_by_branch,
+                    items_by_id,
+                    number,
+                    branch,
+                    str(view.get("body") or ""),
+                ),
                 branch,
-                str(view.get("body") or ""),
-            ),
-            branch,
-            head_sha=str(view.get("headRefOid") or ""),
-            pool=all_items,
-            allow_retired_repair=True,
-        )
+                head_sha=str(view.get("headRefOid") or ""),
+                pool=all_items,
+                allow_retired_repair=True,
+            )
         if owner_id:
             record_repo = pr_slug(str(view.get("url") or ""))
             record = db.pull_request(record_repo, number) if record_repo else None
@@ -1233,7 +1243,9 @@ def auto_retry_blocked_merges(
         if merge.get("escalated"):
             skip(number, "retry_escalated", merge_item_id=job.id)
             continue
-        if merge.get("queue_resolver_case") or merge.get("queue_state") == "exhausted":
+        from autofactory import resolver as resolver_mod
+
+        if resolver_mod.merge_queue_case_active(db, merge):
             skip(number, "queue_resolver_case", merge_item_id=job.id)
             continue
         reason = str(merge.get("blocked_reason") or "")
@@ -1469,20 +1481,27 @@ def auto_retry_blocked_merges(
                     blocker_class=blocker_class or "unknown",
                 )
             continue
-        owner_id, basis, owner_detail = _owner_decision(
-            _linked_items(
-                items_by_pr,
-                items_by_branch,
-                items_by_id,
-                number,
+        if _merge_requester(merge) == "operator":
+            # t11: an operator Merge-button job is eligible on the PR's own
+            # safety rules even when the policy owner gate no longer passes.
+            owner_id = str(merge.get("source_item_id") or job.id)
+            basis = "operator_merge_request"
+            owner_detail = {}
+        else:
+            owner_id, basis, owner_detail = _owner_decision(
+                _linked_items(
+                    items_by_pr,
+                    items_by_branch,
+                    items_by_id,
+                    number,
+                    branch,
+                    str(view.get("body") or ""),
+                ),
                 branch,
-                str(view.get("body") or ""),
-            ),
-            branch,
-            head_sha=str(view.get("headRefOid") or ""),
-            pool=all_items,
-            allow_retired_repair=True,
-        )
+                head_sha=str(view.get("headRefOid") or ""),
+                pool=all_items,
+                allow_retired_repair=True,
+            )
         if not owner_id:
             if basis == "owning_item_active":
                 now = utc_now_iso()
@@ -1851,6 +1870,11 @@ def _queue_ready(view: Mapping[str, Any]) -> bool:
     )
 
 
+def _merge_requester(merge: Mapping[str, Any]) -> str:
+    """Who requested this merge job: ``policy`` auto-queue or an operator click."""
+    return str(merge.get("requester") or "policy")
+
+
 def _retry_block_reason(
     db: FactoryDB,
     job: Item,
@@ -1865,9 +1889,11 @@ def _retry_block_reason(
     if merge.get("escalated"):
         # The owner holds the choice: never re-arm, never open another card.
         return "wait", "escalated_to_owner"
-    if merge.get("queue_resolver_case") or merge.get("queue_state") == "exhausted":
-        # The resolver case owns an exhausted queue ejection; reconcile must
-        # neither spawn a repair card nor re-queue the PR.
+    from autofactory import resolver as resolver_mod
+
+    if resolver_mod.merge_queue_case_active(db, merge):
+        # The live resolver case owns an exhausted queue ejection; reconcile
+        # must neither spawn a repair card nor re-queue the PR.
         return "wait", "queue_resolver_case"
     if repair is not None and _repair_owns_branch(repair):
         return "repair", "repair_active"
@@ -2568,9 +2594,6 @@ def _classify_pr(
         "action": "wait",
         "reason": "",
     }
-    if not branch.startswith("autofactory/"):
-        row["reason"] = "branch_not_factory"
-        return row
     state = str(view.get("state") or "").upper()
     draft = view.get("isDraft")
     if state not in {"OPEN", "CLOSED", "MERGED"} or not isinstance(draft, bool):
@@ -2591,15 +2614,29 @@ def _classify_pr(
         items_by_pr, items_by_branch, items_by_id, number, branch, str(view.get("body") or "")
     )
     job = merge_jobs.get(number)
-    owner_id, basis, owner_detail = _owner_decision(
-        candidates,
-        branch,
-        head_sha=str(view.get("headRefOid") or ""),
-        pool=all_items,
-        allow_retired_repair=(
-            job is not None and job.status in _MERGE_JOB_WAITING_STATUSES
-        ),
+    job_merge = (
+        job.spec.get("merge")
+        if job is not None
+        and isinstance(job.spec, dict)
+        and isinstance(job.spec.get("merge"), dict)
+        else {}
     )
+    if _merge_requester(job_merge) == "operator" and job is not None:
+        # t11: an operator Merge-button job is eligible on the PR's own safety
+        # rules; the policy owner-eligibility gate exists for auto-queued jobs.
+        owner_id = str(job_merge.get("source_item_id") or job.id)
+        basis = "operator_merge_request"
+        owner_detail = {}
+    else:
+        owner_id, basis, owner_detail = _owner_decision(
+            candidates,
+            branch,
+            head_sha=str(view.get("headRefOid") or ""),
+            pool=all_items,
+            allow_retired_repair=(
+                job is not None and job.status in _MERGE_JOB_WAITING_STATUSES
+            ),
+        )
     if job is not None:
         row["merge_item_id"] = job.id
         row["item_id"] = str(owner_id or _merge_state_source(job))
@@ -3493,6 +3530,7 @@ def _resolve_merge_job(
     merge_commit: str,
     *,
     actor: str,
+    repo_dir: Path | None = None,
 ) -> None:
     """Finish a merge job whose PR left the open list outside this lane."""
     spec = dict(job.spec) if isinstance(job.spec, dict) else {}
@@ -3518,7 +3556,7 @@ def _resolve_merge_job(
             actor=actor,
             reason=f"PR #{number} merged outside the lane as {merge_commit[:12]}",
         )
-        db.transition_item(
+        item = db.transition_item(
             item.id,
             to_stage=Stage.DONE,
             to_status=ItemStatus.DONE,
@@ -3540,6 +3578,15 @@ def _resolve_merge_job(
             )
         except Exception:  # noqa: BLE001 - landing reconcile must not fail reconcile
             LOGGER.exception("landing finalization failed for PR #%s", number)
+        if merge.get("batch_id"):
+            try:
+                from autofactory.pipeline import merge_batch
+
+                merge_batch.note_member_merged(
+                    db, item, merge, actor=actor, repo_dir=repo_dir
+                )
+            except Exception:  # noqa: BLE001 - batch bookkeeping must not fail reconcile
+                LOGGER.exception("batch bookkeeping failed for reconciled PR #%s", number)
     else:
         db.transition_item(
             job.id,
@@ -3936,7 +3983,15 @@ def _reconcile_missing_prs(
                 )
                 continue
             try:
-                _resolve_merge_job(db, job, number, state, merge_commit, actor=actor)
+                _resolve_merge_job(
+                    db,
+                    job,
+                    number,
+                    state,
+                    merge_commit,
+                    actor=actor,
+                    repo_dir=repo_dir,
+                )
             except Exception as exc:  # noqa: BLE001 - one bad job must not stop the pass
                 report["errors"].append(
                     f"PR #{number} job {job.id}: {type(exc).__name__}: {exc}"

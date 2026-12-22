@@ -14,12 +14,12 @@
 #   From pinned git refs:
 #     docker build -f recipes/ds4/Dockerfile.flare-dsv41-weightless-prepare \
 #       --build-arg RECIPES_REF=<COMMIT_SHA> \
-#       -t littlecedar-flare-prepare:dsv41-weightless-a0df39ba recipes/ds4
+#       -t littlecedar-flare-prepare:dsv41-weightless-acc2dca5 recipes/ds4
 #
 #   From a local hyperflare-recipes checkout (via BuildKit named context):
 #     docker build -f recipes/ds4/Dockerfile.flare-dsv41-weightless-prepare \
 #       --build-context recipes_local=/path/to/clean/hyperflare-recipes \
-#       -t littlecedar-flare-prepare:dsv41-weightless-a0df39ba recipes/ds4
+#       -t littlecedar-flare-prepare:dsv41-weightless-acc2dca5 recipes/ds4
 #
 # Prefer recipes/ds4/build-flare-dsv41-weightless-images.sh, which enforces
 # arm64 builds, filters local checkouts, and distributes images to peers.
@@ -35,7 +35,7 @@ COPY Dockerfile.flare-dsv41-weightless-prepare.dockerignore /.recipes_local_plac
 FROM nvidia/cuda:13.2.0-devel-ubuntu24.04@sha256:f9492f2eea77fbc3d0c14fa8738f35946b42da72917bf5959d284ca39b4f209a
 
 ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
-ARG FLARE_REF=d1010f77395f66ada1de0c38daf23875c30b6568
+ARG FLARE_REF=acc2dca502a86baaba1d8b0618c3fa0b49cacf47
 ARG RECIPES_REPO=https://github.com/littlecedar/hyperflare-recipes
 ARG RECIPES_REF=f6d786809b1946fd46e8b32193ffb2a7a96b75a2
 ARG TARGETARCH

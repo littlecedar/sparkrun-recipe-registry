@@ -600,9 +600,12 @@ def wait_rows(
             item.status is ItemStatus.BLOCKED or bool(merge.get("escalated"))
         ):
             if merge.get("queue_resolver_case"):
-                # A resolver case owns this ejection; the wait sweep must not
-                # retire or close the PR underneath the case.
-                continue
+                from . import resolver as resolver_mod
+
+                if resolver_mod.merge_queue_case_active(db, merge):
+                    # A live resolver case owns this ejection; the wait sweep
+                    # must not retire or close the PR underneath it.
+                    continue
             started = _merge_wait_started(merge, item, ts)
             paused_by = _merge_progress_active(db, item, merge)
             blocker = merge.get("blocker") if isinstance(merge.get("blocker"), dict) else {}
