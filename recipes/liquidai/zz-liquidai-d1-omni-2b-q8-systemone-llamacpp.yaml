@@ -1,6 +1,11 @@
 recipe_version: "2"
-# PROBE ARM, `zz-` and AUTHORED 2026-11-07, not booted. The vendor's omni decision model on the
-# same llama.cpp build the d1 text arm uses, carrying an AUDIO input path the text arm lacks.
+# PROBE ARM, `zz-`; AUTHORED 2026-11-07 and booted that day on the earlier build. The vendor's omni
+# decision model runs on the same llama.cpp line the d1 text arm uses, carrying an AUDIO input path
+# the text arm lacks. The 2026-11-07 audio cell failed on that older build (the WAV was tokenized as
+# text, 364,286 tokens against the 8192 window, HTTP 500); the pinned `upstream-b80ec40-20261210`
+# build's `tools/server/server-decision.cpp` at `b80ec40` carries the mtmd `input_audio` path
+# (`decision_is_spoken`, `data:audio/...` in `decision_load_image`, `MTMD_INPUT_CHUNK_TYPE_AUDIO`),
+# so the served audio acceptance cell is rerun on the pinned build before promotion or retirement.
 # Arch verified before authoring, not assumed: the GGUF's `general.architecture` reads `lfm3` (not
 # `lfm3_omni`) with `lfm3.decision.type = lfm3-d1-omni`, and the pinned image's llama-server carries
 # `lfm3-d1-omni`, `input_audio`, `lfm3a`, `lfm3vl` and `systemone` in its symbol/data strings — so
