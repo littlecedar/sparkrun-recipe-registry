@@ -18,7 +18,7 @@
     "shipped": 9
    },
    "explore": {
-    "attic": 38,
+    "attic": 39,
     "shipped": 25
    },
    "glm": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 184,
+   "attic": 185,
    "shipped": 110
   }
  },
  "counts": {
-  "families": 144,
-  "recipes": 294
+  "families": 145,
+  "recipes": 295
  },
  "families": [
   {
@@ -1278,6 +1278,21 @@
    ]
   },
   {
+   "attic": 0,
+   "family": "lingsante-3.1-air-vl",
+   "quants": [
+    "mxfp4"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/explore/lingsante-3.1-air-vl-mxfp4-tp1-sglang.yaml",
+   "sizes": [
+    "~135B total / ~12B active"
+   ]
+  },
+  {
    "attic": 3,
    "family": "lingsante-3.1-flash",
    "quants": [
@@ -1384,7 +1399,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "minicpm5-q4k",
    "quants": [
     "int4"
@@ -1392,8 +1407,8 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/minicpm5-15b-a2.5b-q4k-mxfp4-q8-llamacpp.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "15B"
    ]
@@ -3020,6 +3035,32 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-sglang:ling3-tc0.16.0.dev20260813",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lingsante-3.1-air-vl",
+   "kv_dtype": "bf16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "inclusionAI/LingSante-3.1-air-VL-MXFP4",
+   "model_dtype": "mxfp4",
+   "model_params": "~135B total / ~12B active",
+   "model_revision": "be6dd27338cdb9677e11418ec62b349dfb48fb2d",
+   "path": "recipes/explore/lingsante-3.1-air-vl-mxfp4-tp1-sglang.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "inclusionAI/LingSante-3.1-air-VL-MXFP4",
+   "status": "shipped",
+   "tags": [
+    "ling",
+    "moe",
+    "vl"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "scitrera/dgx-spark-llama-cpp:b10549-cu131@sha256:ad14055470c2bd5c2b4c088dc5727d950da00f62408f438f4f3833c704af0dca",
    "draft_model": "",
    "eval_only": false,
@@ -3125,35 +3166,6 @@
    "tags": [
     "explore",
     "moe",
-    "long-context",
-    "tools",
-    "apache-2.0"
-   ]
-  },
-  {
-   "base_model": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-e18d1b2-20261216",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "minicpm5-q4k",
-   "kv_dtype": "fp16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 0,
-   "model": "Ninnix96/MiniCPM5-15B-A2.5B-GGUF:Q4K-MXFP4-Q8",
-   "model_dtype": "int4",
-   "model_params": "15B",
-   "model_revision": "629f6321c8b7a2bc6a01b1288233809232ebe3c1",
-   "path": "recipes/explore/minicpm5-15b-a2.5b-q4k-mxfp4-q8-llamacpp.yaml",
-   "quant": "int4",
-   "runtime": "llama-cpp",
-   "served": "Ninnix96/MiniCPM5-15B-A2.5B-GGUF",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "moe",
-    "gguf",
     "long-context",
     "tools",
     "apache-2.0"
@@ -6854,6 +6866,35 @@
    ]
   },
   {
+   "base_model": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-e18d1b2-20261216",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "minicpm5-q4k",
+   "kv_dtype": "fp16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 0,
+   "model": "Ninnix96/MiniCPM5-15B-A2.5B-GGUF:Q4K-MXFP4-Q8",
+   "model_dtype": "int4",
+   "model_params": "15B",
+   "model_revision": "629f6321c8b7a2bc6a01b1288233809232ebe3c1",
+   "path": "attic/explore/minicpm5-15b-a2.5b-q4k-mxfp4-q8-llamacpp.yaml",
+   "quant": "int4",
+   "runtime": "llama-cpp",
+   "served": "Ninnix96/MiniCPM5-15B-A2.5B-GGUF",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "moe",
+    "gguf",
+    "long-context",
+    "tools",
+    "apache-2.0"
+   ]
+  },
+  {
    "base_model": "",
    "container": "vllm/vllm-openai:v0.29.0@sha256:c2914767605584b6d8f45686b82de173ecc99e781897aa3d0a66dacd72c51ae1",
    "draft_model": "",
@@ -10058,6 +10099,6 @@
    ]
   }
  ],
- "source_commit": "7d2af6801322218100bac8228c0d7a67c7c3d4f7",
+ "source_commit": "dfe77da91e8b687061d18a6c9703e9b2b3767628",
  "version": 1
 }

@@ -1,0 +1,85 @@
+recipe_version: "2"
+model: inclusionAI/LingSante-3.1-air-VL-MXFP4
+model_revision: be6dd27338cdb9677e11418ec62b349dfb48fb2d
+# Built from recipes/ling/Dockerfile.ling3-torchcodec on the Ling day-0 SGLang
+# image; adds aarch64 torchcodec for the checkpoint's BailingMM2 VL processor.
+container: ghcr.io/littlecedar/littlecedar-sglang:ling3-tc0.16.0.dev20260813
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+# Seeds the pinned snapshot's refs/main: a SHA-keyed fetch writes no refs/
+# entry, and SGLang's offline processor/tokenizer reload resolves only
+# refs/main. Hand the repo cache to the serve uid because this hook runs as
+# root, and a root-owned trees/<sha>.json makes hf_hub discard the tree cache
+# and die with OfflineModeIsEnabled.
+pre_exec:
+  - >-
+    set -e;
+    H=/cache/huggingface/hub;
+    R=$H/models--inclusionAI--LingSante-3.1-air-VL-MXFP4;
+    S=$R/snapshots/{model_revision};
+    test -d "$S" || { echo "snapshot missing: $S" >&2; exit 1; };
+    test -s "$S/config.json" || { echo "config.json missing: $S/config.json" >&2; exit 1; };
+    mkdir -p "$R/refs";
+    printf %s {model_revision} > "$R/refs/main";
+    chown -R "$(stat -c '%u:%g' /cache/runtime)" "$R"
+
+description: >-
+  inclusionAI/LingSante-3.1-air-VL-MXFP4 — ~135B-total / ~12B-active 42-layer
+  MLA MoE VL model (hidden 2,560, 512 routed experts top-8, 131,072 context)
+  in mixed FP8/MXFP4 (64.79 GiB), TP1/PP1 on one DGX Spark. MIT.
+metadata:
+  model_url: https://huggingface.co/inclusionAI/LingSante-3.1-air-VL-MXFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "~135B total / ~12B active"
+  model_dtype: mxfp4
+  kv_dtype: bf16
+  tags: ling, moe, vl
+
+env:
+  SGLANG_ENABLE_JIT_DEEPGEMM: '0'
+  SGLANG_HUMMING_INPUT_QUANT_CONFIG: '{"dtype":"float8e4m3","group_size":32}'
+  SGLANG_HUMMING_MOE_GEMM_TYPE: grouped
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  data_parallel: 1
+  served_model_name: inclusionAI/LingSante-3.1-air-VL-MXFP4
+  max_model_len: 131072
+  gpu_memory_utilization: 0.78
+  max_num_seqs: 32
+  chunked_prefill_size: 8192
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --trust-remote-code
+  --tp-size {tensor_parallel}
+  --ep-size {tensor_parallel}
+  --dp-size {data_parallel}
+  --context-length {max_model_len}
+  --chunked-prefill-size {chunked_prefill_size}
+  --dtype bfloat16
+  --schedule-policy fcfs
+  --mem-fraction-static {gpu_memory_utilization}
+  --max-running-requests {max_num_seqs}
+  --cuda-graph-backend-decode disabled
+  --fp8-gemm-backend triton
+  --moe-runner-backend humming
+  --moe-a2a-backend none
+  --tool-call-parser ling3
+  --reasoning-parser ling3
+  --enable-metrics
+  --enable-cache-report
+
+readiness:
+  inference: true
+  port_timeout_s: 3600
+  health_timeout_s: 1800
