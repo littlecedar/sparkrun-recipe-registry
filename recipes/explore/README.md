@@ -69,7 +69,6 @@ lane.
 - [zz-edge0-145b-nvfp4-latentmoe-strata](#zz-edge0-145b-nvfp4-latentmoe-strata)
 - [twil-8b-bf16-reasoning-sglang](#twil-8b-bf16-reasoning-sglang)
 - [muse-glimmer-30b-q4km-thinking-tools-llamacpp](#muse-glimmer-30b-q4km-thinking-tools-llamacpp)
-- [zz-haru-4b-bf16-duplex-s2s-vllm-omni](#zz-haru-4b-bf16-duplex-s2s-vllm-omni)
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
 - [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](#nemotron-35-super-vl-120b-a12b-nvfp4-vllm)
 - [minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm](#minicpm5-15b-a25b-nvfp4-longctx-tools-vllm)
@@ -1747,50 +1746,6 @@ obligation rather than a license class. The obligations travel with the arm to w
 weights; 13,312 B/token on the 13 full layers with the 39 sliding layers capped at 2,048, so one
 131,072-token slot costs 1.74 GB and `-c 1310720 -np 10` is 17.4 GB of KV, ~34 GB plus buffers against
 ~119 GiB usable.
-
-## [zz-haru-4b-bf16-duplex-s2s-vllm-omni](zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml)
-
-**Boot-verified 2026-11-20 (TP=1 on `.30`); receipt
-`head:~/benchmarks/tp2-completion-20261120/haru-4b/`.** Ready 2 m 34 s after container start
-(`/v1/models` 200, `max_model_len` 32768); the author's realtime client (mod `probe.py`, byte-identical
-on the head before launch) returned **rc 0**: `probe ok: the duplex session delivered output` — frames
-**in 9 / out 9**, 28,800 samples at 24 kHz with **9 of 9 non-silent** (peak 1.000), 19 characters of
-text, opening frame 16.75 s, steps median **69 ms** (68–78). One launch defect came first: the
-SHA-only download wrote no `refs/` and the container runs offline, so the first attempt died
-`LocalEntryNotFoundError`; `hf download higurashi-ai/Haru-4B` wrote `refs/main = 8d6e83bc` and the
-relaunch was clean.
-
-**Probe arm, authored 2026-11-20.** `higurashi-ai/Haru-4B` @ `8d6e83bc` is a
-5.27B-parameter BF16 **full-duplex speech-to-speech** model: every 133 ms it takes one frame of user
-audio and emits one frame of its own audio plus text, both summed into a single language-model
-position. One `model.safetensors`, **10,540,113,510 B**, 1,022 BF16 tensors, header-verified complete.
-Backbone is a `qwen3_5_text` hybrid (32 layers, hidden 2560, 16 q / 4 kv at head_dim 256, 8
-full-attention + 24 Gated-DeltaNet layers), with a causal VibeVoice codec and a 4-layer MeanFlow head.
-
-**Route — the author's vLLM-Omni plugin on the 0.32 image.** The checkpoint has no `auto_map` and no
-modeling code, and no engine registers `haru` (llama.cpp, vLLM v0.32/v0.33, vLLM-Omni v0.32, SGLang
-v0.5.22, transformers all have zero matches), so the arm pins
-`vllm/vllm-omni:v0.32.0@sha256:f713b909…` (arm64 child `sha256:6da195b8…`) and
-`mods/haru-4b-realtime-launcher` installs the author's `haru-speech-vllm==0.1.1` +
-`haru-speech==0.1.1` into it, then runs `vllm-omni serve --omni --deploy-config …/haru.yaml`. The
-only API is the realtime duplex WebSocket at `/v1/realtime?duplex=1`, not `/v1/chat/completions`, so
-`readiness.inference` is false. The plugin's `_check_supported` rejects tensor/pipeline parallelism,
-so the arm is TP=1 by construction.
-
-**No servable 4-bit variant on GB10.** Exactly one 4-bit-class artefact exists:
-`Twu31/Haru-4B-MLP-GPTQ-W4A16-G32-Lab` (7,284,305,934 B = 6.78 GiB, GPTQ W4A16 group-32 over the 96
-backbone MLP projections), and its route needs native Haru code at vLLM-Omni v0.34.0rc1 or later —
-no such image is published, and its own pilot reports +400 ms of end-of-speech-to-audio latency
-against BF16. There is no NVFP4, MXFP4, EXL3 or AWQ anywhere; the GGUFs are speech.cpp's private
-layout, whose own README says llama.cpp cannot read them and whose release artifacts have no CUDA
-backend.
-
-**Fit — one node, ~20 GiB.** 9.82 GiB of weights plus 32 KiB/token of KV on the 8 full-attention
-layers (2 sessions × 32,768 positions = 2.0 GiB against the deploy config's 8 GiB grant), plus codec,
-MeanFlow head and per-session activations — ~20 GiB against a 121.7 GiB device at 0.85. License
-Apache-2.0, `gated: false`; the checkpoint repo ships no LICENSE file (the GGUF sibling carries the
-Apache text and an MIT notice for the VibeVoice codec parameters). Unmeasured, all of it: no boot, no
-frame latency, no real-time factor, no transcript quality.
 
 ## [flung-8b-bf16-language-flow-transformers](flung-8b-bf16-language-flow-transformers.yaml)
 

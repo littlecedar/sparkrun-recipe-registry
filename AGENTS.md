@@ -324,7 +324,6 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `explore/poolside-laguna-xs-2.1-nvfp4-dflash-vllm.yaml` | `restated-managed-path` |
   | `explore/ternary-bonsai-2-9b-q2_0-llamacpp.yaml` | `recipe-metadata`, `restated-managed-path` |
   | `explore/zz-edge0-145b-nvfp4-latentmoe-strata.yaml` | `recipe-metadata` |
-  | `explore/zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml` | `unpinned-model-revision` |
   | `hy/zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml` | `restated-platform-env` |
   | `explore/zz-kimi-k3.1-pro-superexpert-24b-q4p-ref-vllm.yaml` | `unpinned-model-revision` |
   | `hy/zz-llamacpp-cuda135-engine-bump.yaml` | 2× `recipe-metadata` |
