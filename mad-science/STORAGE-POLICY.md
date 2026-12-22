@@ -365,10 +365,12 @@ removal was recorded with its measured `df -B1 /mnt/beegfs` used delta:
 `autofactory storage status` rechecks report 251,257,683,968 unpaired bytes
 across 1 model (2 rows), no sentinel, `pool_status: ok`, and measured pool use
 of 17,571,993,092,096 bytes against the unchanged 19,000,000,000,000-byte
-target, leaving 1,428,006,907,904 bytes of headroom; every node remains well
-above the 53,687,091,200-byte floor and `storage-budget.json` is unchanged.
-The credit clears the 113,768,346,524-byte request for
-`Edge0/Edge0-145B-NVFP4@17bb271c83b083de3ac2bc1922911ba1462bc788`.
+target, leaving 1,428,006,907,904 bytes of headroom; no node-floor finding is
+open against the 53,687,091,200-byte floor, and `storage-budget.json` is
+unchanged. The credit clears the 113,768,346,524-byte request for
+`Edge0/Edge0-145B-NVFP4@17bb271c83b083de3ac2bc1922911ba1462bc788`;
+`item-b6ff8dcd0efb` resumes asset acquisition as soon as the delegated
+failure-triage gate resolves.
 
 ---
 
