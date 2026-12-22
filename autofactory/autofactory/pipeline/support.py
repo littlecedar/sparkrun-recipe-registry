@@ -59,6 +59,7 @@ from autofactory.pipeline.merge import (
     is_batch_repair,
     linked_pr_number,
     merge_fix,
+    note_repair_completed,
     pr_input_state,
     probe_pr_state,
     repair_batch_effectiveness,
@@ -1518,7 +1519,7 @@ def _retire_superseded_repair(
     spec["superseded_by_pr"] = merged
     db.append_event("item", item.id, "item.repair_superseded", actor=actor, payload=evidence)
     try:
-        return db.transition_item(
+        retired = db.transition_item(
             item.id,
             to_stage=Stage.RETIRED,
             to_status=ItemStatus.RETIRED,
@@ -1530,7 +1531,18 @@ def _retire_superseded_repair(
             reason=f"repair superseded: {_repair_supersession_detail(evidence)}"[:300],
         )
     except (ConflictError, InvalidTransitionError):
-        return db.get_item(item.id) or item
+        retired = db.get_item(item.id) or item
+    try:
+        note_repair_completed(
+            db,
+            retired,
+            actor=actor,
+            effective=bool(merged),
+            evidence=evidence,
+        )
+    except Exception:  # noqa: BLE001 - completion audit must not fail supersession
+        pass
+    return retired
 
 
 def _resolved_gates(db: FactoryDB, item: Item) -> list[dict[str, Any]]:
@@ -3076,6 +3088,19 @@ def _apply_verifying(
                     detail=json.dumps(repair_evidence)[:2000],
                     exec_status="ineffective",
                 )
+        if isinstance((item.spec or {}).get("merge_fix"), dict):
+            try:
+                current = db.get_item(item.id) or item
+                note_repair_completed(
+                    db,
+                    current,
+                    actor=actor,
+                    effective=True,
+                    evidence=repair_evidence,
+                )
+                item = db.get_item(item.id) or current
+            except Exception:  # noqa: BLE001 - completion audit must not fail pass
+                pass
         if delegation:
             outcome = payload.get("gate_outcome")
             outcome = outcome if isinstance(outcome, dict) else {}
@@ -3143,10 +3168,55 @@ def _apply_verifying(
                 db, item, actor=actor, reason="delegation returned no authorised decision"[:300]
             )
             return SupportStageResult(ok=True, item=retired, gate=escalated)
+        passed_spec = _spec_with(
+            item,
+            {
+                "verification": verification,
+                **_no_pr_reason_update(item, boot),
+            },
+        )
+        support_state = passed_spec.get("support") if isinstance(passed_spec.get("support"), dict) else {}
+        artifacts = (
+            support_state.get("artifacts")
+            if isinstance(support_state.get("artifacts"), dict)
+            else {}
+        )
+        fix_record = merge_fix(item)
+        pr_url = str(
+            item.pr_url or artifacts.get("pr_url") or fix_record.get("pr_url") or ""
+        )
+        published_pr = bool(pr_url and "/pull/" in pr_url)
+        if published_pr:
+            try:
+                pr_number = int(pr_url.rstrip("/").rsplit("/", 1)[-1])
+            except ValueError:
+                pr_number = linked_pr_number(item)
+            landing = dict(passed_spec.get("landing") or {}) if isinstance(passed_spec.get("landing"), dict) else {}
+            landing.update(
+                {
+                    "state": "awaiting_merge",
+                    "pr_url": pr_url,
+                    "pr_number": pr_number or linked_pr_number(item),
+                    "branch": str(item.pr_branch or fix_record.get("head_branch") or ""),
+                    "head_sha": str(
+                        artifacts.get("commit_sha")
+                        or fix_record.get("head_sha")
+                        or landing.get("head_sha")
+                        or ""
+                    ),
+                    "base_sha": str(landing.get("base_sha") or ""),
+                    "published_at": str(
+                        landing.get("published_at")
+                        or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    ),
+                    "source": str(landing.get("source") or "support"),
+                }
+            )
+            passed_spec["landing"] = landing
         updated = db.transition_item(
             item.id,
-            to_stage=Stage.DONE,
-            to_status=ItemStatus.DONE,
+            to_stage=Stage.VERIFYING if published_pr else Stage.DONE,
+            to_status=ItemStatus.AWAITING_MERGE if published_pr else ItemStatus.DONE,
             expected_stage=item.stage,
             expected_status=ItemStatus.RUNNING,
             expected_version=item.version,
@@ -3154,16 +3224,14 @@ def _apply_verifying(
                 "retry_count": 0,
                 "last_error_sig": "",
                 "next_retry_at": 0.0,
-                "spec": _spec_with(
-                    item,
-                    {
-                        "verification": verification,
-                        **_no_pr_reason_update(item, boot),
-                    },
-                ),
+                "spec": passed_spec,
             },
             actor=actor,
-            reason=f"support verification passed: {payload['reason']}"[:300],
+            reason=(
+                f"support verification passed; awaiting merge of PR: {payload['reason']}"
+                if published_pr
+                else f"support verification passed: {payload['reason']}"
+            )[:300],
         )
         return SupportStageResult(ok=True, item=updated)
 

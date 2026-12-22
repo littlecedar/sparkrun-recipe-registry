@@ -37,6 +37,7 @@ STATUS_ACTIONS: dict[ItemStatus, str] = {
     ItemStatus.BLOCKED: "retry",
     ItemStatus.PARKED: "retry",
     ItemStatus.TROUBLESHOOTING: "stop_troubleshooting",
+    ItemStatus.AWAITING_MERGE: "wait_for_merge",
 }
 
 

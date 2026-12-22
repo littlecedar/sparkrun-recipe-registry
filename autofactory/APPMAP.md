@@ -64,6 +64,8 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `health` | — | read |
 | `logs-daemon` | `--config-dir CONFIG_DIR` `--host HOST` `--port PORT` | write |
 | `logs` | `sub` `target` `--lines LINES` `--follow` `--since SINCE` `--run-id RUN_ID` `--format LOG_FORMAT` | read |
+| `merge-recovery audit` | `--config-dir CONFIG_DIR` `--json` | write |
+| `merge-recovery recover` | `--pr PR!` `--config-dir CONFIG_DIR` `--dry-run` `--json` | write |
 | `pr reconcile` | `--apply` | write |
 | `pr status` | — | read |
 | `queue add` | `--title TITLE!` `--kind KIND` `--track TRACK` `--source SOURCE` `--model-repo MODEL_REPO` `--model-revision MODEL_REVISION` `--runtime RUNTIME` `--lane LANE` `--nodes NODES` `--priority PRIORITY` `--estimate-h ESTIMATE_H` | write |
@@ -485,6 +487,8 @@ repository root unless the docstring says otherwise.
 | `tools/humanizer-measure.py` | humanizer 12B — §7(c) acceptance measurement (stdlib only). |
 | `tools/install-shared-hooks.py` | Install git hooks that refuse a commit or push in the operator's shared clone. |
 | `tools/jev-decision-bench.py` | Score autotrust/JEV-9B on the Typed Decisions test split through the card's |
+| `tools/ledger-merge.py` | Resolve shared-ledger conflicts with a strict, fail-closed three-way merge. |
+| `tools/ledger-policy.json` | — |
 | `tools/longctx-cell.py` | longctx-cell.py -- one long-context decode cell (ms/step + retrieval). |
 | `tools/mem-floor-probe.py` | mem-floor-probe.py — record a boot's per-rank memory floor as a machine-readable cell. |
 | `tools/needle-haystack.py` | Needle-in-a-haystack test for the *token context window* of a Sparkrun recipe. |

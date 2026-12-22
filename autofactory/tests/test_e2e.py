@@ -289,9 +289,9 @@ class EndToEndFiveStageTests(unittest.TestCase):
                 open_pr=True,
             )
             self.assertTrue(inc2.ok)
-            self.assertEqual(inc2.item.stage, Stage.DONE)
-            self.assertEqual(inc2.item.status, ItemStatus.DONE)
-            self.assertTrue(inc2.item.shipped_at)
+            self.assertEqual(inc2.item.stage, Stage.INCLUSION_ASSESSMENT)
+            self.assertEqual(inc2.item.status, ItemStatus.AWAITING_MERGE)
+            self.assertEqual(inc2.item.shipped_at, "")
             self.assertEqual(inc2.item.pr_url, "https://github.com/example/repo/pull/42")
             self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
         db.close()

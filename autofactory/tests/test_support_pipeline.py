@@ -4603,3 +4603,141 @@ class FactoryStateContextTests(unittest.TestCase):
             )
         self.assertIn("http://127.0.0.1:9100", captured["prompt_text"])
         self.assertNotIn("{factory.api_url}", captured["prompt_text"])
+
+
+class SupportLandingTruthTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.db = FactoryDB(self.tmp / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _payload(self) -> dict:
+        return {
+            "verdict": "pass",
+            "checks": [{"name": "gate", "result": "pass", "evidence": "green"}],
+            "reason": "verification passed",
+        }
+
+    def test_published_support_verification_waits_for_merge(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Published support change",
+            item_id="support-published",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            status=ItemStatus.RUNNING,
+            pr_url="https://github.com/example/repo/pull/77",
+            pr_branch="autofactory/support-published",
+            spec={
+                "support": {
+                    "artifacts": {
+                        "commit_sha": "a" * 40,
+                        "pr_url": "https://github.com/example/repo/pull/77",
+                    }
+                }
+            },
+            actor="test",
+        )
+        result = _apply_verifying(
+            self.db, item, self._payload(), None, actor="test", cfg=None
+        )
+        self.assertTrue(result.ok, result.error)
+        updated = self.db.get_item(item.id)
+        assert updated is not None
+        self.assertIs(updated.stage, Stage.VERIFYING)
+        self.assertIs(updated.status, ItemStatus.AWAITING_MERGE)
+        self.assertEqual(updated.shipped_at, "")
+        landing = updated.spec["landing"]
+        self.assertEqual(landing["state"], "awaiting_merge")
+        self.assertEqual(landing["pr_number"], 77)
+        self.assertEqual(landing["branch"], "autofactory/support-published")
+        self.assertEqual(landing["head_sha"], "a" * 40)
+        self.assertEqual(landing["source"], "support")
+
+    def test_support_repair_pass_records_completion_and_resets_wait(self) -> None:
+        job = self.db.create_item(
+            kind=ItemKind.MERGE_PR,
+            title="Merge PR #88",
+            item_id="item-merge-pr-88",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            pr_url="https://github.com/example/repo/pull/88",
+            spec={
+                "merge": {
+                    "pr_number": 88,
+                    "pr_url": "https://github.com/example/repo/pull/88",
+                    "state": "blocked",
+                    "blocked_at": "2026-12-20T00:00:00Z",
+                    "wait_started_at": "2026-12-20T00:00:00Z",
+                }
+            },
+            actor="test",
+        )
+        repair = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Fix PR #88",
+            item_id="item-merge-fix-pr-88",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            status=ItemStatus.RUNNING,
+            pr_url="https://github.com/example/repo/pull/88",
+            pr_branch="autofactory/owner-88",
+            spec={
+                "merge_fix": {
+                    "pr_number": 88,
+                    "head_branch": "autofactory/owner-88",
+                    "head_sha": "a" * 40,
+                    "block_seq": 1,
+                },
+                "support": {
+                    "artifacts": {
+                        "commit_sha": "b" * 40,
+                        "pr_url": "https://github.com/example/repo/pull/88",
+                    }
+                },
+            },
+            actor="test",
+        )
+        evidence = {
+            "old_head": "a" * 40,
+            "new_head": "b" * 40,
+            "check_verdict": "green",
+        }
+        with mock.patch(
+            "autofactory.pipeline.support.repair_supersession", return_value=None
+        ), mock.patch(
+            "autofactory.pipeline.support.repair_effectiveness",
+            return_value=(True, "repair_effective", evidence),
+        ):
+            result = _apply_verifying(
+                self.db, repair, self._payload(), None, actor="test", cfg=None
+            )
+        self.assertTrue(result.ok, result.error)
+        updated = self.db.get_item(repair.id)
+        assert updated is not None
+        self.assertIs(updated.status, ItemStatus.AWAITING_MERGE)
+        self.assertEqual(updated.shipped_at, "")
+        self.assertTrue(updated.spec["merge_fix"]["effective"])
+        self.assertTrue(updated.spec["merge_fix"]["completed_at"])
+        self.assertEqual(updated.spec["landing"]["state"], "awaiting_merge")
+        refreshed_job = self.db.get_item(job.id)
+        assert refreshed_job is not None
+        merge = refreshed_job.spec["merge"]
+        self.assertNotEqual(merge["wait_started_at"], "2026-12-20T00:00:00Z")
+        self.assertTrue(merge.get("last_repair_done_at"))
+        self.assertTrue(merge.get("last_repair_effective"))
+        events = self.db.list_recent_events(
+            entity_type="pr",
+            entity_id="88",
+            event_type="pr.repair_completed",
+            limit=10,
+        )
+        self.assertEqual(len(events), 1)
+        self.assertTrue(events[0].payload["effective"])
+        self.assertEqual(events[0].payload["repair_item_id"], repair.id)
