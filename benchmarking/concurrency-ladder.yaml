@@ -11,6 +11,10 @@ metadata:
 args:
   depth: [ 0 ]
   pp: [ 2048 ]
+  # tg is an exact generation length, not only a cap: a short-answer model that
+  # stops after ~2 tokens leaves too few content deltas for the decode-evidence
+  # guard (>=3 deltas / >=2 emission gaps) and the whole ladder is refused.
+  exact_tg: true
   tg: [ 128 ]
   concurrency: [ 1, 2, 5, 10 ]
   prefix_caching: true
