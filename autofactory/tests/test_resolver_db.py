@@ -110,7 +110,7 @@ class ResolverDbToolTests(unittest.TestCase):
         self.assertIn("items", names)
         self.assertIn("events", names)
         self.assertIn("stage_runs", names)
-        self.assertEqual(tables["schema_version"], 38)
+        self.assertEqual(tables["schema_version"], 39)
 
         described = self._ok("describe", "items")
         columns = {col["name"] for col in described["columns"]}

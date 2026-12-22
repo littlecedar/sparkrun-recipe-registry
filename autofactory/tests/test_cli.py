@@ -838,3 +838,135 @@ class DeployUpdateCLITests(unittest.TestCase):
             self.assertEqual(code, 7)
             self.assertIn(f"applying {'e' * 40}", out)
             self.assertEqual(record.read_text(encoding="utf-8").split(), ["--apply"])
+
+
+class MergeRecoveryCLITests(unittest.TestCase):
+    def _config(self, root: Path) -> Path:
+        repo = root / "repo"
+        (repo / "autofactory").mkdir(parents=True)
+        state = root / "state"
+        state.mkdir()
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        (cfg_dir / "config.toml").write_text(
+            f'[paths]\nrepo_dir = "{repo.as_posix()}"\nstate_dir = "{state.as_posix()}"\n',
+            encoding="utf-8",
+        )
+        (cfg_dir / "fleet.toml").write_text(
+            "[cluster]\nname = \"WOPR\"\nssh_user = \"operator\"\n"
+            "head_node_id = \"node-30\"\nbeegfs_mount = \"/mnt/beegfs\"\n\n"
+            "[[nodes]]\nnode_id = \"node-30\"\nhost = \"198.51.100.30\"\nrole = \"head\"\n",
+            encoding="utf-8",
+        )
+        return cfg_dir
+
+    def _seed(self, state: Path):
+        db = FactoryDB(state / "factory.db")
+        db.initialize()
+        owner = db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Owner of PR #7",
+            item_id="owner-7",
+            track="support",
+            stage=Stage.DONE,
+            status=ItemStatus.DONE,
+            pr_branch="autofactory/owner-7",
+            pr_url="https://github.com/example/repo/pull/7",
+            actor="test",
+        )
+        db.upsert_pull_request_state(
+            "example/repo",
+            7,
+            state="closed",
+            head_branch=owner.pr_branch,
+            head_sha="a" * 40,
+            item_id=owner.id,
+        )
+        db.append_event(
+            "pr",
+            "7",
+            "pr.conflict_verdict",
+            actor="test",
+            payload={
+                "pr_number": 7,
+                "owner_item_id": owner.id,
+                "merge_item_id": "item-merge-pr-7",
+                "conditions": ["wait_deadline"],
+                "blocked_reason": "local gate is red",
+                "verified_conflict": False,
+            },
+        )
+        count = len(db.list_events(entity_type="pr", entity_id="7", limit=100))
+        db.close()
+        return count
+
+    def _run(self, cfg_dir: Path, *args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli_main([*args, "--config-dir", str(cfg_dir)])
+        return code, out.getvalue()
+
+    def test_parser_accepts_audit_and_explicit_recover(self) -> None:
+        from autofactory.cli import build_parser
+
+        parser = build_parser()
+        audit = parser.parse_args(["merge-recovery", "audit", "--json"])
+        self.assertEqual((audit.mr_cmd, audit.as_json), ("audit", True))
+        recover = parser.parse_args(
+            ["merge-recovery", "recover", "--pr", "7", "--dry-run", "--json"]
+        )
+        self.assertEqual(
+            (recover.mr_cmd, recover.pr, recover.dry_run, recover.as_json),
+            ("recover", 7, True, True),
+        )
+
+    def test_audit_json_is_read_only_and_reports_landing_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            before = self._seed(root / "state")
+            code, out = self._run(cfg_dir, "merge-recovery", "audit", "--json")
+            self.assertEqual(code, 0, out)
+            audit = json.loads(out)
+            self.assertTrue(audit["read_only"])
+            self.assertEqual(audit["count"], 1)
+            self.assertEqual(audit["records"][0]["pr_number"], 7)
+            self.assertTrue(audit["records"][0]["needs_recovery"])
+            self.assertTrue(audit["landing_dry_run"]["unlanded"])
+            db = FactoryDB(root / "state" / "factory.db")
+            try:
+                item = db.get_item("owner-7")
+                self.assertIs(item.status, ItemStatus.DONE)
+                self.assertEqual(
+                    len(db.list_events(entity_type="pr", entity_id="7", limit=100)),
+                    before,
+                )
+            finally:
+                db.close()
+
+    def test_recover_cli_dispatches_explicit_pr_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            self._seed(root / "state")
+            fake = {
+                "ok": True,
+                "pr_number": 7,
+                "new_pr_number": 97,
+                "new_pr_url": "https://github.com/example/repo/pull/97",
+            }
+            with mock.patch(
+                "autofactory.recovery.recover_closed_pr", return_value=fake
+            ) as recover:
+                code, out = self._run(
+                    cfg_dir, "merge-recovery", "recover", "--pr", "7", "--json"
+                )
+            self.assertEqual(code, 0, out)
+            payload = json.loads(out)
+            self.assertEqual(payload["new_pr_number"], 97)
+            recover.assert_called_once()
+            args, kwargs = recover.call_args
+            self.assertEqual(args[1], 7)
+            self.assertEqual(kwargs["repo_dir"], root / "repo")
+            self.assertEqual(kwargs["state_dir"], root / "state")
+            self.assertEqual(kwargs["actor"], "operator")

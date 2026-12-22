@@ -37,6 +37,7 @@ from autofactory.models import (
     RESOLVED_GATE_STATUSES,
     TERMINAL_STAGES,
     Item,
+    ItemStatus,
     Receipt,
     StageRun,
     Track,
@@ -821,6 +822,7 @@ def _default_legs(
             now=now,
             dry_run=report.dry_run,
             actor=actor,
+            state_dir=state_dir,
         )
         report.branches_pruned.extend(result["pruned"])
         report.branches_kept.extend(result["kept"])
@@ -1130,6 +1132,56 @@ def _delete_phase(
 # ---------------------------------------------------------------------------
 
 
+def _preserve_branch_bundle(
+    repo_dir: Path,
+    state_dir: Path,
+    *,
+    remote: str,
+    branch: str,
+    number: int,
+    tip_sha: str,
+    reason: str,
+) -> tuple[Path | None, str]:
+    """Create and verify a bundle for a branch before it is deleted."""
+    if not tip_sha:
+        return None, "no tip sha to bundle"
+    safe = branch.replace("/", "_").replace("\\", "_")
+    folder = state_dir / "removed-branches"
+    folder.mkdir(parents=True, exist_ok=True)
+    label = str(number) if number > 0 else "no-pr"
+    bundle = folder / f"{label}-{safe}-{tip_sha[:12]}.bundle"
+    if bundle.exists():
+        bundle.unlink()
+    ref = f"refs/remotes/{remote}/{branch}"
+    created = _git(
+        repo_dir, "bundle", "create", str(bundle), ref, check=False
+    )
+    if created.returncode != 0:
+        detail = (created.stderr or created.stdout).strip()[:400]
+        return None, f"bundle create failed: {detail}"
+    verified = _git(repo_dir, "bundle", "verify", str(bundle), check=False)
+    if verified.returncode != 0:
+        detail = (verified.stderr or verified.stdout).strip()[:400]
+        bundle.unlink(missing_ok=True)
+        return None, f"bundle verify failed: {detail}"
+    manifest = folder / "manifest.jsonl"
+    entry = {
+        "number": number,
+        "branch": branch,
+        "head": tip_sha,
+        "bundle_path": str(bundle),
+        "reason": reason,
+        "preserved_at": utc_now_iso(),
+    }
+    try:
+        with manifest.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, sort_keys=True) + "\n")
+    except OSError as exc:
+        bundle.unlink(missing_ok=True)
+        return None, f"bundle manifest write failed: {exc}"
+    return bundle, ""
+
+
 def prune_terminal_branches(
     db: FactoryDB,
     *,
@@ -1141,17 +1193,21 @@ def prune_terminal_branches(
     now: float,
     dry_run: bool,
     actor: str,
+    state_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Delete a branch only when its PR is terminal or it has no PR at all.
 
-    Never the base branch, never a branch a non-terminal item claims, never one
-    with a live record, and never the gc digest branch while its digest is
-    open. A fetch failure proves nothing and deletes nothing.
+    Never the base branch, never a branch an active/awaiting-merge/recovery item
+    claims, never one with a live record, and never the gc digest branch while
+    its digest is open. A closed-unmerged or no-PR branch is bundled and the
+    bundle verified before deletion; a fetch failure proves nothing and deletes
+    nothing.
     """
-    report: dict[str, Any] = {"pruned": [], "kept": [], "errors": []}
+    report: dict[str, Any] = {"pruned": [], "kept": [], "preserved": [], "errors": []}
     if repo_dir is None:
         report["errors"].append("no repo_dir configured; branches untouched")
         return report
+    bundle_root = Path(state_dir) if state_dir is not None else store.path.parent
     fetch = _git(repo_dir, "fetch", "--prune", remote, check=False)
     if fetch.returncode != 0:
         report["errors"].append(
@@ -1184,11 +1240,19 @@ def prune_terminal_branches(
         branch = str(row.get("head_branch") or "")
         if branch:
             by_branch.setdefault(branch, []).append(row)
-    claimed = {
-        item.pr_branch
-        for item in db.list_items()
-        if item.pr_branch and item.stage not in TERMINAL_STAGES
-    }
+    claimed: set[str] = set()
+    for item in db.list_items():
+        if not item.pr_branch:
+            continue
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        landing = spec.get("landing") if isinstance(spec.get("landing"), dict) else {}
+        awaiting = item.status is ItemStatus.AWAITING_MERGE
+        unlanded = (
+            str(landing.get("state") or "") in {"awaiting_merge", "unlanded"}
+            or bool(landing.get("needs_recovery"))
+        )
+        if item.stage not in TERMINAL_STAGES or awaiting or unlanded:
+            claimed.add(item.pr_branch)
     digest_open = store.open_digest() is not None
     for branch in sorted(tips):
         if branch == DIGEST_BRANCH and digest_open:
@@ -1227,6 +1291,52 @@ def prune_terminal_branches(
         if dry_run:
             report["pruned"].append({**candidate, "dry_run": True})
             continue
+        needs_bundle = (
+            candidate["reason"] == "no_pr"
+            or str(candidate.get("state") or "") != "merged"
+        )
+        preserved_entry: dict[str, Any] = {}
+        if needs_bundle:
+            resolved = _git(
+                repo_dir, "rev-parse", "--verify", "--quiet",
+                f"refs/remotes/{remote}/{branch}", check=False,
+            )
+            tip_sha = (resolved.stdout or "").strip()
+            if not tip_sha:
+                report["errors"].append(
+                    f"{branch}: cannot resolve tip for preservation bundle"
+                )
+                report["kept"].append({"branch": branch, "reason": "bundle_missing"})
+                continue
+            number = int(candidate.get("number") or 0)
+            bundle, bundle_error = _preserve_branch_bundle(
+                repo_dir,
+                bundle_root,
+                remote=remote,
+                branch=branch,
+                number=number,
+                tip_sha=tip_sha,
+                reason=candidate["reason"],
+            )
+            if bundle is None:
+                report["errors"].append(f"{branch}: {bundle_error}")
+                report["kept"].append({"branch": branch, "reason": "bundle_failed"})
+                continue
+            preserved_entry = {
+                "number": number,
+                "branch": branch,
+                "head": tip_sha,
+                "bundle_path": str(bundle),
+                "reason": candidate["reason"],
+            }
+            db.append_event(
+                "pr" if number > 0 else "branch",
+                str(number) if number > 0 else branch,
+                "pr.branch_preserved",
+                actor=actor,
+                payload=preserved_entry,
+            )
+            report["preserved"].append(preserved_entry)
         deleted = _git(repo_dir, "push", remote, "--delete", branch, check=False)
         if deleted.returncode != 0:
             report["errors"].append(
@@ -1245,6 +1355,11 @@ def prune_terminal_branches(
                     "reason": "pr_terminal",
                     "state": candidate["state"],
                     "terminal_at": candidate["terminal_at"],
+                    **(
+                        {"bundle_path": preserved_entry["bundle_path"]}
+                        if preserved_entry
+                        else {}
+                    ),
                 },
             )
         else:
@@ -1253,7 +1368,16 @@ def prune_terminal_branches(
                 branch,
                 "pr.branch_pruned",
                 actor=actor,
-                payload={"branch": branch, "reason": "no_pr", "tip": candidate["tip"]},
+                payload={
+                    "branch": branch,
+                    "reason": "no_pr",
+                    "tip": candidate["tip"],
+                    **(
+                        {"bundle_path": preserved_entry["bundle_path"]}
+                        if preserved_entry
+                        else {}
+                    ),
+                },
             )
         report["pruned"].append(candidate)
     return report

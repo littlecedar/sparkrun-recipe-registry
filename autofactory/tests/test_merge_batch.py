@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ from unittest import mock
 
 from autofactory.config import GitHubConfig, MergeBatchConfig
 from autofactory.db import FactoryDB
-from autofactory.models import ItemStatus
+from autofactory.models import ItemStatus, Stage
 from autofactory.pipeline import merge as merge_mod
 from autofactory.pipeline import merge_batch
 from autofactory.pipeline.merge import run_merge_stage
@@ -225,6 +226,7 @@ class MergeBatchTests(unittest.TestCase):
         branch: str = "",
         fork: bool = False,
         requester: str = "operator",
+        owner_kwargs: dict | None = None,
     ) -> str:
         branch = branch or f"autofactory/item-{number}"
         work = self.tmp / f"work-{number}"
@@ -253,6 +255,7 @@ class MergeBatchTests(unittest.TestCase):
             pr_url=pr_url,
             pr_branch=branch,
             actor="test",
+            **(owner_kwargs or {}),
         )
         self.db.request_pr_merge(
             number, requester=requester, source_item_id=owner.id
@@ -833,6 +836,212 @@ class MergeBatchTests(unittest.TestCase):
             merge_batch.merge_batch_states(self.db, batch_id)[batch_id]["state"],
             "completed",
         )
+
+    def test_batch_ledger_rebase_resolves_allowlisted_conflict(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        (self.repo / "tools").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(
+            repo_root / "tools" / "recipe-census.py",
+            self.repo / "tools" / "recipe-census.py",
+        )
+        shutil.copy2(
+            repo_root / "tools" / "ledger-policy.json",
+            self.repo / "tools" / "ledger-policy.json",
+        )
+        pkg = self.repo / "autofactory" / "autofactory"
+        pkg.mkdir(parents=True, exist_ok=True)
+        for name in ("recipe_census.py", "recipe_index.py"):
+            shutil.copy2(
+                repo_root / "autofactory" / "autofactory" / name,
+                pkg / name,
+            )
+        (self.repo / "recipes" / "qwen4" / "arm.yaml").write_text(
+            "model: org/Test-Model\n"
+            "runtime: sglang\n"
+            "served_model_name: test-model\n"
+            "container: ghcr.io/example/test:latest\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", ".")
+        _git(
+            self.repo,
+            "-c", "user.name=t", "-c", "user.email=t@local",
+            "commit", "-m", "seed ledger tools",
+        )
+        _git(self.repo, "push", "origin", "main")
+        base = _git(self.repo, "rev-parse", "HEAD")
+        readme = self.repo / "recipes" / "qwen4" / "README.md"
+        original = readme.read_text(encoding="utf-8")
+        _git(self.repo, "checkout", "-b", "pr-ledger")
+        readme.write_text(original + "- side arm\n", encoding="utf-8")
+        _git(self.repo, "add", "recipes/qwen4/README.md")
+        _git(
+            self.repo,
+            "-c", "user.name=t", "-c", "user.email=t@local",
+            "commit", "-m", "side row",
+        )
+        side_head = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "push", "-u", "origin", "pr-ledger")
+        _git(self.repo, "checkout", "main")
+        readme.write_text(original + "- main arm\n", encoding="utf-8")
+        _git(self.repo, "add", "recipes/qwen4/README.md")
+        _git(
+            self.repo,
+            "-c", "user.name=t", "-c", "user.email=t@local",
+            "commit", "-m", "main row",
+        )
+        main_head = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "push", "origin", "main")
+        tree = self.tmp / "ledger-batch-tree"
+        _git(self.tmp, "clone", "--no-hardlinks", str(self.bare), str(tree))
+        _git(tree, "fetch", "origin", "+refs/heads/*:refs/remotes/origin/*")
+        candidate = merge_batch._Candidate(
+            pr_number=90,
+            item_id="item-merge-pr-90",
+            item=mock.Mock(),
+            merge={},
+            view={},
+            branch="pr-ledger",
+            orig_head=side_head,
+        )
+        ok, detail = merge_batch._rebase_candidate(
+            tree, "origin", candidate, main_head, self.repo
+        )
+        self.assertTrue(ok, detail)
+        self.assertEqual(candidate.orig_head, side_head)
+        self.assertTrue(candidate.rebased_head)
+        self.assertNotEqual(candidate.rebased_head, base)
+        merged_text = (tree / "recipes" / "qwen4" / "README.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("- side arm", merged_text)
+        self.assertIn("- main arm", merged_text)
+
+    def test_batch_rebase_non_ledger_conflict_still_blocks(self) -> None:
+        path = self.repo / "code.py"
+        path.write_text("x = 1\n", encoding="utf-8")
+        _git(self.repo, "add", "code.py")
+        _git(
+            self.repo,
+            "-c", "user.name=t", "-c", "user.email=t@local",
+            "commit", "-m", "base code",
+        )
+        _git(self.repo, "push", "origin", "main")
+        _git(self.repo, "checkout", "-b", "pr-code")
+        path.write_text("x = 2\n", encoding="utf-8")
+        _git(self.repo, "add", "code.py")
+        _git(
+            self.repo,
+            "-c", "user.name=t", "-c", "user.email=t@local",
+            "commit", "-m", "side code",
+        )
+        side_head = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "push", "-u", "origin", "pr-code")
+        _git(self.repo, "checkout", "main")
+        path.write_text("x = 3\n", encoding="utf-8")
+        _git(self.repo, "add", "code.py")
+        _git(
+            self.repo,
+            "-c", "user.name=t", "-c", "user.email=t@local",
+            "commit", "-m", "main code",
+        )
+        main_head = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "push", "origin", "main")
+        tree = self.tmp / "conflict-batch-tree"
+        _git(self.tmp, "clone", "--no-hardlinks", str(self.bare), str(tree))
+        _git(tree, "fetch", "origin", "+refs/heads/*:refs/remotes/origin/*")
+        candidate = merge_batch._Candidate(
+            pr_number=91,
+            item_id="item-merge-pr-91",
+            item=mock.Mock(),
+            merge={},
+            view={},
+            branch="pr-code",
+            orig_head=side_head,
+        )
+        ok, detail = merge_batch._rebase_candidate(
+            tree, "origin", candidate, main_head, self.repo
+        )
+        self.assertFalse(ok)
+        self.assertIn("code.py", detail)
+        self.assertEqual(candidate.rebased_head, "")
+
+    def test_batch_member_landing_waits_for_each_pr_merge(self) -> None:
+        self._add_pr(
+            1,
+            "a.txt",
+            "alpha\n",
+            owner_kwargs={
+                "track": "support",
+                "stage": "verifying",
+                "status": "awaiting_merge",
+                "spec": {
+                    "landing": {
+                        "state": "awaiting_merge",
+                        "pr_number": 1,
+                        "pr_url": "https://github.com/example/repo/pull/1",
+                    }
+                },
+            },
+        )
+        self._add_pr(
+            2,
+            "b.txt",
+            "beta\n",
+            owner_kwargs={
+                "track": "support",
+                "stage": "verifying",
+                "status": "awaiting_merge",
+                "spec": {
+                    "landing": {
+                        "state": "awaiting_merge",
+                        "pr_number": 2,
+                        "pr_url": "https://github.com/example/repo/pull/2",
+                    }
+                },
+            },
+        )
+        outcome, _gate, _checks = self._run(1)
+        self.assertTrue(outcome.ok, outcome.error)
+        owner1_id = merge_mod._merge_state(self._job(1))["source_item_id"]
+        owner2_id = merge_mod._merge_state(self._job(2))["source_item_id"]
+        for owner_id in (owner1_id, owner2_id):
+            owner = self.db.get_item(owner_id)
+            self.assertIs(owner.status, ItemStatus.AWAITING_MERGE)
+            self.assertEqual(owner.shipped_at, "")
+        self.db.upsert_pull_request_state(
+            "example/repo",
+            1,
+            state="merged",
+            head_branch="autofactory/item-1",
+            head_sha=self._branch_tip("autofactory/item-1"),
+            item_id=owner1_id,
+        )
+        report1 = merge_mod.finalize_landing(
+            self.db, 1, "m" * 40, repo="example/repo"
+        )
+        self.assertEqual(report1["finalized"][0]["item_id"], owner1_id)
+        owner1 = self.db.get_item(owner1_id)
+        owner2 = self.db.get_item(owner2_id)
+        self.assertIs(owner1.status, ItemStatus.DONE)
+        self.assertTrue(owner1.shipped_at)
+        self.assertIs(owner2.status, ItemStatus.AWAITING_MERGE)
+        self.assertEqual(owner2.shipped_at, "")
+        self.db.upsert_pull_request_state(
+            "example/repo",
+            2,
+            state="merged",
+            head_branch="autofactory/item-2",
+            head_sha=self._branch_tip("autofactory/item-2"),
+            item_id=owner2_id,
+        )
+        report2 = merge_mod.finalize_landing(
+            self.db, 2, "n" * 40, repo="example/repo"
+        )
+        self.assertEqual(report2["finalized"][0]["item_id"], owner2_id)
+        owner2 = self.db.get_item(owner2_id)
+        self.assertIs(owner2.status, ItemStatus.DONE)
+        self.assertTrue(owner2.shipped_at)
 
 
 if __name__ == "__main__":

@@ -324,13 +324,15 @@ def _instruction(batch: dict[str, Any]) -> str:
         "2. Append one provenance entry per retired arm to `attic/<lane>/ARMS-MANIFEST.md`: "
         "arm path, ranked row (score, evidence date, verdict, model GB, family), batch id, "
         "any operator note, and today's date. Keep existing manifest text intact.",
-        "3. Update every shipped-tree reference to the moved arms: root `README.md` rows and "
-        "footnotes, each affected `recipes/<lane>/README.md` (TOC, section, lane summary), "
-        "other lane READMEs that link the moved recipe, `AGENTS.md` waiver/roster tables, and "
-        "any test/tool/benchmarking/mod/plugin reference. Repoint a guard to the attic copy "
-        "rather than dropping its coverage. Keep a lane README and its attic index when a "
-        "lane loses its last shipped arm; the qwen3 lane selection retires both remaining "
-        "qwen3 arms, so qwen3 has no shipped arms afterwards.",
+        "3. Update every shipped-tree reference to the moved arms: each affected "
+        "`recipes/<lane>/README.md` (TOC, section, lane summary), other lane READMEs that "
+        "link the moved recipe, `AGENTS.md` waiver/roster tables, and any "
+        "test/tool/benchmarking/mod/plugin reference. The daemon removes each moved arm's "
+        "root `README.md` row, footnote, and links automatically; still check the root index "
+        "for prose naming the retired arm. Repoint a guard to the attic copy rather than "
+        "dropping its coverage. Keep a lane README and its attic index when a lane loses its "
+        "last shipped arm; the qwen3 lane selection retires both remaining qwen3 arms, so "
+        "qwen3 has no shipped arms afterwards.",
         "4. If a moved arm was the last consumer of a lane-local mod, keep the mod and its "
         "guard working (move it to `attic/<lane>/mods/` only when its guard is repointed); "
         "never leave a test pointing at a moved path.",

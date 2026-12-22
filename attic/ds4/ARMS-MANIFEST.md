@@ -58,3 +58,7 @@ active retirement batch `retire-abac56e6a401`, so this #2 overall arm is archive
 here.
 
 - `recipes/ds4/zz-ds4-1017-picom-interleave.yaml` — #2 overall and #1 in `ds4` · 52.4 · 2026-12-16T20:09:52Z · verdict failed · 0.0 GB · DeepSeek-V4.1-Flash. The unbooted PR #38 `--interleave-pct 50` experiment with a provisional image tag; model `deepseek-ai/DeepSeek-V4.1-Flash-1017` **retained**: shared with the shipped exact picom arm. Archived to `attic/ds4/zz-ds4-1017-picom-interleave.yaml`.
+
+## Operator drain for the Picom memory-growth probe (2026-12-22)
+
+- `recipes/ds4/zz-ds4-1017-picom-memory-growth.yaml` — the family #27 wrapper recipe that carries the pre-registered `MEMORY_GROWTH_MEASURE` harness. Measured 2026-12-07 on the four-rank picom serve: receipt `rcpt-3e3752581fbd`, run `run-745813c559d4`, `measured=1`, `validity.valid=true`, healthy boot, `oom_verdict=clean`; 983,040-token prompt (confirmed 982,947–982,975), ten unique-nonce repeats, 21 samples/rank. Peak growth **0.243 GiB** on node-31 (plateau 0.209 GiB), **0.000 GiB** on nodes 32–34; cap not reached (`admitted_bytes` 1,380,933,832 = 1.286 GiB of the 4.0 GiB cap). Verdict: `growth ≤ 0.243 GiB; cap not reached`. Retired 2026-12-22 after the measurement closed; model `deepseek-ai/DeepSeek-V4.1-Flash-1017` retained: shared with the shipped exact picom arm. Archived to `attic/ds4/zz-ds4-1017-picom-memory-growth.yaml`.

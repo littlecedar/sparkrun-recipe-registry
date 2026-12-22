@@ -337,13 +337,13 @@ class AssetSchemaAndDbTests(unittest.TestCase):
             migrated = FactoryDB(path)
             migrated.initialize()
             try:
-                self.assertEqual(SCHEMA_VERSION, 38)
-                self.assertEqual(migrated.pragma_info()["schema_version"], 38)
+                self.assertEqual(SCHEMA_VERSION, 39)
+                self.assertEqual(migrated.pragma_info()["schema_version"], 39)
                 self.assertEqual(
                     migrated._conn()
                     .execute("SELECT MAX(version) FROM schema_migrations")
                     .fetchone()[0],
-                    38,
+                    39,
                 )
                 asset = migrated.create_item(
                     kind=ItemKind.ASSET,

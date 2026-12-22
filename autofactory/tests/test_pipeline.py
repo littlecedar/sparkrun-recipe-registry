@@ -1446,8 +1446,9 @@ class PipelineStagesTests(unittest.TestCase):
                 open_pr=True,
             )
             self.assertTrue(ship_res.ok)
-            self.assertEqual(ship_res.item.stage, Stage.DONE)
-            self.assertEqual(ship_res.item.status, ItemStatus.DONE)
+            self.assertEqual(ship_res.item.stage, Stage.INCLUSION_ASSESSMENT)
+            self.assertEqual(ship_res.item.status, ItemStatus.AWAITING_MERGE)
+            self.assertIsNotNone(ship_res.item.pr_url)
             self.assertEqual(ship_res.item.pr_url, "https://github.com/example/repo/pull/42")
             self.assertEqual(ship_res.item.spec["pr_state"], "OPEN")
             self.assertEqual(
@@ -1583,8 +1584,9 @@ class PipelineStagesTests(unittest.TestCase):
                 open_pr=True,
             )
             self.assertTrue(ship_res.ok)
-            self.assertEqual(ship_res.item.stage, Stage.DONE)
-            self.assertEqual(ship_res.item.status, ItemStatus.DONE)
+            self.assertEqual(ship_res.item.stage, Stage.INCLUSION_ASSESSMENT)
+            self.assertEqual(ship_res.item.status, ItemStatus.AWAITING_MERGE)
+            self.assertIsNotNone(ship_res.item.pr_url)
             claims = [r for r in self.db.list_reclaims() if r.item_id == item.id]
             self.assertEqual(len(claims), 1)
             self.assertEqual(claims[0].gate_id, "auto:" + str(event.id))
@@ -1629,8 +1631,9 @@ class PipelineStagesTests(unittest.TestCase):
                 open_pr=True,
             )
             self.assertTrue(ship_res.ok)
-            self.assertEqual(ship_res.item.stage, Stage.DONE)
-            self.assertEqual(ship_res.item.status, ItemStatus.DONE)
+            self.assertEqual(ship_res.item.stage, Stage.INCLUSION_ASSESSMENT)
+            self.assertEqual(ship_res.item.status, ItemStatus.AWAITING_MERGE)
+            self.assertIsNotNone(ship_res.item.pr_url)
             self.assertEqual(
                 [r for r in self.db.list_reclaims() if r.item_id == item.id], []
             )
@@ -1672,8 +1675,9 @@ class PipelineStagesTests(unittest.TestCase):
                 gh_bin=str(fake_gh),
             )
             self.assertTrue(res.ok)
-            self.assertEqual(res.item.stage, Stage.DONE)
-            self.assertEqual(res.item.status, ItemStatus.DONE)
+            self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
+            self.assertEqual(res.item.status, ItemStatus.AWAITING_MERGE)
+            self.assertIsNotNone(res.item.pr_url)
             self.assertEqual(res.item.pr_url, "https://github.com/example/repo/pull/42")
             self.assertEqual(
                 [r for r in self.db.list_reclaims() if r.item_id == item.id], []
@@ -1728,8 +1732,8 @@ class PipelineStagesTests(unittest.TestCase):
                 open_pr=True,
             )
         self.assertTrue(res.ok)
-        self.assertEqual(res.item.stage, Stage.DONE)
-        self.assertEqual(res.item.status, ItemStatus.DONE)
+        self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
+        self.assertEqual(res.item.status, ItemStatus.AWAITING_MERGE)
         self.assertEqual(res.item.pr_url, "https://github.com/example/repo/pull/42")
         reclaims = self.db.list_reclaims()
         self.assertEqual(len(reclaims), 1)
@@ -1783,7 +1787,7 @@ class PipelineStagesTests(unittest.TestCase):
                 gh_bin=str(fake_gh),
             )
             self.assertTrue(res.ok)
-            self.assertEqual(res.item.stage, Stage.DONE)
+            self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
             rows = [r for r in self.db.list_reclaims() if r.item_id == item.id]
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0].gate_id, "auto:" + str(event.id))
@@ -1832,7 +1836,7 @@ class PipelineStagesTests(unittest.TestCase):
                     gh_bin=str(fake_gh),
                 )
             self.assertTrue(res.ok)
-            self.assertEqual(res.item.stage, Stage.DONE)
+            self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
             failed = self.db.list_recent_events(
                 entity_type="item",
                 entity_id=item.id,

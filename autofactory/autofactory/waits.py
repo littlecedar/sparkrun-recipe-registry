@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import gates as gate_rules
+from .pipeline import merge_blockers as mb
 from .models import (
     GateStatus,
     HOLDING_STAGES,
@@ -284,6 +285,261 @@ def _blockers_clear(db: Any, item: Item) -> bool:
     return True
 
 
+def _merge_wait_started(merge: Mapping[str, Any], item: Item, now: float) -> float:
+    """Explicit merge wait clock; legacy records fall back to their block time."""
+    return (
+        _parse_ts(merge.get("wait_started_at"))
+        or _parse_ts(merge.get("first_blocked_at"))
+        or _parse_ts(item.updated_at)
+        or now
+    )
+
+
+def _merge_repair_item(db: Any, item: Item, merge: Mapping[str, Any]) -> Item | None:
+    number = int(merge.get("pr_number") or item.pr_url.rsplit("/", 1)[-1] or 0)
+    block_seq = int(merge.get("block_seq") or 0)
+    candidates = [
+        str(merge.get("fix_item_id") or ""),
+        f"item-merge-fix-pr-{number}" if number else "",
+    ]
+    if number and block_seq:
+        candidates.append(f"item-merge-fix-pr-{number}-b{block_seq}")
+    for fix_id in candidates:
+        if not fix_id:
+            continue
+        fix = db.get_item(fix_id)
+        if fix is not None and fix.stage is not Stage.RETIRED:
+            return fix
+    for card in db.list_items():
+        if card.stage is Stage.RETIRED:
+            continue
+        spec = card.spec if isinstance(card.spec, dict) else {}
+        fix = spec.get("merge_fix") if isinstance(spec.get("merge_fix"), dict) else {}
+        if number and int(fix.get("pr_number") or 0) == number:
+            return card
+    return None
+
+
+def _merge_progress_active(db: Any, item: Item, merge: Mapping[str, Any]) -> str:
+    """A repair card or owning item still working pauses the wait clock."""
+    repair = _merge_repair_item(db, item, merge)
+    if repair is not None:
+        if repair.stage in DISPATCH_STAGES or repair.status in {
+            ItemStatus.QUEUED,
+            ItemStatus.RUNNING,
+        }:
+            return f"repair:{repair.id}"
+    owner_id = str(merge.get("source_item_id") or "")
+    if owner_id:
+        owner = db.get_item(owner_id)
+        if owner is not None:
+            if owner.status in {ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING}:
+                return f"owner:{owner.id}"
+            if owner.status is ItemStatus.QUEUED and owner.stage in {
+                Stage.BACKLOG,
+                Stage.RESEARCHING,
+                Stage.AUTHORING,
+            }:
+                return f"owner:{owner.id}"
+    return ""
+
+
+def _probe_live_pr(
+    number: int,
+    merge: Mapping[str, Any],
+    *,
+    repo_dir: Path | None,
+    gh_bin: str,
+) -> dict[str, Any] | None:
+    if repo_dir is None or number <= 0:
+        return None
+    try:
+        from .pipeline import merge as merge_mod
+
+        return merge_mod.probe_pr_merge_view(
+            gh_bin or "gh", number, repo_dir, attempts=3, delay_s=2.0
+        )
+    except Exception:  # noqa: BLE001 - an offline probe never closes anything
+        return None
+
+
+def _clear_legacy_verdict(
+    db: Any, item: Item, merge: Mapping[str, Any], actor: str, *, why: str
+) -> dict[str, Any]:
+    """Clear a verdict with no live conflict proof and requeue blocked jobs."""
+    number = int(merge.get("pr_number") or item.pr_url.rsplit("/", 1)[-1] or 0)
+    updated = {
+        key: value
+        for key, value in merge.items()
+        if key not in {"conflict_verdict", "verified_conflict"}
+    }
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    item = db.update_item(
+        item.id,
+        expected_version=item.version,
+        actor=actor,
+        spec={**spec, "merge": updated},
+    )
+    requeued = False
+    if item.status is ItemStatus.BLOCKED:
+        try:
+            item = db.transition_item(
+                item.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.BLOCKED,
+                expected_version=item.version,
+                actor=actor,
+                reason=f"legacy conflict verdict cleared: {why}"[:300],
+            )
+            requeued = True
+        except Exception:  # noqa: BLE001 - another tick will retry the clear
+            pass
+    db.append_event(
+        "pr",
+        str(number),
+        "pr.conflict_verdict_cleared",
+        actor=actor,
+        payload={
+            "pr_number": number,
+            "merge_item_id": item.id,
+            "reason": why,
+            "requeued": requeued,
+        },
+    )
+    return {
+        "outcome": "cleared",
+        "reason": "conflict_verdict_cleared",
+        "requeued": requeued,
+    }
+
+
+def resolve_merge_wait(
+    db: Any,
+    item: Item,
+    merge: Mapping[str, Any],
+    *,
+    actor: str,
+    repo_dir: Path | None = None,
+    gh_bin: str = "",
+) -> dict[str, Any] | None:
+    """Resolve one expired merge wait: reconcile, verified close, or escalate."""
+    number = int(merge.get("pr_number") or item.pr_url.rsplit("/", 1)[-1] or 0)
+    if number <= 0:
+        return None
+    live = _probe_live_pr(number, merge, repo_dir=repo_dir, gh_bin=gh_bin)
+    live_state = str((live or {}).get("state") or "").upper()
+    if live_state in {"MERGED", "CLOSED"}:
+        from . import scheduler as scheduler_mod
+
+        try:
+            if item.status in {ItemStatus.BLOCKED, ItemStatus.QUEUED}:
+                merge_commit = ""
+                if live_state == "MERGED":
+                    commit = (live or {}).get("mergeCommit")
+                    merge_commit = (
+                        str(commit.get("oid") or "")
+                        if isinstance(commit, Mapping)
+                        else str(commit or "")
+                    )
+                scheduler_mod._resolve_merge_job(
+                    db, item, number, live_state, merge_commit, actor=actor
+                )
+            else:
+                # Parked/armed jobs reconcile through the shared landing path.
+                if live_state == "MERGED":
+                    from .pipeline import merge as merge_mod
+
+                    commit = (live or {}).get("mergeCommit")
+                    merge_commit = (
+                        str(commit.get("oid") or "")
+                        if isinstance(commit, Mapping)
+                        else str(commit or "")
+                    )
+                    merge_mod.finalize_landing(db, number, merge_commit, actor=actor)
+        except Exception:  # noqa: BLE001 - keep the wait open to retry reconcile
+            LOGGER.exception("merge job reconcile failed for %s", item.id)
+            return None
+        return {
+            "outcome": "reconcile",
+            "reason": "pr_merged" if live_state == "MERGED" else "pr_closed",
+        }
+    if merge.get("conflict_verdict") and (
+        not merge.get("verified_conflict") or (live is not None and not mb.live_conflict(live))
+    ):
+        return _clear_legacy_verdict(
+            db, item, merge, actor, why="legacy or unverified conflict verdict"
+        )
+    active = _merge_progress_active(db, item, merge)
+    if active:
+        return None
+    blocker = merge.get("blocker") if isinstance(merge.get("blocker"), Mapping) else {}
+    verified_live = bool(live is not None and mb.live_conflict(live))
+    if (
+        verified_live
+        and str(blocker.get("class") or "") == "conflict"
+        and blocker.get("paths")
+        and mb.is_close_eligible(merge, live)
+        and item.status in {ItemStatus.BLOCKED, ItemStatus.PARKED}
+    ):
+        from . import scheduler as scheduler_mod
+
+        record = None
+        repo = pr_slug(str(merge.get("pr_url") or item.pr_url or ""))
+        if repo:
+            record = db.pull_request(repo, number)
+        repair = _merge_repair_item(db, item, merge)
+        verified_merge = {**dict(merge), "verified_conflict": True}
+        evidence = scheduler_mod._pr_repair_exhausted(
+            db, item, verified_merge, record, live, repair, verified_conflict=True
+        )
+        if evidence is not None:
+            try:
+                scheduler_mod._escalate_exhausted_pr(
+                    db,
+                    item,
+                    verified_merge,
+                    record,
+                    evidence,
+                    owner_id=str(merge.get("source_item_id") or ""),
+                    actor=actor,
+                    repo_dir=repo_dir,
+                    gh_bin=gh_bin,
+                    verified_conflict=True,
+                )
+            except Exception:  # noqa: BLE001 - failure falls back to escalation
+                LOGGER.exception(
+                    "verified conflict close failed for %s; escalating", item.id
+                )
+            else:
+                current = db.get_item(item.id) or item
+                reason = str(merge.get("blocked_reason") or "merge_wait_deadline")
+                retired = _retire(db, current, f"merge_wait_expired:{reason}", actor)
+                if retired is not None:
+                    return {"outcome": "retire", "reason": "conflict_verdict"}
+                return None
+    from . import scheduler as scheduler_mod
+
+    updated = scheduler_mod.escalate_merge_wait(
+        db,
+        item,
+        merge,
+        actor=actor,
+        blocker=blocker or None,
+        live_view=live,
+    )
+    if updated is None:
+        return None
+    summary = mb.blocker_summary(blocker) if blocker else str(
+        merge.get("blocked_reason") or "blocked"
+    )
+    return {
+        "outcome": "escalate",
+        "reason": "wait_deadline_alert",
+        "blocker_summary": summary,
+        "gate_id": str(updated.get("escalation_gate_id") or ""),
+    }
+
+
 def _row(
     item: Item,
     state: str,
@@ -335,6 +591,7 @@ def wait_rows(
         if item.stage in TERMINAL_STAGES or item.status in {
             ItemStatus.DONE,
             ItemStatus.RETIRED,
+            ItemStatus.AWAITING_MERGE,
         }:
             continue
         spec = item.spec if isinstance(item.spec, dict) else {}
@@ -349,7 +606,9 @@ def wait_rows(
                     # A live resolver case owns this ejection; the wait sweep
                     # must not retire or close the PR underneath it.
                     continue
-            started = _parse_ts(item.updated_at) or ts
+            started = _merge_wait_started(merge, item, ts)
+            paused_by = _merge_progress_active(db, item, merge)
+            blocker = merge.get("blocker") if isinstance(merge.get("blocker"), dict) else {}
             rows.append(
                 _row(
                     item,
@@ -357,8 +616,14 @@ def wait_rows(
                     started,
                     ts,
                     lengths["merge_blocked"],
-                    outcome="retire",
-                    reason="conflict_verdict",
+                    outcome="resolve_merge_wait",
+                    reason="merge_wait_deadline",
+                    expired=False if paused_by else None,
+                    extra={
+                        "block_seq": int(merge.get("block_seq") or 0),
+                        "paused_by": paused_by,
+                        "blocker_class": str(blocker.get("class") or "unknown"),
+                    },
                 )
             )
             continue
@@ -537,108 +802,6 @@ def _retire(db: Any, item: Item, reason: str, actor: str) -> Item | None:
     return retired
 
 
-def _resolve_merge_job(
-    db: Any,
-    item: Item,
-    merge: Mapping[str, Any],
-    actor: str,
-    *,
-    repo_dir: Path | None = None,
-    gh_bin: str = "",
-) -> bool:
-    number = int(merge.get("pr_number") or item.pr_url.rsplit("/", 1)[-1] or 0)
-    reason = str(merge.get("blocked_reason") or "merge_wait_deadline")
-    signature = str(
-        merge.get("conflict_signature")
-        or merge.get("signature")
-        or f"wait:{item.id}"
-    )
-    paths = []
-    spec = item.spec if isinstance(item.spec, dict) else {}
-    support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
-    artifacts = (
-        support.get("artifacts") if isinstance(support.get("artifacts"), dict) else {}
-    )
-    if isinstance(artifacts.get("paths"), list):
-        paths = [str(path) for path in artifacts["paths"]]
-    evidence = {
-        "pr_number": number,
-        "paths": paths,
-        "excerpt": reason[:800],
-        "head_sha": str(merge.get("head_sha") or ""),
-        "base_sha": str(merge.get("base_sha") or ""),
-        "blocked_reason": reason[:1000],
-        "signature": signature,
-        "previous_signature": str(merge.get("previous_conflict_signature") or ""),
-        "auto_retries": int(merge.get("auto_retries") or 0),
-        "repair_attempts": int(merge.get("repair_attempts") or 0),
-        "failed_fix_runs": {"count": 0, "classes": []},
-        "fix_item_id": str(merge.get("fix_item_id") or ""),
-        "first_blocked_at": str(merge.get("first_blocked_at") or item.updated_at),
-        "conditions": ["wait_deadline"],
-    }
-    from . import scheduler as scheduler_mod
-
-    try:
-        scheduler_mod._escalate_exhausted_pr(
-            db,
-            item,
-            merge,
-            None,
-            evidence,
-            owner_id=str(merge.get("source_item_id") or ""),
-            actor=actor,
-            repo_dir=repo_dir,
-            gh_bin=gh_bin,
-        )
-        return True
-    except Exception:  # noqa: BLE001
-        if repo_dir is not None:
-            LOGGER.exception(
-                "PR close failed for %s; leaving the wait open to retry", item.id
-            )
-            return False
-        LOGGER.exception(
-            "PR close failed for %s; recording the conflict verdict locally", item.id
-        )
-    updated_merge = {
-        **dict(merge),
-        "conflict_verdict": True,
-        "conflict_signature": signature,
-    }
-    try:
-        db.update_item(
-            item.id,
-            actor=actor,
-            spec={**spec, "merge": updated_merge},
-        )
-    except Exception:  # noqa: BLE001 - best effort
-        pass
-    repair_id = str(merge.get("fix_item_id") or f"item-merge-fix-pr-{number}")
-    repair = db.get_item(repair_id)
-    if repair is not None:
-        _retire(db, repair, "PR conflict verdict: the repair loop wait expired", actor)
-    db.append_event(
-        "pr",
-        str(number),
-        "pr.conflict_verdict",
-        actor=actor,
-        payload={
-            "verdict": "conflict_verdict",
-            "pr_number": number,
-            "owner_item_id": str(merge.get("source_item_id") or ""),
-            "merge_item_id": item.id,
-            "fix_item_id": repair_id,
-            "conditions": ["wait_deadline"],
-            "signature": signature,
-            "base_sha": str(merge.get("base_sha") or ""),
-            "paths": paths,
-            "blocked_reason": reason[:1000],
-        },
-    )
-    return True
-
-
 def _apply(
     db: Any,
     row: Mapping[str, Any],
@@ -716,16 +879,17 @@ def _apply(
         return {**dict(row), "outcome": "proceed", "reason": "forced_turn_in_budget"}
     if state == "merge_blocked":
         merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
-        if not merge.get("conflict_verdict"):
-            if not _resolve_merge_job(
-                db, item, merge, actor, repo_dir=repo_dir, gh_bin=gh_bin
-            ):
-                return None
-        current = db.get_item(item.id) or item
-        retired = _retire(db, current, f"merge_wait_expired:{reason}", actor)
-        if retired is None:
+        result = resolve_merge_wait(
+            db,
+            item,
+            merge,
+            actor=actor,
+            repo_dir=repo_dir,
+            gh_bin=gh_bin,
+        )
+        if result is None:
             return None
-        return {**dict(row), "outcome": "retire", "reason": "conflict_verdict"}
+        return {**dict(row), **result}
     return None
 
 
@@ -736,16 +900,13 @@ def _reconcile_conflict_verdicts(
     repo_dir: Path | None = None,
     gh_bin: str = "",
 ) -> None:
-    """Close a still-blocked merge job's PR when the verdict predates this sweep.
+    """Clear legacy verdicts without live proof; never close from a clock.
 
-    Only records that are still ``conflicted`` (or absent) are closed: a repaired
-    PR whose row is green/open/terminal is left open. Re-armed, queued, or armed
-    jobs are left alone even with a stale flag.
+    A verdict with no structured conflict blocker and explicit
+    ``verified_conflict`` evidence is not proof of a conflict. It is cleared,
+    ``pr.conflict_verdict_cleared`` is emitted, and a blocked job is requeued
+    for fresh evaluation. Resolver-owned ejections are left alone.
     """
-    if repo_dir is None:
-        return
-    from . import scheduler as scheduler_mod
-
     for item in db.list_items(include_dismissed=True):
         if item.kind is not ItemKind.MERGE_PR:
             continue
@@ -758,41 +919,25 @@ def _reconcile_conflict_verdicts(
         merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
         if not merge.get("conflict_verdict"):
             continue
-        if str(merge.get("state") or "") != "blocked":
+        if merge.get("queue_resolver_case"):
             continue
-        if not str(merge.get("blocked_reason") or "").strip():
-            continue
-        try:
-            number = int(merge.get("pr_number") or item.pr_url.rsplit("/", 1)[-1] or 0)
-        except (TypeError, ValueError):
-            continue
-        repo = pr_slug(str(merge.get("pr_url") or item.pr_url or ""))
-        if number <= 0 or not repo:
-            continue
-        record = db.pull_request(repo, number)
-        if record is not None and str(record.get("state") or "") != "conflicted":
-            continue
-        signature = str(
-            merge.get("conflict_signature") or merge.get("signature") or f"wait:{item.id}"
+        blocker = merge.get("blocker") if isinstance(merge.get("blocker"), Mapping) else {}
+        verified = bool(
+            merge.get("verified_conflict")
+            and str(blocker.get("class") or "") == "conflict"
+            and blocker.get("paths")
         )
-        base_sha = str(merge.get("base_sha") or "")
-        comment = (
-            "Closed automatically: the merge wait deadline expired with a conflict "
-            f"verdict (signature `{signature[:12]}`, base `{base_sha[:12]}`)."
-        )
-        try:
-            scheduler_mod._close_pull_request(
-                number, comment, repo_dir=repo_dir, gh_bin=gh_bin
-            )
-        except Exception:  # noqa: BLE001 - the next sweep retries the close
-            LOGGER.exception("PR close failed for %s; leaving record open", item.id)
+        if verified:
+            continue
+        number = int(merge.get("pr_number") or item.pr_url.rsplit("/", 1)[-1] or 0)
+        if number <= 0:
             continue
         try:
-            db.close_pull_request(
-                repo, number, state="closed", reason="conflict_verdict", actor=actor
+            _clear_legacy_verdict(
+                db, item, merge, actor, why="no structured live conflict evidence"
             )
-        except Exception:  # noqa: BLE001 - the item verdict still stops the loop
-            LOGGER.exception("PR record could not be closed for %s", item.id)
+        except Exception:  # noqa: BLE001 - the next sweep retries the clearance
+            LOGGER.exception("could not clear legacy verdict for %s", item.id)
 
 
 def sweep(

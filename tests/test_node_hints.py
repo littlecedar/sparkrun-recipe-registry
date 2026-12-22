@@ -36,7 +36,6 @@ EXEMPT = {
     "recipes/media/qwen-image-2.1-turbo-7b-bf16-diffusers-script.yaml": "diffusers script",
     "recipes/media/viggle-remake-h3-lora-v2v-comfyui-script.yaml": "ComfyUI script",
     "recipes/media/zz-inworld-voice-isolator-gpu-script.yaml": "single-GPU script",
-    "recipes/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml": "diffusers script",
     "recipes/rag/mistral-multimodal-embed-1b-transformers.yaml": "transformers script",
     # Internal-parallelism serving engines: stages/replicas live inside one
     # launch, so a rank hint would misdescribe it.
@@ -48,7 +47,6 @@ EXEMPT = {
     # a torch contract; setting it appends --nnodes/--node-rank and makes the
     # native path wait on a rendezvous port the engine never binds.
     "recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml": "internal TP=4 launcher; vllm runtime would add torch flags",
-    "recipes/ds4/zz-ds4-1017-picom-memory-growth.yaml": "internal TP=4 launcher; vllm runtime would add torch flags",
     # Aneda: same four-rank engine, and `test_ds4_recipes.AnedaContract`
     # forbids the key outright; rank comes from ANEDA_NODE_RANK.
     "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml": "AnedaContract forbids the key; launcher owns the rank",

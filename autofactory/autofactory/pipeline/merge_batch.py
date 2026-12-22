@@ -495,12 +495,42 @@ def _block_peer(
     fix_item_id: str = "",
     actor: str,
 ) -> Item:
+    now = merge_mod.utc_now_iso()
+    all_items = db.list_items()
+    culprit_paths: list[str] = []
+    for card in all_items:
+        fix = merge_mod.merge_fix(card)
+        if int(fix.get("pr_number") or 0) == int(merge.get("pr_number") or 0):
+            culprit_paths = [str(path) for path in (fix.get("paths") or []) if str(path).strip()]
+            if culprit_paths:
+                break
+    blocker = merge_mod.mb.classify(
+        reason,
+        source="local_gate",
+        paths=culprit_paths or merge_mod.mb.paths_from_reason(reason),
+        head_sha=merge_mod._merge_head(dict(merge)),
+        base_sha=str(merge.get("base_sha") or ""),
+        attempts=1,
+    )
+    previous_seq = int(merge.get("block_seq") or 0)
+    previous_state = str(merge.get("state") or "")
+    same_block = previous_state == "blocked" and str(merge.get("blocked_reason") or "") == reason[:1000]
+    block_seq = previous_seq if same_block else previous_seq + 1
+    lifetime = max(int(merge.get("auto_retries_lifetime") or 0), int(merge.get("auto_retries") or 0))
     blocked = {
         **dict(merge),
         "state": "blocked",
         "conflict_verdict": False,
         "blocked_reason": reason[:1000],
         "fix_item_id": fix_item_id,
+        "block_seq": block_seq,
+        "blocker": blocker,
+        "blocked_at": str(merge.get("blocked_at") or now) if same_block else now,
+        "wait_started_at": str(merge.get("wait_started_at") or now) if same_block else now,
+        "wait_alerted_at": str(merge.get("wait_alerted_at") or "") if same_block else "",
+        "auto_retries": int(merge.get("auto_retries") or 0) if same_block else 0,
+        "auto_retries_lifetime": lifetime,
+        "first_blocked_at": str(merge.get("first_blocked_at") or now) if same_block else now,
     }
     spec = merge_mod._merge_spec(job, blocked)
     try:
@@ -521,6 +551,7 @@ def _block_peer(
         db, updated, actor=actor, step="local_gate", status="blocked", detail=reason[:2000]
     )
     return updated
+
 
 
 def _assemble_candidates(
@@ -697,7 +728,11 @@ def _candidate_paths(tree: Path, base_sha: str, candidate: _Candidate) -> list[s
 
 
 def _rebase_candidate(
-    tree: Path, remote: str, candidate: _Candidate, predicted_tip: str
+    tree: Path,
+    remote: str,
+    candidate: _Candidate,
+    predicted_tip: str,
+    repo_dir: Path | None = None,
 ) -> tuple[bool, str]:
     checkout = merge_mod._git(
         tree,
@@ -710,11 +745,27 @@ def _rebase_candidate(
         return False, "checkout failed"
     proc = merge_mod._git(tree, "rebase", predicted_tip)
     if proc.returncode != 0:
-        paths = merge_mod._conflicted_paths(tree)
-        detail = f"conflict: {', '.join(paths) or 'unknown'}"
-        merge_mod._git(tree, "rebase", "--abort")
-        return False, detail
-    rebased = merge_mod._git_out(tree, "rev-parse", "HEAD")
+        ledger = merge_mod._ledger_resolve_rebase(
+            tree,
+            repo_dir or tree,
+            base_ref=predicted_tip,
+            head_sha=candidate.orig_head,
+            base_sha=predicted_tip,
+        )
+        if not ledger.get("ok"):
+            if ledger.get("kind") == "gate_policy":
+                merge_mod._git(tree, "rebase", "--abort")
+                return False, (
+                    "ledger verification failed: "
+                    + str(ledger.get("detail") or "verification failed")[:400]
+                )
+            paths = list(ledger.get("paths") or []) or merge_mod._conflicted_paths(tree)
+            detail = f"conflict: {', '.join(paths) or 'unknown'}"
+            merge_mod._git(tree, "rebase", "--abort")
+            return False, detail
+        rebased = str(ledger.get("head") or "")
+    else:
+        rebased = merge_mod._git_out(tree, "rev-parse", "HEAD")
     if not rebased or rebased == predicted_tip:
         return False, "no-op rebase"
     candidate.rebased_head = rebased
@@ -876,7 +927,7 @@ def _prepare_plan(
             )
             return None
         leader.paths = _candidate_paths(tree, base_sha, leader)
-        ok_rebase, why = _rebase_candidate(tree, remote, leader, base_sha)
+        ok_rebase, why = _rebase_candidate(tree, remote, leader, base_sha, repo_dir)
         if not ok_rebase:
             merge_mod._record_step(
                 db, item, actor=actor, step="batch", status="skipped",
@@ -900,7 +951,7 @@ def _prepare_plan(
                 rejected.append({"pr_number": cand.pr_number, "reason": why})
                 continue
             cand.paths = _candidate_paths(tree, base_sha, cand)
-            ok_rebase, why = _rebase_candidate(tree, remote, cand, predicted_tip)
+            ok_rebase, why = _rebase_candidate(tree, remote, cand, predicted_tip, repo_dir)
             if not ok_rebase:
                 rejected.append({"pr_number": cand.pr_number, "reason": why})
                 continue
