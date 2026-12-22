@@ -7,25 +7,27 @@ warm-reuse/KV-capped follow-up, the RAM A/B sweep (t40), the hybrid-storage geom
 check (t41), and the 2026-12-19 official non-GLP baseline comparison. It replaces the
 earlier split impact and profile-only notes.
 
-**Current shipped state (2026-12-21).** Recipe
+**Current shipped state (2026-12-21).** The default recipe
 `recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` (weightless
 `flare-glp` arm, both served names `deepseek-ai/DeepSeek-V4.1-Flash-1214` and
-`deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`) is flagged `lcg_favorite` and sets
-the values below. Its `-debloat-safe` sibling carries the same pins, defaults, and
-served names for debloated hosts.
+`deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`) is flagged `lcg_favorite` and
+carries the desktop-full host safe defaults below. Its `-debloat-safe` production
+sibling carries the same pins and served names and keeps the debloated production
+defaults (`20GiB` cache, `kv_cache_limit: 10485760`).
 
 | Key | Shipped value | Basis |
 |---|---|---|
 | `embedding_table_storage` | `disk` | t40 retained |
 | `embedding_table_resident_scales` | `true` | t40 retained |
 | `embedding_table_workers` | `1` | t40 retained (changed from 4) |
-| `embedding_table_cache_size` | `20GiB` | 2026-12-21 warm-reuse sweep |
-| `kv_cache_limit` | `10485760` tokens (81,920 KV pages nominal) | requested; 2026-12-21 production boot (before `memory_limit`) self-limited to 81,009 pages `limited by memory` |
+| `embedding_table_cache_size` | `16GiB` (default); `20GiB` (`-debloat-safe`) | desktop-full host safe default; 20 GiB selected by 2026-12-21 warm-reuse sweep for debloated production |
+| `kv_cache_limit` | `8388608` tokens (65,536 KV pages nominal; default); `10485760` tokens (81,920 KV pages nominal; `-debloat-safe`) | desktop-full host safe default; production boot at 10,485,760 (before `memory_limit`) self-limited to 81,009 pages `limited by memory` |
 | `memory_limit` | `"-7.9GiB"` | explicit Flare host reserve replaces the implicit 8.1469 GiB reserve + 64 MiB headroom, freeing ~252.8 MiB to cover the 84-92 MiB KV shortfall and admit nominal 81,920 pages; not yet booted at this reserve |
 | `max_num_seqs` | `16` | current recipe default |
 
-The 18 GiB and 20 GiB profile legs were measured with an 8,388,608-token KV cap. The
-shipped 10,485,760-token cap was later booted in production without `memory_limit`:
+The 18 GiB and 20 GiB profile legs were measured with an 8,388,608-token KV cap,
+which is now the default `-weightless` desktop-full host cap. The `-debloat-safe`
+production 10,485,760-token cap was later booted without `memory_limit`:
 the engine self-limited KV to 81,009 pages (10,369,152 tokens), and per-rank minimum
 MemAvailable was 7.213-7.720 GiB, below the 8.1469 GiB production-floor reference; see
 [Shipped production boot (2026-12-21)](#shipped-production-boot-2026-12-21). Every
@@ -91,16 +93,20 @@ head.
   minimum has ~1.03 GiB headroom above the floor. The 16GiB leg without a KV cap
   auto-reduced KV to 118,328 pages and 3,582 snapshot slots because of memory; the
   18/20GiB legs planned 65,536 pages `limited by token limit`.
-- **Shipped recipe and production boot (2026-12-21).** The recipe ships `20GiB` cache,
-  `kv_cache_limit: 10485760`, `memory_limit: "-7.9GiB"`, `max_num_seqs: 16`, and the
+- **Shipped recipes and production boot (2026-12-21).** The default `-weightless`
+  recipe now ships desktop-full host safe defaults: `16GiB` cache and
+  `kv_cache_limit: 8388608` (65,536 KV pages nominal), while the `-debloat-safe`
+  production arm keeps `20GiB` cache and `kv_cache_limit: 10485760` (81,920 KV
+  pages nominal); both set `memory_limit: "-7.9GiB"`, `max_num_seqs: 16`, and the
   t40-retained settings (`disk`, resident scales true, one worker). The production boot
   recorded in `head:~/benchmarks/flare-prod-20261221/launch.log` predates `memory_limit`
   and self-limited KV to 81,009 pages / 10,369,152 tokens (`limited by memory`, 911
   pages below the nominal 81,920-page cap) because Flare's implicit 8.1469 GiB reserve
   plus 64 MiB headroom left the KV budget 84-92 MiB short. The explicit 7.9 GiB reserve
   frees ~252.8 MiB of admission budget (~92 MiB more actual RAM, ~161 MiB slack) to
-  admit the nominal 81,920 pages / 10,485,760 tokens; the new default has not been
-  re-booted. The recorded boot measured per-rank minimum MemAvailable 7.213 / 7.720 /
+  admit the nominal 81,920 pages / 10,485,760 tokens at the `-debloat-safe` cap; neither
+  the new reserve nor the desktop-full defaults have been re-booted. The recorded boot
+  measured per-rank minimum MemAvailable 7.213 / 7.720 /
   7.700 / 7.682 GiB on .31-.34, all below the 8.1469 GiB production-floor reference by
   0.43-0.93 GiB (node-31 lowest). SwapFree was unchanged, no OOM or restart occurred,
   and earlyoom stayed active. This is one production boot+smoke, not a steady-state
@@ -132,7 +138,7 @@ head.
 
 ## Shipped production boot (2026-12-21)
 
-The shipped arm was booted in production from the head with the
+The then-shipped arm was booted in production from the head with the
 fence-derived command
 `sparkrun run @littlecedar/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless -H <node-31>,<node-32>,<node-33>,<node-34> --cluster WOPR`
 (lease `lease-98f723d2ca23` on `.31-.34` records `port: 8000`). Task
@@ -144,7 +150,10 @@ image
 `sha256:6159bd7f327c4e01b122e9f144762ec1f42ce4ebfce84d4c35382ea9574d4519`).
 The rendered command carried `--max-concurrency 16 --kv-cache-limit 10485760
 --embedding-table-cache-size 20GiB --embedding-table-resident-scales` and the
-rest of the recipe defaults.
+rest of the recipe defaults. That 20GiB/10,485,760 configuration and this
+production boot are retained by the `-debloat-safe` production arm; the default
+`-weightless` arm now carries the desktop-full host safe defaults (`16GiB` cache,
+`kv_cache_limit: 8388608`).
 
 This boot predates `memory_limit: "-7.9GiB"` and used Flare's implicit host reserve
 (8.1469 GiB plus 64 MiB headroom), which left the KV admission budget 84-92 MiB short
@@ -171,8 +180,8 @@ rank.
 
 All four minima are below the 8.1469 GiB production-floor reference by
 ~0.43-0.93 GiB (node-31 lowest). `OOMKilled=false`, `RestartCount=0`, kernel
-OOM lines were 0, and earlyoom was active. **This is the shipped-state memory
-margin risk**: one boot, no swap growth, and no OOM; the 20GiB/8M-KV capability
+OOM lines were 0, and earlyoom was active. **This is the debloat-safe production
+state's memory margin risk**: one boot, no swap growth, and no OOM; the 20GiB/8M-KV capability
 leg had measured 9.1769 GiB minimum. The scheduler remained paused; the serve
 and proxy stayed running after the probes.
 

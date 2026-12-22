@@ -422,7 +422,8 @@ availability gate for the pinned vector.
 
 Key settings in
 [`deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml)
-(and the identical `-debloat-safe` sibling):
+(and the `-debloat-safe` production sibling, which keeps `20GiB` cache and
+`kv_cache_limit: 10485760`):
 
 | Setting | Value | Why |
 |:--|:--|:--|
@@ -439,10 +440,10 @@ Key settings in
 | `defaults.offline` / `prestaged` / `roce_switch_only` / `no_advertise` | `true` / `true` / `true` / `true` | Rank-local startup and switched CX7 RoCEv2; keep rank-0 Flare out of discovery behind the proxy |
 | `defaults.max_model_len` | `1048576` | Scheduler KV-demand/fit metadata only; the plugin validates it but does not forward a Flare flag |
 | `defaults.max_num_seqs` | `16` | Passed as `--max-concurrency`; scheduler concurrency/KV slot cap |
-| `defaults.kv_cache_limit` | `10485760` | Passed as `--kv-cache-limit`; nominal 10,485,760 tokens = 81,920 KV pages, matching the previous c10 KV capacity; the 2026-12-21 production boot (before `memory_limit`) self-limited to 81,009 pages (10,369,152 tokens) `limited by memory` |
-| `defaults.memory_limit` | `"-7.9GiB"` | Passed as `--memory-limit=-7.9GiB`; explicit Flare host reserve replaces the implicit 8.1469 GiB reserve + 64 MiB headroom, freeing ~252.8 MiB to cover the 84-92 MiB KV shortfall and admit nominal 81,920 pages (10,485,760 tokens); not yet re-booted at this reserve |
+| `defaults.kv_cache_limit` | `8388608` (default); `10485760` (`-debloat-safe`) | Passed as `--kv-cache-limit`; default 8,388,608 tokens = 65,536 KV pages for desktop-full hosts; `-debloat-safe` keeps the 10,485,760-token cap (81,920 KV pages nominal), where the 2026-12-21 production boot (before `memory_limit`) self-limited to 81,009 pages (10,369,152 tokens) `limited by memory` |
+| `defaults.memory_limit` | `"-7.9GiB"` | Passed as `--memory-limit=-7.9GiB`; explicit Flare host reserve replaces the implicit 8.1469 GiB reserve + 64 MiB headroom, freeing ~252.8 MiB to cover the 84-92 MiB KV shortfall and admit nominal 81,920 pages (10,485,760 tokens) at the `-debloat-safe` cap; not yet re-booted at this reserve |
 | `defaults.embedding_table_storage` | `disk` | Engram stays disk-backed; plugin also accepts `ram`/`hybrid` with conflict checks, but the recipe stays on disk because hybrid promotion exceeds safe headroom |
-| `defaults.embedding_table_cache_size` | `20GiB` | Row-cache size selected from the deterministic fixed-prompt profile in [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md), shipped with the explicit KV cap |
+| `defaults.embedding_table_cache_size` | `16GiB` (default); `20GiB` (`-debloat-safe`) | Desktop-full host safe default; `-debloat-safe` keeps the 20 GiB size selected from the deterministic fixed-prompt profile in [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md) |
 | `defaults.embedding_table_resident_scales` | `true` | Pins Engram scales in host RAM per rank; requires disk storage |
 | `defaults.embedding_table_workers` | `1` | Disk read worker count retained after the RAM A/B sweep in [`FLARE-ENGRAM-CACHE-PROFILE.md`](FLARE-ENGRAM-CACHE-PROFILE.md#retained-settings-and-decision) |
 | `defaults.served_model_name` / `steered_model_name` | `...-1214` / `...-1214-Weightless` | External aliases owned by the proxy |
@@ -650,7 +651,7 @@ Commit IDs and digests are the authority; prose names are labels.
 | Serving image | `Dockerfile.flare-dsv41-weightless`; local build tag `littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias`; repinned by commit `0369c31dba3da734908bf0fd7f8259cd77490196` | `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc` | GHCR manifest/config read on 2026-12-21: single `linux/arm64` image, created 2026-12-18T23:09:45-05:00, config digest `sha256:6159bd7f327c4e01b122e9f144762ec1f42ce4ebfce84d4c35382ea9574d4519`, labels: source `https://github.com/littlecedar/sparkrun-recipe-registry`, description pinning Flare `d1010f77...`, licenses `Apache-2.0 AND AGPL-3.0-or-later`. Built with Rust 1.94.1; contains `flare` and `flare-glp-proxy`, no core/checkpoint/GLP file. |
 | Model-alias proxy | [`recipes/ds4/flare-glp-proxy`](flare-glp-proxy/) (Rust crate, `AGPL-3.0-or-later`) | Compiled into the serving image as `/usr/local/bin/flare-glp-proxy` | Introduced in commit `22971bb7`; Chat thinking alias normalization in commit `ebaef64b`; image repin in `0369c31d` states it carries the thinking-alias build. The image label records the Flare commit but not a proxy source commit; the proxy-commit association comes from the commit message rather than an image label. |
 | Preparation image | `Dockerfile.flare-dsv41-weightless-prepare`; local tag `littlecedar-flare-prepare:dsv41-weightless-a0df39ba` | Local-only build; no GHCR package declared | Bundles `ignition` with the GLP v3 recipes fork, `flare` for offline `flare inspect`, and `huggingface-hub`; built on arm64 GB10 per runbook |
-| Registry recipe | [`recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml) | Shipped production arm (`lcg_favorite`) | Stack introduced in `22971bb7`; migrated to the `flare-glp` runtime plugin in `a8797a5f`; publisher-source and tune changes through `e13896c4` and `5384cf5d`; promoted with 20 GiB cache, 10,485,760-token KV cap and `max_num_seqs: 16`; current pins are in the YAML |
+| Registry recipe | [`recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml) | Shipped arm (`lcg_favorite`) | Stack introduced in `22971bb7`; migrated to the `flare-glp` runtime plugin in `a8797a5f`; publisher-source and tune changes through `e13896c4` and `5384cf5d`; promoted with 20 GiB cache, 10,485,760-token KV cap and `max_num_seqs: 16` (kept by `-debloat-safe`); default arm uses desktop-full host safe defaults (16 GiB cache, 8,388,608-token KV cap); current pins are in the YAML |
 
 The export and publishing pipeline is scripted in
 [`export-flare-dsv41-weightless-core.sh`](export-flare-dsv41-weightless-core.sh)
