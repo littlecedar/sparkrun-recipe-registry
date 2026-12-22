@@ -6,7 +6,7 @@
     "shipped": 1
    },
    "cybersec": {
-    "attic": 1,
+    "attic": 2,
     "shipped": 11
    },
    "decision": {
@@ -19,7 +19,7 @@
    },
    "explore": {
     "attic": 38,
-    "shipped": 24
+    "shipped": 25
    },
    "glm": {
     "attic": 4,
@@ -34,7 +34,7 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 17,
+    "attic": 18,
     "shipped": 3
    },
    "ling": {
@@ -58,8 +58,8 @@
     "shipped": 2
    },
    "qwen4": {
-    "attic": 38,
-    "shipped": 10
+    "attic": 39,
+    "shipped": 9
    },
    "rag": {
     "attic": 0,
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 168,
+   "attic": 171,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 139,
-  "recipes": 289
+  "families": 142,
+  "recipes": 292
  },
  "families": [
   {
@@ -691,6 +691,21 @@
    "family": "inkling-2-mini-8q-rco-gptq",
    "quants": [
     "q8_0"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-exlr8-k2-k3-k4",
+   "quants": [
+    "exlr8"
    ],
    "runtimes": [
     "sglang"
@@ -1430,6 +1445,36 @@
   },
   {
    "attic": 0,
+   "family": "mubit-3.1-secops-cti",
+   "quants": [
+    "bf16"
+   ],
+   "runtimes": [
+    "vllm"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/cybersec/mubit-llama-3.1-8b-secops-cti-bf16-vllm.yaml",
+   "sizes": [
+    "8B"
+   ]
+  },
+  {
+   "attic": 0,
+   "family": "muse-glimmer-1.5",
+   "quants": [
+    "nvfp4"
+   ],
+   "runtimes": [
+    "vllm"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/explore/muse-glimmer-1.5-30b-nvfp4-longctx-vllm.yaml",
+   "sizes": [
+    "30B"
+   ]
+  },
+  {
+   "attic": 0,
    "family": "muse-glimmer-kquant-17gb-k-m",
    "quants": [
     "q4_k_m"
@@ -1765,7 +1810,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "qwen3.8-aeon-ultimate-uncensored",
    "quants": [
     "nvfp4"
@@ -1773,8 +1818,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/cybersec/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "27B"
    ]
@@ -1875,7 +1920,7 @@
    ]
   },
   {
-   "attic": 3,
+   "attic": 4,
    "family": "qwen4",
    "quants": [
     "bf16",
@@ -1885,7 +1930,7 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 3,
+   "shipped": 2,
    "shipped_path": "recipes/qwen4/qwen4-35b-a3b-nvfp4-dflash2-sglang.yaml",
    "sizes": [
     "35B"
@@ -2254,6 +2299,28 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:7717585a874b07dcd9df9f5ea776985b591cb3c213abd0e8ebe4a680e3e07214",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "mubit-3.1-secops-cti",
+   "kv_dtype": "bf16",
+   "lane": "cybersec",
+   "license": "llama3.1",
+   "max_nodes": 0,
+   "min_nodes": 0,
+   "model": "MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI",
+   "model_dtype": "bf16",
+   "model_params": "8B",
+   "model_revision": "6cb1ed73c06222c1ba16500f7ff942a0f2f9a12a",
+   "path": "recipes/cybersec/mubit-llama-3.1-8b-secops-cti-bf16-vllm.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "MubitLabs/Mubit-Llama-3.1-8B-SecOps-CTI",
+   "status": "shipped",
+   "tags": []
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
    "draft_model": "",
    "eval_only": false,
@@ -2382,30 +2449,6 @@
     "reasoning",
     "speculative-decode",
     "gguf"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.8-aeon-ultimate-uncensored",
-   "kv_dtype": "fp8_e4m3",
-   "lane": "cybersec",
-   "license": "unstated",
-   "max_nodes": 0,
-   "min_nodes": 0,
-   "model": "sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "27B",
-   "model_revision": "8d5a3317b4fcb6f278e1cde7fcae5ed88a27443a",
-   "path": "recipes/cybersec/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml",
-   "quant": "nvfp4",
-   "runtime": "sglang",
-   "served": "sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "vision"
    ]
   },
   {
@@ -3178,6 +3221,33 @@
     "gguf",
     "long-context",
     "tools",
+    "apache-2.0"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:muse-glimmer-15",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "muse-glimmer-1.5",
+   "kv_dtype": "fp8",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "30B",
+   "model_revision": "10be8b0abc62ea899ac715f7d9ad29517b203604",
+   "path": "recipes/explore/muse-glimmer-1.5-30b-nvfp4-longctx-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "multimodal",
+    "long-context",
     "apache-2.0"
    ]
   },
@@ -5164,28 +5234,6 @@
    "tags": []
   },
   {
-   "base_model": "",
-   "container": "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen4",
-   "kv_dtype": "fp8",
-   "lane": "qwen4",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "primitive-ai/Qwen4-35B-A3B-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "35B",
-   "model_revision": "5e97d1942e826550f81f3b22035fa66c219897c4",
-   "path": "recipes/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "primitive-ai/Qwen4-35B-A3B-NVFP4",
-   "status": "shipped",
-   "tags": []
-  },
-  {
    "base_model": "Qwen/Qwen4-35B-A3B",
    "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-1579b02@sha256:ac0e2297ae9b3af9b2e830564f6fda19c03afe32a58f44ebc3eb076bf32452c2",
    "draft_model": "",
@@ -5448,6 +5496,30 @@
    "tags": [
     "embedding",
     "smol"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8-aeon-ultimate-uncensored",
+   "kv_dtype": "fp8_e4m3",
+   "lane": "cybersec",
+   "license": "unstated",
+   "max_nodes": 0,
+   "min_nodes": 0,
+   "model": "sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "27B",
+   "model_revision": "8d5a3317b4fcb6f278e1cde7fcae5ed88a27443a",
+   "path": "attic/cybersec/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4",
+   "status": "attic",
+   "tags": [
+    "vision"
    ]
   },
   {
@@ -8226,6 +8298,35 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "inkling-2-mini-exlr8-k2-k3-k4",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "kindlingai/inkling-2-mini-exlr8-k2-k3-k4",
+   "model_dtype": "exlr8",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "c4903fc981dcf2968a0022769d61258ab0426d6b",
+   "path": "attic/inkling/zz-declined-kindlingai-inkling-2-mini-exlr8.yaml",
+   "quant": "exlr8",
+   "runtime": "sglang",
+   "served": "kindlingai/inkling-2-mini-exlr8-k2-k3-k4",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "exlr8",
+    "exl3",
+    "trellis",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "inkling-2-mini-prune-38",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -9737,6 +9838,28 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen4",
+   "kv_dtype": "fp8",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "primitive-ai/Qwen4-35B-A3B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "35B",
+   "model_revision": "5e97d1942e826550f81f3b22035fa66c219897c4",
+   "path": "attic/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "primitive-ai/Qwen4-35B-A3B-NVFP4",
+   "status": "attic",
+   "tags": []
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
    "draft_model": "",
    "eval_only": false,
@@ -9850,6 +9973,6 @@
    ]
   }
  ],
- "source_commit": "984db31e50d30f2432d600c5dfad836ff4468d54",
+ "source_commit": "b0e40029c0db2838dab3718ede3d046b546ad3c4",
  "version": 1
 }

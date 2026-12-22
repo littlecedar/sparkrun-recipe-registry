@@ -1,0 +1,68 @@
+recipe_version: "2"
+model: meta-models/Muse-Glimmer-1.5-30B-NVFP4
+model_revision: 10be8b0abc62ea899ac715f7d9ad29517b203604
+runtime: vllm
+# Muse Glimmer 1.5 image (PR #75696) with the quantized vision encoder and
+# 4-bit embeddings (minimum vLLM 0.36.0), shared with the BF16 sibling arm.
+container: vllm/vllm-openai:muse-glimmer-15
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  meta-models/Muse-Glimmer-1.5-30B-NVFP4 — the 4-bit NVFP4 arm of the
+  Muse-Glimmer 1.5 30B multimodal model in ModelOpt mixed-precision NVFP4
+  format, served on one DGX Spark at TP=1. The 16.21 GiB weight footprint
+  leaves ample KV room, and FP8 KV is used because NVFP4 KV kernels do not
+  support SM12x. The served window is the Hub config's own 1,048,576-token
+  max_position_embeddings over the 3:1 sliding/full attention pattern
+  (sliding window 2,048). Apache-2.0, ungated, no remote code. The novel
+  architecture requires the Muse Glimmer 1.5 image (PR #75696, minimum
+  vLLM 0.36.0), which loads the ModelOpt mixed-precision NVFP4 embeddings
+  and quantized vision encoder natively.
+
+metadata:
+  model_url: https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "30B"
+  model_dtype: nvfp4
+  kv_dtype: fp8
+  tags: explore, multimodal, long-context, apache-2.0
+
+executor_config:
+  # The upstream image's ENTRYPOINT is already `vllm serve`; clearing it keeps
+  # the folded command below the whole invocation.
+  entrypoint: ""
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: a live launch rebinds it to the prepared snapshot path.
+  served_model_name: meta-models/Muse-Glimmer-1.5-30B-NVFP4
+  kv_cache_dtype: fp8
+  max_model_len: 1048576
+  # C10 ladder floor: sequences at the served window do not all co-reside in
+  # the KV pool, so long requests queue/preempt inside the pool.
+  max_num_seqs: 10
+  gpu_memory_utilization: 0.78
+
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --dtype bfloat16
+  --kv-cache-dtype {kv_cache_dtype}
+  --max-model-len {max_model_len}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --max-num-seqs {max_num_seqs}
+  --enable-prefix-caching
+  --enable-chunked-prefill
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics

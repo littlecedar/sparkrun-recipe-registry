@@ -72,6 +72,7 @@ lane.
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
 - [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](#nemotron-35-super-vl-120b-a12b-nvfp4-vllm)
 - [minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm](#minicpm5-15b-a25b-nvfp4-longctx-tools-vllm)
+- [muse-glimmer-1.5-30b-nvfp4-longctx-vllm](#muse-glimmer-15-30b-nvfp4-longctx-vllm)
 - [Lumine2 — retired 2026-12-17](#lumine2--retired-2026-12-17)
 - [Attic index](#attic-index)
 
@@ -1852,6 +1853,20 @@ vLLM · **1 node (TP=1)** · **authored 2026-12-16 — the 4-bit arm of MiniCPM5
   receipts are the comparison baseline (`rcpt-1074b4a64fe9`, `rcpt-1ae224e1ffa5`).
 - **Not yet measured:** the NVFP4 arm is authored, not booted; it needs a first
   boot and concurrency/quality ladder before any throughput number is quoted.
+
+## [muse-glimmer-1.5-30b-nvfp4-longctx-vllm](muse-glimmer-1.5-30b-nvfp4-longctx-vllm.yaml)
+
+vLLM · **1 node (TP=1)** · **authored 2026-12-21 — the 4-bit NVFP4 arm of Muse-Glimmer 1.5 30B.**
+
+- **Model:** `meta-models/Muse-Glimmer-1.5-30B-NVFP4` @ `10be8b0a…` — the ModelOpt
+  mixed-precision NVFP4 checkpoint of the 30B multimodal model, about 16.21 GiB of weights
+  over the Hub config's 1,048,576-token window and 3:1 sliding/full attention pattern
+  (sliding window 2,048). Apache-2.0, ungated, no remote code.
+- **Container:** `vllm/vllm-openai:muse-glimmer-15` — the Muse Glimmer 1.5 image
+  (PR #75696, minimum vLLM 0.36.0) with the quantized vision encoder and 4-bit embeddings.
+  The checkpoint auto-detects `modelopt_mixed`, so no `--quantization` override is passed.
+- **Not yet measured:** the arm is authored, not booted; it needs a performance-assessment
+  boot before any throughput number is quoted.
 
 ## Lumine2 — retired 2026-12-17
 
