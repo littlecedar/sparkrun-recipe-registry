@@ -20,7 +20,8 @@ cluster_config:
 # weight/Engram converters, the vision encoder, the draft-gate weights and
 # PR #38's `--interleave-pct`, whose default 0 is upstream's whole-chunk
 # prefill, so this arm's serve line is unchanged (the 50 % experiment is
-# zz-ds4-1017-picom-interleave.yaml). Weights stay in the HF cache.
+# archived at attic/ds4/zz-ds4-1017-picom-interleave.yaml). Weights stay in
+# the HF cache.
 #
 # No steering on this arm. Upstream v2.0's dsfront ignores a request's `model`
 # field, so a client that still sends the former

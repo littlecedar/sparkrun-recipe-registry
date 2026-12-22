@@ -14,12 +14,12 @@
     "shipped": 5
    },
    "ds4": {
-    "attic": 34,
-    "shipped": 9
+    "attic": 35,
+    "shipped": 8
    },
    "explore": {
     "attic": 39,
-    "shipped": 25
+    "shipped": 26
    },
    "glm": {
     "attic": 7,
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 189,
+   "attic": 190,
    "shipped": 110
   }
  },
  "counts": {
-  "families": 149,
-  "recipes": 299
+  "families": 150,
+  "recipes": 300
  },
  "families": [
   {
@@ -242,7 +242,7 @@
    ]
   },
   {
-   "attic": 21,
+   "attic": 22,
    "family": "deepseek-v4.1-flash",
    "quants": [
     "bfloat16",
@@ -255,7 +255,7 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 8,
+   "shipped": 7,
    "shipped_path": "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
    "sizes": [
     "552B"
@@ -1363,6 +1363,21 @@
    "shipped_path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml",
    "sizes": [
     "560B total / 25B active"
+   ]
+  },
+  {
+   "attic": 0,
+   "family": "loyal-6gb-loyal-6gb",
+   "quants": [
+    "int3"
+   ],
+   "runtimes": [
+    "llama-cpp"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/explore/loyal-6gb-ternary-llamacpp.yaml",
+   "sizes": [
+    "26.9B"
    ]
   },
   {
@@ -2936,28 +2951,6 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-picom:ds41f-22a39ac@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "deepseek-v4.1-flash",
-   "kv_dtype": "",
-   "lane": "ds4",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-   "model_dtype": "mxfp4",
-   "model_params": "552B",
-   "model_revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
-   "path": "recipes/ds4/zz-ds4-1017-picom-interleave.yaml",
-   "quant": "mxfp4",
-   "runtime": "vllm",
-   "served": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-   "status": "shipped",
-   "tags": []
-  },
-  {
-   "base_model": "",
    "container": "ghcr.io/littlecedar/littlecedar-picom@sha256:b5b597ec36ecd623a737a1f2f40264f4b7ea9a5f41b09b7319a75c85eec8779c",
    "draft_model": "",
    "eval_only": false,
@@ -3115,6 +3108,34 @@
     "ling",
     "moe",
     "vl"
+   ]
+  },
+  {
+   "base_model": "https://huggingface.co/Qwen/Qwen3.8-27B",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-1f1e6cb-20261217",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "loyal-6gb-loyal-6gb",
+   "kv_dtype": "fp16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "LoyalAI/loyal-6gb:loyal-6gb",
+   "model_dtype": "int3",
+   "model_params": "26.9B",
+   "model_revision": "0508997ee518ecf7372cddf59200c83a694ab27f",
+   "path": "recipes/explore/loyal-6gb-ternary-llamacpp.yaml",
+   "quant": "int3",
+   "runtime": "llama-cpp",
+   "served": "LoyalAI/loyal-6gb",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "assistant",
+    "reasoning",
+    "tools",
+    "ternary"
    ]
   },
   {
@@ -6334,6 +6355,28 @@
     "agent",
     "probe"
    ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-picom:ds41f-22a39ac@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash",
+   "kv_dtype": "",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+   "model_dtype": "mxfp4",
+   "model_params": "552B",
+   "model_revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+   "path": "attic/ds4/zz-ds4-1017-picom-interleave.yaml",
+   "quant": "mxfp4",
+   "runtime": "vllm",
+   "served": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+   "status": "attic",
+   "tags": []
   },
   {
    "base_model": "",
@@ -10267,6 +10310,6 @@
    ]
   }
  ],
- "source_commit": "75cd29f1599eaac64679e21e014fe771a1c5376a",
+ "source_commit": "f274d1736270f044a7423a3147514bf348a3ae4b",
  "version": 1
 }

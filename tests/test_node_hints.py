@@ -48,7 +48,6 @@ EXEMPT = {
     # a torch contract; setting it appends --nnodes/--node-rank and makes the
     # native path wait on a rendezvous port the engine never binds.
     "recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml": "internal TP=4 launcher; vllm runtime would add torch flags",
-    "recipes/ds4/zz-ds4-1017-picom-interleave.yaml": "internal TP=4 launcher; vllm runtime would add torch flags",
     "recipes/ds4/zz-ds4-1017-picom-memory-growth.yaml": "internal TP=4 launcher; vllm runtime would add torch flags",
     # Aneda: same four-rank engine, and `test_ds4_recipes.AnedaContract`
     # forbids the key outright; rank comes from ANEDA_NODE_RANK.

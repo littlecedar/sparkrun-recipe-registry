@@ -59,7 +59,7 @@ RUN test "$(dpkg --print-architecture)" = "arm64" \
     || { echo "build needs an arm64 host and --build-arg LLAMA_REF=<40-hex llama.cpp commit>" >&2; exit 1; }
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates build-essential cmake \
+    && apt-get install -y --no-install-recommends git ca-certificates curl build-essential cmake \
     && rm -rf /var/lib/apt/lists/*
 
 # Pin the commit: fetch that one object, not the branch, and verify what landed.
@@ -70,6 +70,16 @@ RUN git init --quiet /opt/llama.cpp \
     && git fetch --quiet --depth 1 origin "${LLAMA_REF}" \
     && git checkout --quiet FETCH_HEAD \
     && test "$(git rev-parse HEAD)" = "${LLAMA_REF}"
+
+# Loyal 6GB's ternary weights use a rotated basis; its pinned repo revision ships
+# the explicit-post Hadamard sign mode and TQ1_0 CUDA mat-vec patch for this ref.
+RUN cd /opt/llama.cpp \
+    && if [ "${LLAMA_REF}" = "1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c" ]; then \
+        curl -fsSL "https://huggingface.co/LoyalAI/loyal-6gb/resolve/0508997ee518ecf7372cddf59200c83a694ab27f/runtime/llama-cpp-explicit-post.patch" -o /tmp/loyal-6gb.patch \
+        && git apply --check /tmp/loyal-6gb.patch \
+        && git apply /tmp/loyal-6gb.patch \
+        && grep -q "explicit-post sign mode" src/llama-context.cpp; \
+    fi
 
 WORKDIR /opt/llama.cpp
 
