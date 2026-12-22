@@ -69,6 +69,11 @@ its recorded one and green checks (or already MERGED); `dropped` with its own
 repair card; or `skipped` because its PR merged or closed. The daemon proves
 each member again after your verdict (`merge.py:repair_batch_effectiveness`).
 
+Pending checks on a moved repair head are a wait, not a failure: return
+`inconclusive` naming the pending checks; the factory carries the wait with
+backoff and re-runs verification until CI settles. Do not return `fail` to
+send a repair back to authoring while its checks are still running.
+
 ## Do not poll CI
 
 Do not run `gh pr checks`, `gh run watch`, repeated `gh api`, or sleep loops.
