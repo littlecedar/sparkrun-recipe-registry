@@ -1,5 +1,5 @@
 recipe_version: "2"
-# PROBE ARM, `zz-` and AUTHORED 2026-11-07, not booted. LFM3's vision member on the same
+# PROBE ARM, `zz-` and booted 2026-11-07; awaits a second confirming boot. LFM3's vision member on the same
 # llama.cpp build the lane's other arms run. No quality cell exists to score it with (see the
 # lane README §Instruments: the standard suite is text tool-calling, and nothing in this tree
 # scores image understanding), so this arm exists for what IS measurable — what an image costs
