@@ -125,6 +125,27 @@ claim is untested.
 
 ## Declined updates
 
+### Update finding `951cfc1b9bfa` — `wallawalla47/Inkling-2-Mini-Infernix` (declined 2026-12-21)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `wallawalla47/Inkling-2-Mini-Infernix` (observed
+HF API snapshot sha `1cc2eeb8a222e1a46bfe1002fc741192c3484b3d3`, observed 2026-12-21). It is
+**not adopted**:
+
+| item | evidence |
+|---|---|
+| format / engine | `library_name: infernix`, `inference: false`, tags including `infernix`, `blackwell` and `rtx-5090`; the repo ships a single `.infernix` container (`Inkling-2-Mini-Infernix.infernix`, 20,287,047,912 B) plus its `.infernix.conversion.json`, a drafter `.infernix` (`drafter/Inkling-2-Mini-DFlash2-NVFP4-MLP-Infernix.infernix`), and `config.json` — no safetensors shards, tokenizer or processor files. The card says it is packed for Infernix, a separate C++/CUDA engine (GitHub `main` at `a487ad24f` or later, or a Windows release after 2026.11.20), that `config.json` is not read by Infernix, and that the artifact is launched with `infernix-serve.exe`. |
+| runtime support | Sparkrun has no `infernix` runtime or plugin, and the lane's pinned `lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de` image has no `.infernix` loader, so repinning would make this SGLang arm unservable. |
+| receipt / drafter pairing | adopting it would replace the lane's boot-verified target `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195` and orphan the 2026-12-13 boot and measurement receipt (`rcpt-04d307726cb6`) and the `incoai/Inkling-2-Mini-DFlash2@4f9088ea…` drafter pairing. |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed Hugging Face snapshot sha `1cc2eeb8a222e1a46bfe1002fc741192c3484b3d3` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged and still pins
+`thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. An archival tombstone at
+[`attic/inkling/zz-declined-inkling-2-mini-infernix.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-infernix.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ### Update finding `dde2f0427fa2` — `mkurman/Inkling-2-Mini-llama-prune-38` (declined 2026-12-18)
 
 The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
@@ -492,6 +513,7 @@ harnesses, prompts and sampling.
 - [`zz-declined-inkling-2-mini-elvez-nvfp4-gguf.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-elvez-nvfp4-gguf.yaml) — declined update tombstone for the gated ELVEZ NVFP4 GGUF pack, not a runnable arm.
 - [`zz-declined-hemma-inkling-2-mini-v0.7.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.7.yaml) — declined update tombstone for the hemma v0.7 RL checkpoint, not a runnable arm.
 - [`zz-declined-palimpsest-inkling-2-mini-nvfp4.yaml`](../../attic/inkling/zz-declined-palimpsest-inkling-2-mini-nvfp4.yaml) — declined update tombstone for the palimpsest refusal-ablated derivative, not a runnable arm.
+- [`zz-declined-inkling-2-mini-infernix.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-infernix.yaml) — declined update tombstone for the Infernix-engine-only `.infernix` pack, not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small
