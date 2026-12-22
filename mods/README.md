@@ -19,15 +19,12 @@ mount owner is inferred from `stat`), `log`/`log_var`/`log_cmd`, and log rotatio
 | `mod-template` | Authoritative hand-copy mod harness; not a runnable mod | no shipped recipe |
 | `drop-caches` | Fail-closed HOST page-cache drop from a privileged mod | no shipped recipe (four lanes list eugr's inert copy) |
 | `pip-install-fastsafetensors` | `pip install fastsafetensors` into the image | cybersec (4), ornith (2), qwen3 (1) |
-| `fix-fastsafetensors-tp2-sglang` | Patch SGLang's fastsafetensors reader for multi-node TP: local-rank device selection + release the staged device buffer (`~26.9 GB` on GB10) | cybersec (1), qwen3 (1) |
-| `tensorfold-dsv41-launcher` | Fail-closed pre-launch gate + runtime-cache setup for the TensorFold DSV41 TP=2 shim | ds4 (1), cybersec (1) |
 
 ## Contents
 
 - [mod-template](#mod-template)
 - [drop-caches](#drop-caches)
 - [pip-install-fastsafetensors](#pip-install-fastsafetensors)
-- [tensorfold-dsv41-launcher](#tensorfold-dsv41-launcher)
 - [Unmounted mods](#unmounted-mods)
 
 ## mod-template
@@ -69,60 +66,10 @@ mods exec as root and leave a root-owned `flashinfer_jit.log` in the persisted p
 making the first launch of a new model key die as uid 1000 with a sticky `PermissionError`; re-add them
 only if you set `load_format=fastsafetensors`. The `reown` in this mod, and the TP=2 hard-memory case
 (`load_format=fastsafetensors` retains ~26.9 GB more device memory than `safetensors`, tipping
-`--mem-fraction-static 0.85` past the KV-pool fit), are handled by the shared
-`fix-fastsafetensors-tp2-sglang` — which must be listed **after** this one, since mods resolve into
-sequential `pre_exec` entries.
-
-## tensorfold-dsv41-launcher
-
-The pre-launch mod for the TensorFold DeepSeek-V4.1-Flash TP=2 shim. It is a **fail-closed gate**: it
-asserts the `tensorfold` binary is on `PATH`, `launcher.py` and `/cache/huggingface/hub` exist, and
-exits 1 if any is missing; it then creates and re-owns the managed runtime-cache directories the launcher
-writes (`rank-cache/`, `torch-extensions/`) and reports the Engram shard state. It modifies no image
-file. The recipe's command runs `launcher.py --boot`, which maps sparkrun's per-node rendezvous flags
-onto `tensorfold serve`. Mounted by the ds4 TP=2 lane and the cybersec abliterated TP=2 lane (reused
-unchanged, carrying `--stock-model` instead of `--revision`).
-
-**Snapshot stub check.** `resolve_checkpoint` accepts a tree only when it holds a top-level
-`*.safetensors` whose `stat` size — symlinks followed, so an xet body counts as its real bytes —
-clears a 1 MiB floor; a `config.json`-only tree is a staged stub, and the launcher refuses it
-(exit 2) naming the path, entry count and resolved bytes instead of letting the engine die inside
-the model load. A repo id with no local tree is still handed on as the bare id, but now logs the
-resolved value, `entries=0 bytes=0` at WARN. `tests/test_snapshot_stub_guard.py` guards both, with
-a negative control.
-
-**Opt-in `--serve-debug` (2026-11-07).** The engine has **no `--log-level` and no `--log-requests`**:
-every flag `tensorfold serve` parses is defined in its own `src/tensorfold/cli_args.py`, checked at
-both pinned refs (`d5d7bb38` 0.6.3, `3825f62` 0.6.6), so "raise the log level" is not a lever this
-engine offers. Its speculation numbers come from two places instead: a per-request
-`rounds=… accepted=X/Y` line that is printed unconditionally (`server/app.py`), and the DSpark
-acceptance report gated by `TF_DS_CONF_LOG=1` — drafts verified and kept per draft depth and per
-confidence tenth, on rank 0 every 200 rounds (`families/deepseek_v41/cuda/multi.py`). `launcher.py
---serve-debug acceptance` sets that env; the default `none` adds nothing, so the shipped serve line
-stays byte-identical. It **fails closed** on three counts: argparse `choices` refuses an unknown
-profile, the launcher refuses if the `tensorfold` package cannot be located, and — before setting
-the env — it reads the installed engine's source for both `TF_DS_CONF_LOG` and the report string
-`drafts kept by depth`, refusing the serve when either is absent, because an engine build without
-them ignores the env silently and the boot would produce no numbers. The cybersec abliterated TP=2
-recipe carries the knob as `defaults.serve_debug: none` and passes `--serve-debug {serve_debug}`, so
-one leg is `-o serve_debug=acceptance` with an `ARM_TAG`, not a second recipe.
-
-**Opt-in `--vision` (shipped 2026-10-15).** `launcher.py --vision` enables image input: the shim appends
-`--vision` to `tensorfold serve` and points `TF_DS_VISION_EXTRA` at its own directory, where it ships
-`vl_bias.safetensors` (the 43 `*.ffn.gate.bias_vl` tensors the EXL3 checkpoint omits; `attach_vl_bias()`
-takes a folder, not a file). It **fails closed** if that file is absent — the engine only warns and
-routes image tokens with the text bias, which would look like working vision. The ds4 TP=2 recipe passes
-`--vision`; the cybersec arm does **not**, so its serve line and env are unchanged. Evidence:
-`attic/ds4/AGENTS.md` §12.14.
-
-**Caveat — Engram is out-of-band and never fails closed.** The tables are two ~95 GiB shards of the
-*official* checkpoint, absent from the EXL3 repo. They now travel **with** the combined repo
-(`littlecedar/…-with-engram`, `<snapshot>/engram/`), which the launcher's resolver prefers; the mod
-**reports** which of the two homes is populated — the combined repo or the legacy flat
-`TENSORFOLD_ENGRAM_DIR` (default `/cache/huggingface/hub/dsv41-engram`) — and says `degraded` only
-when neither is, because the engine loads without them, with a warning. `@littlecedar/mods/…` resolves from the node's registry clone, so the
-mod must be committed and pushed before the recipe launches. One AGPL-3.0-or-later port of upstream code
-lives among these mods: the lane-local `fix-sglang-radix-chunked-insert` (Apache-2.0 headers retained).
+`--mem-fraction-static 0.85` past the KV-pool fit), were handled by the shared
+`fix-fastsafetensors-tp2-sglang` (retired to `attic/cybersec/mods/fix-fastsafetensors-tp2-sglang` on
+2026-12-21; no shipped recipe mounts it) — which had to be listed **after** this one, since mods
+resolve into sequential `pre_exec` entries.
 
 ## Unmounted mods
 
@@ -170,7 +117,7 @@ Four live mods in this registry are mounted by **no shipped recipe**, plus archi
 
 - **`dsv41-vision-overlay`** — **SHIPPED 2026-10-15, now archived as provenance.** The experimental
   trial that gave the TensorFold DSV41 TP=2 lane image input was folded into
-  `mods/tensorfold-dsv41-launcher`: the launcher passes `--vision` (opt-in) and ships the 43
+  `recipes/ds4/mods/tensorfold-dsv41-launcher`: the launcher passes `--vision` (opt-in) and ships the 43
   `*.ffn.gate.bias_vl` routing-bias tensors the EXL3 checkpoint omits, failing closed if
   `vl_bias.safetensors` is missing. The trial copy — which demonstrated the mechanism (verified
   2026-10-06: `VL bias for 43 gates`, three discriminating images read correctly) — now lives at

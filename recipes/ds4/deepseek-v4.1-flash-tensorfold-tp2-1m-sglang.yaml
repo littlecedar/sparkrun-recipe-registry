@@ -40,7 +40,7 @@ metadata:
 
 # The launcher mod also ships the 43-gate ffn.gate.bias_vl file that --vision needs.
 mods:
-  - "@littlecedar/mods/tensorfold-dsv41-launcher"
+  - "mods/tensorfold-dsv41-launcher"
 
 executor_config:
   entrypoint: ""

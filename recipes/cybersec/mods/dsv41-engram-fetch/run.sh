@@ -35,7 +35,7 @@ export UV_LINK_MODE=copy
 export USER_UID="$(stat -c '%u' /cache/runtime)"
 export USER_GID="$(stat -c '%g' /cache/runtime)"
 
-# Where the launcher reads the tables (mods/tensorfold-dsv41-launcher/launcher.py
+# Where the launcher reads the tables (recipes/ds4/mods/tensorfold-dsv41-launcher/launcher.py
 # ENGRAM_DIR default); the mod and the launcher must agree, so one is derived
 # from the other by this shared default.
 ENGRAM_DIR="${MOD_ENGRAM_DIR:-${TENSORFOLD_ENGRAM_DIR:-/cache/huggingface/hub/dsv41-engram}}"

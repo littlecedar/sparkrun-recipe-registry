@@ -44,6 +44,12 @@ from tests.test_ornith_recipes import parse_text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DECISION = REPO_ROOT / "recipes" / "decision"
+ATTIC = REPO_ROOT / "attic" / "decision"
+RETIRED = {"jev-27b-decision-vllm.yaml"}
+
+
+def path_for(name: str) -> Path:
+    return (ATTIC if name in RETIRED else DECISION) / name
 
 ARMS = (
     "clef-flash-decision-sglang.yaml",
@@ -86,7 +92,7 @@ def launch_token_violations(r: dict, model: str = STAND_IN_MODEL) -> list[str]:
 
 
 def arm(name: str) -> dict:
-    path = DECISION / name
+    path = path_for(name)
     if not path.is_file():
         raise AssertionError(f"missing recipe: {path}")
     return parse_text(path.read_text(encoding="utf-8"))
@@ -128,7 +134,7 @@ def gpu_violations(r: dict) -> list[str]:
 class LaneArms(unittest.TestCase):
     def test_lane_has_the_shipped_arms(self):
         for name in ARMS:
-            self.assertTrue((DECISION / name).is_file(), name)
+            self.assertTrue(path_for(name).is_file(), name)
 
     def test_every_arm_parses_non_empty(self):
         for name in ARMS:
@@ -209,7 +215,7 @@ def mutate(raw: str, old: str, new: str) -> str:
 
 class NegativeControls(unittest.TestCase):
     def test_dropped_revision_fails_the_pin_guard(self):
-        raw = (DECISION / JEV).read_text(encoding="utf-8")
+        raw = path_for(JEV).read_text(encoding="utf-8")
         raw = re.sub(r"(?m)^model_revision:.*\n", "", raw)
         self.assertTrue(revision_violations(parse_text(raw)))
 
@@ -219,13 +225,13 @@ class NegativeControls(unittest.TestCase):
         self.assertTrue(digest_violations(parse_text(raw)))
 
     def test_two_node_jev_fails_the_solo_guard(self):
-        raw = (DECISION / JEV).read_text(encoding="utf-8")
+        raw = path_for(JEV).read_text(encoding="utf-8")
         raw = mutate(raw, "min_nodes: 1", "min_nodes: 2")
         self.assertIn("min_nodes is '2', JEV-27B is solo",
                       jev_violations(parse_text(raw)))
 
     def test_missing_logprobs_mode_fails_the_jev_guard(self):
-        raw = (DECISION / JEV).read_text(encoding="utf-8")
+        raw = path_for(JEV).read_text(encoding="utf-8")
         raw = mutate(raw, "\n  --logprobs-mode processed_logprobs", "")
         self.assertIn("--logprobs-mode processed_logprobs",
                       " ".join(jev_violations(parse_text(raw))))
@@ -236,19 +242,19 @@ class NegativeControls(unittest.TestCase):
         The control strips the `gpu_memory_utilization` key by name rather than anchoring on its
         value: a control that pasted a number would break at the next retune.
         """
-        raw = (DECISION / JEV).read_text(encoding="utf-8")
+        raw = path_for(JEV).read_text(encoding="utf-8")
         raw = mutate(raw, "  max_model_len: 32768", "  max_model_len: 262144")
         raw = re.sub(r"(?m)^\s*gpu_memory_utilization:.*\n", "", raw)
         self.assertIn("GPU residency is not deliberate",
                       " ".join(gpu_violations(parse_text(raw))))
 
     def test_unreferenced_default_fails_the_consumed_guard(self):
-        raw = (DECISION / JEV).read_text(encoding="utf-8")
+        raw = path_for(JEV).read_text(encoding="utf-8")
         raw = mutate(raw, "  --port {port}\n", "")
         self.assertIn("port", unconsumed(parse_text(raw)))
 
     def test_sibling_model_fails_the_identity_and_foreign_id_guards(self):
-        raw = (DECISION / JEV).read_text(encoding="utf-8")
+        raw = path_for(JEV).read_text(encoding="utf-8")
         raw = mutate(raw, "model: autotrust/JEV-27B",
                      "model: autotrust/JEV-9B")
         r = parse_text(raw)

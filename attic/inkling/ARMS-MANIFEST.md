@@ -34,3 +34,9 @@ The kept non-pi arm is `inkling-2-mini-nvfp4-dflash2-sglang.yaml`: on the shared
 - `attic/inkling/zz-declined-sourcehat-inkling-2-mini-exl3-8.6bpw-abliterated.yaml` — archival tombstone for update finding `0feefecc0d6c` (`SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw-abliterated`, observed sha `a6fb48e75d402028642f17506b325bb6aa933ca1`), declined 2026-12-16; not a runnable arm.
 - `attic/inkling/zz-declined-mkurman-inkling-2-mini-llama-prune-38.yaml` — archival tombstone for update finding `dde2f0427fa2` (`mkurman/Inkling-2-Mini-llama-prune-38`, observed sha `453fce6330f9f45c6ceaa13a898e2381025a80df`), declined 2026-12-18; not a runnable arm.
 - `attic/inkling/zz-declined-inkling-2-mini-llama-prune-38-text.yaml` — archival tombstone for update finding `543194136efa` (`mkurman/Inkling-2-Mini-llama-prune-38-text`, observed sha `0edbb7fc2f107ecfc5125e2649f7464b67b0de62`), declined 2026-12-18; not a runnable arm.
+
+## Retirement batch `retire-abac56e6a401` (2026-12-21)
+
+Operator-selected retirement batch `retire-abac56e6a401`; each line is the authoritative ranked row (score · evidence · verdict · model GB · family) and the batch provenance.
+
+- `recipes/inkling/zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml` → `attic/inkling/zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml` — 51.4 · 2026-12-13T12:59:36.774260Z · verdict failed · 0.0 GB · Inkling-2-Small. Retired 2026-12-21 in batch `retire-abac56e6a401`.

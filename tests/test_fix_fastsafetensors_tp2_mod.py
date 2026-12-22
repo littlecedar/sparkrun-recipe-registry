@@ -28,8 +28,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = REPO_ROOT / "mods" / "fix-fastsafetensors-tp2-sglang" / "apply-fastsafetensors-tp2-patch.py"
-VERIFY = REPO_ROOT / "mods" / "fix-fastsafetensors-tp2-sglang" / "verify-fastsafetensors-tp2-patch.py"
+SCRIPT = REPO_ROOT / "attic" / "cybersec" / "mods" / "fix-fastsafetensors-tp2-sglang" / "apply-fastsafetensors-tp2-patch.py"
+VERIFY = REPO_ROOT / "attic" / "cybersec" / "mods" / "fix-fastsafetensors-tp2-sglang" / "verify-fastsafetensors-tp2-patch.py"
 
 MARKER_DEVICE = "sparkrun: global rank is not a local CUDA device index"
 MARKER_BUFFER = "sparkrun: release the device staging buffer once consumed"

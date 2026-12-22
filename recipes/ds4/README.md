@@ -1118,7 +1118,7 @@ trades the four-node SGLang lane's measured quality record and its ability to ho
 several long-context streams at once for a lower node count and better
 single-stream speed on a smaller (EXL3-quantized) checkpoint. The `runtime: sglang`
 here is the shim path: sparkrun renders the command and appends its per-node
-rendezvous flags, and `mods/tensorfold-dsv41-launcher` maps them onto
+rendezvous flags, and `recipes/ds4/mods/tensorfold-dsv41-launcher` maps them onto
 `tensorfold serve`.
 
 ### Run it
@@ -1157,7 +1157,7 @@ sparkrun run recipes/ds4/deepseek-v4.1-flash-tensorfold-tp2-1m-sglang.yaml
   `--vision` is the launcher's opt-in and this recipe passes it; the cybersec TP=2 arm mounts the
   same mod and passes no flag, so its serve line stays byte-identical.
 - **The 43-tensor `ffn.gate.bias_vl` VL-routing bias**, which the EXL3 pack omits, ships
-  **inside `@littlecedar/mods/tensorfold-dsv41-launcher`** as `vl_bias.safetensors`, beside the
+  **inside `mods/tensorfold-dsv41-launcher`** as `vl_bias.safetensors`, beside the
   launcher that points `TF_DS_VISION_EXTRA` at its own directory and **fails the launch closed**
   when no `*.safetensors` is there (the engine would only warn and route image tokens with the text
   bias). A `--vision` boot missing the template refuses the launch the same way. The trial that
@@ -1191,7 +1191,7 @@ Engine: TensorFold **Apache-2.0** (a fork of ashhart/TensorFold v0.6.3); the
 `deepseek_v41` family is a clean-room re-implementation of DeepSeek's **MIT**
 inference code (see the fork's `tools/dsv41/ATTRIBUTION.md`). Checkpoint: the
 `Mia-AiLab/DeepSeek-V4.1-Flash-EXL3-2.9bpw` base is **MIT**. The shim mod
-`mods/tensorfold-dsv41-launcher` is **AGPL-3.0-or-later**.
+`recipes/ds4/mods/tensorfold-dsv41-launcher` is **AGPL-3.0-or-later**.
 
 ### Launch caveats
 
@@ -3010,8 +3010,8 @@ the stock requests in the same batch, through the same prefix cache, keep their 
 (upstream forum posts [#122](https://forums.developer.nvidia.com/t/384438/122) and
 [#124](https://forums.developer.nvidia.com/t/384438/124), 2026-10-30). The weights are never
 modified or re-quantized: this is activation steering, not an abliterated checkpoint, which
-is what separates it from the [`deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang`](../cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml)
-arm in `recipes/cybersec/` (that one grafts replaced `attn.wo_b` weights). The words in the
+is what separates it from the [`deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang`](../../attic/cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml)
+arm in `attic/cybersec/` (that one grafts replaced `attn.wo_b` weights). The words in the
 served name are the technique's, not a capability claim: upstream measured AdvBench's 520
 prompts at 13 answered stock against 266 steered, and calls it a cyber-refusal ablation, not
 a general uncensored model. Beam search is refused on the steered name (HTTP 400) because

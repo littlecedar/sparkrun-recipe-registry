@@ -1201,10 +1201,10 @@ class MarlinVariantRidesEnv(unittest.TestCase):
 # --------------------------------------------------------------------------
 
 TF_RECIPE = RECIPE_DIR / "deepseek-v4.1-flash-tensorfold-tp2-1m-sglang.yaml"
-TF_MOD_DIR = REPO_ROOT / "mods" / "tensorfold-dsv41-launcher"
+TF_MOD_DIR = REPO_ROOT / "recipes" / "ds4" / "mods" / "tensorfold-dsv41-launcher"
 TF_IMAGE = ("ghcr.io/littlecedar/littlecedar-sglang:dsv41-tensorfold-v06@sha256:1e7a01659f10dcc6"
             "c4e002161585dfa5728b169bce4c39871e819b1f4554315a")
-TF_MOD_REF = "@littlecedar/mods/tensorfold-dsv41-launcher"
+TF_MOD_REF = '"mods/tensorfold-dsv41-launcher"'
 # The two TensorFold flags the shim MUST emit, and where their values come from.
 TF_RENDEZVOUS_FLAGS = ("--master", "--master-port", "--rank")
 

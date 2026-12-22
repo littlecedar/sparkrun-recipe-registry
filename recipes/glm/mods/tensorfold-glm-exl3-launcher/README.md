@@ -3,7 +3,7 @@
 Compatibility gate + launcher shim for the **GLM-5.3-Flash EXL3 TP=4 lane**'s
 engine image (MiaAI-Lab's `tp4`-branch build of TensorFold v0.6.0 with 106
 patches), used by
-`recipes/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml`.
+`attic/glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml`.
 
 | | |
 |:--|:--|
@@ -46,7 +46,7 @@ else sparkrun does for a real recipe — image and weight distribution to all fo
 nodes, the InfiniBand probe, the per-node runtime cache, readiness — is inherited
 unchanged.
 
-Same pattern, same authors, as `mods/tensorfold-dsv41-launcher` (the DSV41
+Same pattern, same authors, as `recipes/ds4/mods/tensorfold-dsv41-launcher` (the DSV41
 TensorFold lane) and `recipes/ds4/mods/dsv41-sglang-overlay` (the knapcio lane):
 a `runtime: sglang` recipe whose command is a Python shim, no out-of-tree
 sparkrun plugin.

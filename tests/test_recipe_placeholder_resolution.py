@@ -458,14 +458,14 @@ class ServedModelNameNotRebound(unittest.TestCase):
 
     Exceptions, with reasons: the three ds4 shim arms render `{model}` on purpose — an
     in-container launcher normalizes the path back to the repo id before the engine starts
-    (`mods/tensorfold-dsv41-launcher/launcher.py:176-196`,
+    (`recipes/ds4/mods/tensorfold-dsv41-launcher/launcher.py:176-196`,
     `recipes/ds4/mods/dsv41-sglang-overlay/launcher.py:391-395`), guarded by tests/test_ds4_recipes.py.
     """
 
     # A recipe that mounts either of these launchers rewrites a rendered
     # `--served-model-name` path back to the repo id before the engine starts
     # (`mods/dsv41-sglang-overlay/launcher.py::_clean_served_name`,
-    # `mods/tensorfold-dsv41-launcher/launcher.py::served_model_name`), so the
+    # (`recipes/ds4/mods/tensorfold-dsv41-launcher/launcher.py::served_model_name`), so the
     # `{model}` spelling is correct there. Derived, not listed: a hand-maintained
     # allowlist goes stale the moment a new arm lands (three red mains on
     # 2026-11-10, the last two from the marlin serial/dummy probes).

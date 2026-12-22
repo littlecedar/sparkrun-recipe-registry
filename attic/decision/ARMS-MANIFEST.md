@@ -53,3 +53,9 @@ lane move lands.
   Sol-2B Q8_0 GGUF arm; **55.0% (1100/2000)**, p50 15.0 s/case, 5,670 s full pass; boot-verified
   2026-10-13. Retired as the same-model duplicate of the kept GGUF route, which scores the same
   **55.0% (1101/2000)** at ~195 ms/case (5.2 req/s). Receipt `~/benchmarks/kai-sol-20261012/`.
+
+## Retirement batch `retire-abac56e6a401` (2026-12-21)
+
+Operator-selected retirement batch `retire-abac56e6a401`; each line is the authoritative ranked row (score · evidence · verdict · model GB · family) and the batch provenance.
+
+- `recipes/decision/jev-27b-decision-vllm.yaml` → `attic/decision/jev-27b-decision-vllm.yaml` — 37.2 · 2026-11-08T19:39:49Z · verdict unknown · 0.0 GB · JEV-27B. Retired 2026-12-21 in batch `retire-abac56e6a401`.

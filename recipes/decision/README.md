@@ -3,13 +3,13 @@
 Decision models that make classification / routing / judgment calls — **prefill-only scorers, not
 chat models** — co-located with the shipped embed + rerank pair on **one** DGX Spark (the lane's
 core constraint: nodes are at a premium). The lane keeps one model per size tier — small
-(`sol-2b-decision2-gguf-llamacpp`), medium (`clef-flash-decision-sglang`) and large
-(`jev-27b-decision-vllm`) — plus the scalar reward scorer `kreflux-reward-9b-decision-vllm`,
+(`sol-2b-decision2-gguf-llamacpp`) and medium (`clef-flash-decision-sglang`) — plus the scalar
+reward scorer `kreflux-reward-9b-decision-vllm`,
 the NVFP4 Decision 8B scorer `nemotron-3.5-decision-8b-nvfp4-vllm`
 and the unique `timestral-209m-forecast-cpu` forecaster. The
 LiquidAI `d1` arms moved to [`recipes/liquidai/`](../liquidai/README.md) on 2026-12-16; this
-lane's `/v1/systemone` instrument still measures them. Retired arms and their verdicts are
-preserved under [`attic/decision/`](../../attic/decision/) (indexed at the end).
+lane's `/v1/systemone` instrument still measures them. Retired arms — including the large JEV-27B arm retired on 2026-12-21 in batch
+`retire-abac56e6a401` — and their verdicts are preserved under [`attic/decision/`](../../attic/decision/) (indexed at the end).
 
 **Instrumented numbers are not comparable with uninstrumented ones:** a metrics-enabled boot may be
 compared only with another instrumented boot of the identical recipe, never with a pre-2026-11-08
@@ -17,7 +17,6 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 
 ## Contents
 
-  - [jev-27b-decision-vllm](#jev-27b-decision-vllm)
   - [kreflux-reward-9b-decision-vllm](#kreflux-reward-9b-decision-vllm)
   - [nemotron-3.5-decision-8b-nvfp4-vllm](#nemotron-35-decision-8b-nvfp4-vllm)
   - [clef-flash-decision-sglang](#clef-flash-decision-sglang)
@@ -31,19 +30,6 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [A req/s ladder, not a t/s ladder](#a-reqs-ladder-not-a-ts-ladder)
   - [Concurrency ladder](#concurrency-ladder)
 - [Attic index](#attic-index)
-
-### jev-27b-decision-vllm
-
-| field | value |
-|---|---|
-| repo id | [`autotrust/JEV-27B`][jev27] (pinned `14b42526`), + the `jev-decision` LoRA (rank 16); Apache-2.0 |
-| recipe | [`jev-27b-decision-vllm.yaml`](jev-27b-decision-vllm.yaml) — vLLM, TP=1, solo node |
-| accuracy | `—` — no receipt yet; the same Typed Decisions instrument over `/v1/completions` applies |
-| size | 52 GB (bf16 27B student + LoRA); solo only (no room beside the embed + rerank caps) |
-| API | `/v1/completions` — SystemOne-shaped scoring (`logprobs` + top-level `allowed_token_ids`, `--logprobs-mode processed_logprobs --enable-lora`), one request per question |
-| TP | 1 |
-| flags | 🚮 classifier |
-| status | **NOT YET MEASURED** — the earlier boot failed before `gpu_memory_utilization: 0.85` fixed the device-memory bound; no receipt yet |
 
 ### kreflux-reward-9b-decision-vllm
 
@@ -172,7 +158,7 @@ CUDA/b12x kernel memory — so a third engine starts with **~42 GiB free (0.345)
 77 used / 42 free; the nominal computation in
 `attic/decision/DECISION-MODELS-RESEARCH.md` §3 is a floor, not the runtime figure).
 clef-flash at the vendor's 41 GB still needs the embed/rerank caps lowered to ~0.15/0.18
-first, a cap-bookkeeping decision rather than a memory wall; `jev-27b-decision-vllm` is solo
+first, a cap-bookkeeping decision rather than a memory wall; `attic/decision/jev-27b-decision-vllm.yaml` is solo
 only (52 GB of bf16 weights leave no room beside the pair); the kept `sol-2b-decision2-gguf`
 and `timestral-209m-forecast-cpu` arms are CPU serves; `nemotron-3.5-decision-8b-nvfp4-vllm`
 caps at 0.15 (~17 GiB device) and fits the pair's ~42 GiB residual. The media lane's Kokoro-82M costs
@@ -444,8 +430,9 @@ Files under [`attic/decision/`](../../attic/decision/):
 |---|---|
 | [`DECISION-MODELS-RESEARCH.md`](../../attic/decision/DECISION-MODELS-RESEARCH.md) | The 2026-10-11 read-only candidate research: both owner leads resolved, the 8-model shortlist, the one-node co-location budget math, the recommended first recipes, and the cross-cutting facts the recipes must handle. |
 | [`AGENTS.md`](../../attic/decision/AGENTS.md) | Archived lane notes moved out of this README (2026-10-14): the verified surfaces, the JEV-9B and clef-flash official scores, the Kai/Sol `vllm-srun` arms record, the CPU+GPU tandem probe, "what these models are", and the archive of `#` comments removed from the recipes. Extended 2026-10-15 with §"Ensemble productized, and the req/s ladder": the fresh-boot reproduction, the served-ensemble proxy, the ladder numbers, the profile-refusal mechanism and the re-pull cost. Extended 2026-10-18 with §"kev-0.8b and d3-edge (2026-10-18)": the `/health`-gate and golden-tolerance mechanisms, cited to source. |
-| [`ARMS-MANIFEST.md`](../../attic/decision/ARMS-MANIFEST.md) | Operator-selection retirements (2026-12-16): the eight recipes axed and their measured verdicts/receipts, kept alongside the `attic/decision/` recipe copies. |
+| [`ARMS-MANIFEST.md`](../../attic/decision/ARMS-MANIFEST.md) | Operator-selection retirements (2026-12-16): the eight recipes axed and their measured verdicts/receipts, kept alongside the `attic/decision/` recipe copies. Extended 2026-12-21 with batch `retire-abac56e6a401` (JEV-27B). |
 | [`jev-9b-decision-vllm.yaml`](../../attic/decision/jev-9b-decision-vllm.yaml) | Archived arm (retired 2026-12-16) — 9B medium, **67.0% (1340/2000)**, 18.4 GB; receipt `~/benchmarks/jev-decision-20261012/`. |
+| [`jev-27b-decision-vllm.yaml`](../../attic/decision/jev-27b-decision-vllm.yaml) | Archived arm (retired 2026-12-21 in batch `retire-abac56e6a401`) — 27B large tier, authored and never measured; score 37.2, verdict unknown. |
 | [`zz-jev-9b-decision-coloc-vllm.yaml`](../../attic/decision/zz-jev-9b-decision-coloc-vllm.yaml) | Archived probe (retired 2026-12-16) — non-shippable co-location probe of JEV-9B at `gpu_memory_utilization: 0.20`; receipt `~/benchmarks/embed-colocation-20261018/REPORT.md`. |
 | [`kai-0.6b-decision-vllm-srun.yaml`](../../attic/decision/kai-0.6b-decision-vllm-srun.yaml) | Archived arm (retired 2026-12-16) — 0.6B small CPU, **47.5% (949/2000)**, p50 5.70 s/request; receipt `~/benchmarks/kai-sol-20261012/`. |
 | [`kev-0.8b-decision-serve.yaml`](../../attic/decision/kev-0.8b-decision-serve.yaml) | Archived arm (retired 2026-12-16) — 0.8B small CPU, **46.0% (919/2000)**, launch gate blocked (no `/health`); receipt `~/benchmarks/decision-arms2-20261018/`. |

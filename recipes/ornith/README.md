@@ -3,11 +3,10 @@
 Serving recipes for **Ornith 1.5**, the self-improving agentic-coding model family from the
 [Ornith Team](https://ornith.ai/ornith_1_5.html), on NVIDIA DGX Spark (GB10, SM121, 128 GB
 unified LPDDR5X per node, 200 GbE ConnectX-7 RoCE). This directory is the `ornith` lane; it
-ships **four** recipes, one per model scale:
+ships **three** recipes, one per model scale:
 
 | Recipe                                            | Scale | Runtime | Nodes (TP) | C1 t/s |  Size |  Mem | Flags  | Model Cards                                                                                 |
 |:--------------------------------------------------|:------|:--------|:-----------|-------:|------:|-----:|:-------|:--------------------------------------------------------------------------------------------|
-| `littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml` | 397B | vLLM | 4 (TP=4) |  41.86 | 235GB | 0.80 | 🌲👀🧠🦾🔧     | [Model][model-397b-graft]                                                                   |
 | `ornith-1.5-35b-a3b-nvfp4-dflash2-sglang.yaml`    | 35B-A3B | SGLang | 1 (TP=1) |    100 |  45GB | 0.85 | ✨🚀🌲👀🧠🦾🔧 | [Model][model-35b] · [Draft][draft-dflash2]                                                 |
 | `ornith-1.5-122b-nvfp4-mtp-vllm.yaml`             | 122B-A9B | vLLM | 1 (TP=1) |  37.4 | 77.6GB | 0.85 | ✨🐢👀🧠🦾🔧     | [Model][model-122b]                                                                         |
 | `ornith-1.5-9b-nvfp4-dflash-sglang.yaml`          | 9B | SGLang | 1 (TP=1) |     55 |  11GB | 0.85 | ✨🚀🤏👀🧠🦾🔧     | [Model][model-9b] · [Draft][draft-9b]                                                       |
@@ -15,9 +14,10 @@ ships **four** recipes, one per model scale:
 `C1 t/s` is single-stream decode as recorded in the parent [`README.md`](../../README.md);
 `Size` is the per-node footprint the registry records and `Mem` is the recipe's
 `gpu_memory_utilization`. Flags are defined in [Recipe Flags](../../README.md#recipe-flags). A dash is
-an **unmeasured** arm, not a zero. Every shipped recipe is `sparkrun recipe validate`-clean.
+an **unmeasured** arm, not a zero. Every shipped recipe is `sparkrun recipe validate`-clean. The 397B vLLM arm retired to the attic on
+2026-12-21 in batch `retire-abac56e6a401`.
 
-A **fifth** arm, [`ornith-1.5-35b-a3b-nvfp4-yarn-1m-sglang`](#the-yarn-1m-arm), serves the same 35B
+A **fourth** arm, [`ornith-1.5-35b-a3b-nvfp4-yarn-1m-sglang`](#the-yarn-1m-arm), serves the same 35B
 checkpoint at the model card's **YaRN long-context route** (~1M-token window, no draft). It **boots**
 and serves (`max_model_len` 1,000,000, KV pool 1,202,898 tokens), and its pre-registered needle gate is
 **5 of 6 rungs PASS — through 768k and at 1M depths 10 % and 50 %; the 1M depth-90 % rung failed twice
@@ -44,7 +44,6 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 
 ## Contents
 
-  - [littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm](#littlecedar-ornith-15-397b-nvfp4-mtp-graft-vllm)
   - [ornith-1.5-35b-a3b-nvfp4-dflash2-sglang](#ornith-15-35b-a3b-nvfp4-dflash2-sglang)
   - [ornith-1.5-9b-nvfp4-dflash-sglang](#ornith-15-9b-nvfp4-dflash-sglang)
   - [ornith-1.5-122b-nvfp4-mtp-vllm](#ornith-15-122b-nvfp4-mtp-vllm)
@@ -57,63 +56,6 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [Lane caveats](#lane-caveats)
 - [Attic index](#attic-index)
 - [References](#references)
-
-### littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm
-
-| | |
-|---|---|
-| recipe | `littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml` |
-| runtime / container | vLLM — `ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:b94ac8ac47603f9c3d14f88c12b90eacbc37c7a42f922631cb8c9ac80f7b37c3` (digest-pinned; tag `nightly-20260913`, vLLM `0.29.1rc1.dev17+gd2d649e67`) |
-| model | [littlecedar/Ornith-1.5-397B-NVFP4-MTP-Graft] — a Little Cedar derivative that **grafts the BFP16 MTP MoE from the base model onto the NVFP4 quantization** (the base is `ornith-ai/Ornith-1.5-397B`, ≈800 GB in bf16); `model_revision: b4864e44…` (2026-09-04) — our own artifact, so it is pinned like any other installed repo |
-| nodes / TP | 4 nodes, `tensor_parallel: 4` + `--enable-expert-parallel` |
-| size / mem | **235 GB per node** at `gpu_memory_utilization: 0.80`; `max_model_len: 262144`; `max_num_seqs: 12`; `kv_cache_dtype: fp8_e4m3` |
-| spec decode | MTP — the checkpoint's own head, `num_speculative_tokens: 3` |
-| flags | 🌲👀🧠🦾🔧 |
-| decode C1 | card **41.86 t/s**; house **42.55 t/s** @ d0 (σ 2.78) / **38.48** @ d8192 (σ 1.91), accept len 2.68–3.06 |
-| license | MIT (same as the family) |
-
-**The speculative config is a declared default, not inline JSON — keep it that way.**
-`defaults.speculative_config` holds the whole `--speculative-config` JSON and `command:` renders it
-as `--speculative-config '{speculative_config}'`. Two things depend on it **not** being inlined
-back into `command:`: (a) `-o speculative_config={...}` only reaches a *declared* default, so the
-MTP↔DFlash method swap is a one-knob override — inline JSON makes it a silent no-op; and (b)
-sparkrun reads the draft model+revision **out of that default**
-(`runtimes/_vllm_common.py::detect_spec_config_draft`) to distribute the draft to all four nodes, so
-an inline JSON leaves a DFlash draft undistributed (`Revision Not Found` at serve). The vendor's own
-DFlash head (`ornith-ai/Ornith-1.5-397B-DFlash`, `db9c35a0…`) is therefore a **documented one-knob
-alternative**, not a recipe — measured 2026-10-14 it **loses ~12%** at both depths despite a higher
-acceptance length, and it disables prefix-cache reuse on the hybrid-Mamba target. The DFlash arm is
-exactly:
-
-```bash
-sparkrun benchmark performance <recipe> -H <4 nodes> --profile benchmarking/decode-triage.yaml \
-  --output ~/benchmarks/ornith-397b-ab-<date>/armDFlash.json \
-  -o 'speculative_config={"method":"dflash","model":"ornith-ai/Ornith-1.5-397B-DFlash","revision":"db9c35a091e89f942c609880f98bb385019dc4f8","num_speculative_tokens":8}'
-```
-
-The draft revision is pinned **inside that JSON** (vLLM's own `revision` field), never via
-`model_revision:` — that SHA does not exist in the target repo.
-
-**Engine flags.** `--load-format instanttensor` (via `@eugr/mods/instanttensor-hybrid-draft-loader`)
-— `instanttensor` is **not** a separate on-disk format, vLLM maps it to the default safetensors
-loader. `moe_backend: marlin`, `linear_backend: flashinfer_cutlass`, `attention_backend: flashinfer`,
-`mm_encoder_tp_mode: data`. `VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1` is set, but `max_model_len` stays at
-the native **262144** — the env var only lifts vLLM's refusal to exceed the checkpoint's declared
-maximum; it does not by itself extend context.
-
-**Launch caveat — the container is digest-pinned on purpose.** The bare `:latest` tag served **three
-different builds** across the four serving nodes on 2026-10-14, so a four-node TP=4 launch on the
-bare tag is **not one engine** (a same-window A/B would compare builds). The recipe pins the build
-the head already held, distributed uniformly to all four nodes; any bump must be re-distributed and
-re-verified. The loader mod (`instanttensor-hybrid-draft-loader`, `auto` mode) only rewrites the
-*draft* loader when the draft and target share a repo+revision (the MTP case); for the DFlash A/B it
-returns the run's own loader, i.e. the standard safetensors path.
-
-**Serving notes moved from the recipe comments (2026-10-14).** The checkpoint is multimodal
-(image-text-to-text) and is served with no `--limit-mm-per-prompt` cap; the vision encoder uses
-`--mm-encoder-tp-mode data`. The `--speculative-config` JSON carries **literal** values — a nested
-`{max_model_len}` inside a default is *not* substituted (the render is a single pass over `command:`)
-— and must keep its shell single quotes (the JSON holds double quotes).
 
 ### ornith-1.5-35b-a3b-nvfp4-dflash2-sglang
 
@@ -773,6 +715,7 @@ arms. Cite it rather than this README for anything historical.
 | [`AGENTS.md`](../../attic/ornith/AGENTS.md) | The lane's condensed operating guide moved verbatim from the lane on 2026-10-14 with its `§N` numbering intact — lane state, evidence locations, hard constraints/traps, negative results not to re-derive, quality, open items, the validation ritual and references — plus **the material cut from this README** appended under `## From recipes/ornith/README.md (2026-10-14)`: the model thesis, per-recipe wiring and measurements, the reasoning-loop and long-horizon-agentic investigations, the spec-decode A/B ladders, the caveats and the archived-recipe provenance. Read this before touching a recipe here. |
 | [`NOTES.md`](../../attic/ornith/NOTES.md) | One-page, kept-current state-of-play: the three shipped recipes, the cut evidence, cache hygiene, open workstreams, the next-cheapest checks, and the do-not-re-derive list. |
 | [`littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm-b12x.yaml`](../../attic/ornith/littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm-b12x.yaml) | Archived arm — an earlier `b12x` fork of the 397B vLLM recipe carrying `CUTE_DSL_ARCH` and other b12x env switches, tagged `broken` in its metadata. Provenance, not a benchmarked comparison; the b12x API surface it referenced is covered by no current guard. |
+| [`littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml`](../../attic/ornith/littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml) | Archived arm (retired 2026-12-21 in batch `retire-abac56e6a401`) — the shipped 397B vLLM graft recipe; score 31.3, verdict unknown, 0.0 GB. Its ladder and boot notes stay above in git history and the receipt cited in its manifest row. |
 | [`ornith-1.5-35b-a3b-nvfp4-vllm.yaml`](../../attic/ornith/ornith-1.5-35b-a3b-nvfp4-vllm.yaml) | Archived arm — a 35B vLLM recipe. The registry carries **no measured figure** for it, and the DFlash2 draft is an SGLang-targeted artifact, so the shipped 35B lane is the SGLang one; retained as provenance. |
 | [`ornith-1.5-35b-a3b-nvfp4-vllm-b12x.yaml`](../../attic/ornith/ornith-1.5-35b-a3b-nvfp4-vllm-b12x.yaml) | Archived arm — the `b12x` sibling of the 35B vLLM recipe; same status (no measured figure, retained as provenance). |
 | [`zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-dflash2-sglang.yaml`](../../attic/ornith/zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-dflash2-sglang.yaml) | Archived arm (retired 2026-11-22) — the eval-only uncensored NVFP4 target with its DFlash2 drafter. Booted once: the drafter loads and accepts nothing (accept len 1.00 / rate 0.00; C1 10.3 t/s from the engine log). Receipt `~/benchmarks/campaign-20261122/ornith-122b-nvfp4-uncensored-dflash2-first-boot/run.md`. |
@@ -790,6 +733,7 @@ the shipped surface. The three 122B survey arms joined them on 2026-11-22, measu
 verdicts stay in [Measured 2026-11-22](#measured-2026-11-22-the-export-is-the-defect), not in the
 frozen YAML. Four more 122B arms joined them on 2026-12-16 when the MTP vLLM arm was promoted to the
 shipped 122B slot; their evidence remains in this README and
+The 397B graft arm retired on 2026-12-21 in batch `retire-abac56e6a401`;
 [`attic/ornith/ARMS-MANIFEST.md`](../../attic/ornith/ARMS-MANIFEST.md).
 
 ## References

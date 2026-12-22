@@ -99,7 +99,7 @@ DEFAULT_REVISION = "1bae0e1088993b9b82de08f59de5be5a34e42170"
 DEFAULT_ENDPOINT = "https://huggingface.co"
 DEFAULT_LAYERS = (1, 14)
 # The TensorFold TP=2 launcher's in-container ENGRAM_DIR default
-# (mods/tensorfold-dsv41-launcher); writing here is what puts the tables on the
+# (recipes/ds4/mods/tensorfold-dsv41-launcher); writing here is what puts the tables on the
 # lane's `TF_DS_ENGRAM` path inside the container.
 DEFAULT_OUT = "/cache/huggingface/hub/dsv41-engram"
 # The same location on a *host* (the container's /cache/huggingface is the host's
