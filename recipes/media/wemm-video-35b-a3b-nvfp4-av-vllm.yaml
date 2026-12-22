@@ -6,11 +6,10 @@ model_revision: 9aa3057a8df58d48cb1910175cb0ce7f35b7afbc
 # pinned at 5.13.0 — 5.12.1's local-source hash walk resolved the
 # checkpoint's `processing_wemm.py` imports through the content-addressed
 # `blobs/` directory and died in `get_hf_processor` before any weight load.
-# Tag only until the 5.13.0 rebuild prints its manifest digest; that digest
-# is pinned here with the build (none is invented). The `-tf5130` tag is the
-# fresh one the rebuild needs: `0.31.0-sm121` names the earlier 5.12.1 build
-# and would be reused rather than rebuilt.
-container: ghcr.io/littlecedar/littlecedar-vllm:wemm-video-0.31.0-sm121-tf5130@sha256:9dba68d5b0ea065db45c9f79a9796025cdba278f54bba881e1fa9bd751e28caa
+# Rebuilt from this Dockerfile after a stale-branch 5.12.1 build clobbered
+# the `wemm-video-0.31.0-sm121-tf5130` tag; the container line below pins
+# that tag at the captured 5.13.0 manifest digest.
+container: ghcr.io/littlecedar/littlecedar-vllm:wemm-video-0.31.0-sm121-tf5130@sha256:e88b223350a3d86223ccd5728512e53a9466c3d29eac0084a5c46df4a0bdb604
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
