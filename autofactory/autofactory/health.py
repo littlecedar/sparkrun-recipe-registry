@@ -871,7 +871,7 @@ def resolver_candidates(
     by_item: dict[str, list[Any]] = {}
     for run in runs:
         by_item.setdefault(run.item_id, []).append(run)
-    current_failures: list[Any] = []
+    current_failures: list[tuple[Any, Any]] = []
     for item_id, item_runs in by_item.items():
         item = by_id.get(item_id)
         if item is None or item.stage in (Stage.DONE, Stage.RETIRED):
@@ -885,7 +885,7 @@ def resolver_candidates(
         for run in item_runs[last_success + 1 :]:
             if run.status != "failed":
                 continue
-            current_failures.append(run)
+            current_failures.append((run, item))
             sig = _error_signature(run, item)
             groups.setdefault((run.stage.value, run.error_class or "error", sig), []).append(run)
         for (stage, error_class, sig), failed in groups.items():
@@ -913,12 +913,15 @@ def resolver_candidates(
             )
 
     window = ts - _SYSTEMIC_WINDOW_S
-    systemic: dict[tuple[str, str], list[Any]] = {}
-    for run in current_failures:
+    systemic: dict[tuple[str, str, str], list[Any]] = {}
+    for run, _item in current_failures:
         if _epoch(run.started_at) < window:
             continue
-        systemic.setdefault((run.stage.value, run.error_class or "error"), []).append(run)
-    for (stage, error_class), failed in systemic.items():
+        error_class = run.error_class or "error"
+        first_line = str(run.error_detail or "").splitlines()
+        seed = first_line[0][:200] if first_line else error_class
+        systemic.setdefault((run.stage.value, error_class, seed), []).append(run)
+    for (stage, error_class, seed), failed in systemic.items():
         failed.sort(key=lambda run: (run.started_at, run.id))
         distinct: list[str] = []
         for run in failed:
@@ -926,8 +929,6 @@ def resolver_candidates(
                 distinct.append(run.item_id)
         if len(distinct) < 2:
             continue
-        first_line = str(failed[0].error_detail or "").splitlines()
-        seed = first_line[0][:200] if first_line else error_class
         digest = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
         _add(
             {
