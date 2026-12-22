@@ -55,7 +55,6 @@ from autofactory.pipeline.asset import (
     requeue_consumer_for_asset,
 )
 from autofactory.pipeline.merge import (
-    REPAIR_WAIT_S,
     ensure_merge_fix_item,
     is_batch_repair,
     linked_pr_number,
@@ -83,6 +82,9 @@ from autofactory.workspace import (
 
 
 SUPPORT_BOOT_BACKOFF_S = 60.0
+# A merge-repair verification that is only waiting on pending GitHub checks
+# requeues with backoff instead of failing and escalating.
+REPAIR_CHECK_WAIT_S = 60.0
 # The assembled support prompt (template plus stage input) refuses above this
 # size with ``prompt_over_budget`` instead of sending a turn the model cannot
 # read; the prompt rides the child's stdin, never its argv.
@@ -665,6 +667,47 @@ def _support_spec(
         support.pop(key, None)
     support.update(updates)
     return {**item.spec, "support": support}
+
+
+def _repair_pr_checks_pending(item: Item, pr_state: Any) -> bool:
+    """Whether a single repair PR's moved head is still waiting on GitHub checks."""
+    if is_batch_repair(item):
+        return False
+    fix = merge_fix(item)
+    if not fix:
+        return False
+    recorded = pr_state if isinstance(pr_state, dict) else {}
+    if str(recorded.get("state") or "").upper() != "OPEN":
+        return False
+    old_head = str(fix.get("head_sha") or "").strip()
+    new_head = str(recorded.get("head_sha") or "").strip()
+    if not old_head or not new_head or new_head == old_head:
+        return False
+    return str(recorded.get("check_verdict") or "") == "pending"
+
+
+def _defer_pending_repair(
+    db: FactoryDB, item: Item, pr_state: Any, *, actor: str
+) -> SupportStageResult | None:
+    """Wait on a repair PR's pending checks instead of failing the turn."""
+    if not _repair_pr_checks_pending(item, pr_state):
+        return None
+    current = db.get_item(item.id) or item
+    number = int(merge_fix(current).get("pr_number") or 0)
+    head = str(pr_state.get("head_sha") or "")
+    detail = (
+        f"PR #{number} checks are still pending on {head[:12]}; "
+        "verification waits for CI to settle"
+    )
+    return SupportStageResult(
+        ok=True,
+        item=current,
+        deferred=True,
+        error=detail[:280],
+        error_class="repair_checks_pending",
+        detail=detail[:2000],
+        exec_status="deferred",
+    )
 
 
 def requeue_paused_item(db: FactoryDB, item: Item, *, actor: str) -> Item:
@@ -2895,6 +2938,21 @@ def _apply_verifying(
         "verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     verdict = payload["verdict"]
+    if (
+        verdict == "fail"
+        and not is_batch_repair(item)
+        and bool(merge_fix(item))
+    ):
+        # A pending-check PR is not broken yet; never route it to authoring.
+        number = linked_pr_number(item)
+        live_pr_state = (
+            pr_input_state(probe_pr_state(cfg, number))
+            if cfg is not None and number > 0
+            else None
+        )
+        deferred = _defer_pending_repair(db, item, live_pr_state, actor=actor)
+        if deferred is not None:
+            return deferred
     delegation = _delegation_state(item)
     escalation = payload.get("escalation")
     if isinstance(escalation, dict):
@@ -2947,6 +3005,7 @@ def _apply_verifying(
     if verdict == "pass":
         spec_now = item.spec if isinstance(item.spec, dict) else {}
         if isinstance(spec_now.get("merge_fix"), dict):
+            live_pr_state: dict[str, Any] | None = None
             if is_batch_repair(item):
                 # Every member is proved separately: fixed-and-pushed, dropped
                 # with its own card, or skipped because it already landed.
@@ -2983,6 +3042,12 @@ def _apply_verifying(
                     item, cfg, pr_state=live_pr_state
                 )
             if not effective:
+                if repair_reason == "repair_check_pending":
+                    deferred = _defer_pending_repair(
+                        db, item, live_pr_state, actor=actor
+                    )
+                    if deferred is not None:
+                        return deferred
                 return SupportStageResult(
                     ok=False,
                     item=item,
@@ -4665,6 +4730,58 @@ def run_support_stage(
             exec_status="superseded",
         )
 
+    def defer_repair(wait_detail: str) -> SupportStageResult:
+        """Queue a verifying item whose repair head is only awaiting CI."""
+        current = db.get_item(item.id) or item
+        db.note_deferral(
+            current.id,
+            current.stage.value,
+            wait_detail[:280],
+            db.active_blocker_nodes(),
+        )
+        try:
+            updated = db.transition_item(
+                current.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                expected_version=current.version,
+                updates={"next_retry_at": time.time() + REPAIR_CHECK_WAIT_S},
+                actor=actor,
+                reason=f"deferred: {wait_detail}"[:300],
+            )
+        except (ConflictError, InvalidTransitionError):
+            updated = db.get_item(current.id) or current
+        db.finish_stage_run(
+            run.id,
+            status="deferred",
+            cost_usd=cost_usd,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            model=model,
+            provider=provider,
+            output={
+                "payload": payload,
+                "attempts": attempts,
+                "interruptions": interruptions,
+                "turns": turn,
+                "context_runs": context_runs,
+                "deferred_reason": wait_detail,
+            },
+            log_path=log_path,
+            error_class="repair_checks_pending",
+            error_detail=wait_detail[:2000],
+            actor=actor,
+        )
+        return SupportStageResult(
+            ok=True,
+            item=updated,
+            deferred=True,
+            error=wait_detail[:280],
+            error_class="repair_checks_pending",
+            detail=wait_detail[:2000],
+            exec_status="deferred",
+        )
+
     while len(attempts) < SUPPORT_TURN_ATTEMPTS:
         if len(interruptions) >= SUPPORT_INTERRUPTIONS:
             break
@@ -4718,6 +4835,16 @@ def run_support_stage(
                     context.pop("pr", None)
                 else:
                     context["pr"] = pr_state
+                # Only a verification that is waiting on CI is a deferral; a real
+                # turn failure keeps its bounded retry budget.
+                if attempts and str(attempts[-1].get("error_class") or "") in (
+                    "inconclusive",
+                    "repair_ineffective",
+                ):
+                    deferred = _defer_pending_repair(db, item, pr_state, actor=actor)
+                    if deferred is not None:
+                        result = deferred
+                        break
         turn_context = dict(context)
         turn_context["attempt"] = attempt_number
         previous = attempts[-1] if attempts else (interruptions[-1] if interruptions else None)
@@ -4824,6 +4951,10 @@ def run_support_stage(
         result = None
 
     if result is not None and result.ok:
+        if result.deferred:
+            return defer_repair(
+                str(result.detail or result.error or "repair checks are pending")
+            )
         db.finish_stage_run(
             run.id,
             status="succeeded",
@@ -4860,54 +4991,7 @@ def run_support_stage(
                 # A push whose CI is still running is a normal wait, not a
                 # capability failure: boundedly defer the verifying stage and
                 # retry once GitHub can prove the checks green.
-                db.note_deferral(
-                    current.id,
-                    current.stage.value,
-                    wait_detail[:280],
-                    db.active_blocker_nodes(),
-                )
-                try:
-                    updated = db.transition_item(
-                        current.id,
-                        to_status=ItemStatus.QUEUED,
-                        expected_status=ItemStatus.RUNNING,
-                        expected_version=current.version,
-                        updates={"next_retry_at": time.time() + REPAIR_WAIT_S},
-                        actor=actor,
-                        reason=f"deferred: {wait_detail}"[:300],
-                    )
-                except (ConflictError, InvalidTransitionError):
-                    updated = db.get_item(current.id) or current
-                db.finish_stage_run(
-                    run.id,
-                    status="deferred",
-                    cost_usd=cost_usd,
-                    tokens_in=tokens_in,
-                    tokens_out=tokens_out,
-                    model=model,
-                    provider=provider,
-                    output={
-                        "payload": payload,
-                        "attempts": attempts,
-                        "interruptions": interruptions,
-                        "turns": turn,
-                        "context_runs": context_runs,
-                        "deferred_reason": wait_detail,
-                    },
-                    log_path=log_path,
-                    error_class="repair_checks_pending",
-                    error_detail=wait_detail[:2000],
-                    actor=actor,
-                )
-                return SupportStageResult(
-                    ok=True,
-                    item=updated,
-                    deferred=True,
-                    error=wait_detail[:280],
-                    error_class="repair_checks_pending",
-                    detail=wait_detail[:2000],
-                    exec_status="deferred",
-                )
+                return defer_repair(wait_detail)
     if not attempts and interruptions:
         cause = str(interruptions[-1].get("cause") or "interrupted")
         db.finish_stage_run(
