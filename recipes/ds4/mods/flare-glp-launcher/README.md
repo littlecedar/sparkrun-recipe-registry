@@ -109,7 +109,8 @@ weightless recipe sets them explicitly):
 | Key | Default | Meaning |
 |---|---|---|
 | `package_path` | required without `flare_glp.source` | Explicit absolute core primary path for legacy direct-package recipes; recipes with `flare_glp.source` reject it and resolve the materialized core path from the configured HF cache |
-| `tensor_parallel` | `1` | Total ranks; one Flare process per distinct host |
+| `deployment` | unset | Optional Flare deployment ID passed as `--deployment` to every rank |
+| `tensor_parallel` | `1` | Total ranks; passed as `--tensor-parallel` to every rank, one Flare process per distinct host |
 | `port` | `8000` | External proxy listen port |
 | `host` | `0.0.0.0` | External proxy listen host |
 | `internal_host` / `internal_port` | `127.0.0.1` / `18000` | Rank-0 Flare loopback listener behind the proxy |
