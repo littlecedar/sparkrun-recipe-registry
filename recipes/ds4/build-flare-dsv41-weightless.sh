@@ -24,10 +24,10 @@ HOSTS_CSV=""
 RENDEZVOUS_IP=""
 RENDEZVOUS_PORT="29630"
 
-SERVE_IMAGE="littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias"
-PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-a0df39ba"
+SERVE_IMAGE="littlecedar-flare:dsv41-weightless-acc2dca5-request-logging"
+PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-acc2dca5"
 FLARE_REPO="https://github.com/littlecedar/hyperflare-inference"
-FLARE_REF="d1010f77395f66ada1de0c38daf23875c30b6568"
+FLARE_REF="acc2dca502a86baaba1d8b0618c3fa0b49cacf47"
 RECIPES_REPO="https://github.com/littlecedar/hyperflare-recipes"
 RECIPES_REF="f6d786809b1946fd46e8b32193ffb2a7a96b75a2"
 RECIPES_DIR=""
@@ -87,13 +87,13 @@ Phase control:
 
 Image build options (Phase 1):
   --serve-image REF          Serving image tag
-                             (default: littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias)
+                             (default: littlecedar-flare:dsv41-weightless-acc2dca5-request-logging)
   --prepare-image REF        Preparation image tag
-                             (default: littlecedar-flare-prepare:dsv41-weightless-a0df39ba)
+                             (default: littlecedar-flare-prepare:dsv41-weightless-acc2dca5)
   --flare-repo URL           Hyperflare inference repo URL
                              (default: https://github.com/littlecedar/hyperflare-inference)
   --flare-ref REF            Hyperflare inference Git SHA or branch
-                             (default: d1010f77395f66ada1de0c38daf23875c30b6568)
+                             (default: acc2dca502a86baaba1d8b0618c3fa0b49cacf47)
                              Steer at upstream after the fix lands with:
                              --flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main
   --recipes-repo URL         Hyperflare recipes repo URL

@@ -22,6 +22,7 @@ from typing import Any, Callable, Mapping
 
 from autofactory import escalation as escalation_evidence
 from autofactory import gates
+from autofactory import readme_index
 from autofactory import support_context
 from autofactory.commit_message import support_commit, support_pr_body
 from autofactory.config import FactoryConfig
@@ -59,6 +60,7 @@ from autofactory.pipeline.merge import (
     is_batch_repair,
     linked_pr_number,
     merge_fix,
+    note_repair_completed,
     pr_input_state,
     probe_pr_state,
     repair_batch_effectiveness,
@@ -104,7 +106,7 @@ PAUSE_REQUEUE_REASON = "scheduler paused mid-retry; requeued"
 # values are module constants, not item state: the authoring payload schema has
 # no `measure` key, so a measurement spec must survive as code the verifying
 # daemon actually runs.
-MEMORY_GROWTH_RECIPE = "recipes/ds4/zz-ds4-1017-picom-memory-growth.yaml"
+MEMORY_GROWTH_RECIPE = "attic/ds4/zz-ds4-1017-picom-memory-growth.yaml"
 MEMORY_GROWTH_MEASURE: dict[str, Any] = {
     # 983,040 tokens: the proven ~1M prefill that leaves reply headroom on the
     # 1,048,576-position slot.
@@ -1518,7 +1520,7 @@ def _retire_superseded_repair(
     spec["superseded_by_pr"] = merged
     db.append_event("item", item.id, "item.repair_superseded", actor=actor, payload=evidence)
     try:
-        return db.transition_item(
+        retired = db.transition_item(
             item.id,
             to_stage=Stage.RETIRED,
             to_status=ItemStatus.RETIRED,
@@ -1530,7 +1532,18 @@ def _retire_superseded_repair(
             reason=f"repair superseded: {_repair_supersession_detail(evidence)}"[:300],
         )
     except (ConflictError, InvalidTransitionError):
-        return db.get_item(item.id) or item
+        retired = db.get_item(item.id) or item
+    try:
+        note_repair_completed(
+            db,
+            retired,
+            actor=actor,
+            effective=bool(merged),
+            evidence=evidence,
+        )
+    except Exception:  # noqa: BLE001 - completion audit must not fail supersession
+        pass
+    return retired
 
 
 def _resolved_gates(db: FactoryDB, item: Item) -> list[dict[str, Any]]:
@@ -2528,6 +2541,38 @@ def _apply_authoring(
             "`py_compile` and the tracked-text hygiene scan."
         )
 
+    # A retirement (single support card or operator batch) moves recipes from
+    # recipes/ to attic/.  The root README index is customer-facing: remove
+    # those rows/footnotes/links automatically even when the authoring turn
+    # forgot them, and carry README.md in the same commit.
+    retirement_candidates = list(declared_paths)
+    if item.recipe_path:
+        retirement_candidates.append(str(item.recipe_path))
+    batch_block = (
+        item.spec.get("retirement_batch")
+        if isinstance(item.spec, dict)
+        else None
+    )
+    if isinstance(batch_block, dict):
+        for row in batch_block.get("targets") or []:
+            if isinstance(row, dict) and row.get("path"):
+                retirement_candidates.append(str(row["path"]))
+    retired_paths = readme_index.retired_recipe_paths(root, retirement_candidates)
+    if retired_paths:
+        readme_changed, _removed = readme_index.remove_retired_recipes_from_root_readme(
+            root, retired_paths
+        )
+        if readme_changed:
+            paths = list(payload["paths"])
+            if "README.md" not in paths:
+                paths.append("README.md")
+                payload["paths"] = paths
+            validation_note = (
+                f"{validation_note} Root README entries removed for retired recipe(s): "
+                + ", ".join(f"`{path}`" for path in retired_paths)
+                + "."
+            )
+
     changed_files = ws.changed_paths(payload["paths"])
     commit_sha = ""
     pr: PublishedPR | None = None
@@ -3076,6 +3121,19 @@ def _apply_verifying(
                     detail=json.dumps(repair_evidence)[:2000],
                     exec_status="ineffective",
                 )
+        if isinstance((item.spec or {}).get("merge_fix"), dict):
+            try:
+                current = db.get_item(item.id) or item
+                note_repair_completed(
+                    db,
+                    current,
+                    actor=actor,
+                    effective=True,
+                    evidence=repair_evidence,
+                )
+                item = db.get_item(item.id) or current
+            except Exception:  # noqa: BLE001 - completion audit must not fail pass
+                pass
         if delegation:
             outcome = payload.get("gate_outcome")
             outcome = outcome if isinstance(outcome, dict) else {}
@@ -3143,10 +3201,55 @@ def _apply_verifying(
                 db, item, actor=actor, reason="delegation returned no authorised decision"[:300]
             )
             return SupportStageResult(ok=True, item=retired, gate=escalated)
+        passed_spec = _spec_with(
+            item,
+            {
+                "verification": verification,
+                **_no_pr_reason_update(item, boot),
+            },
+        )
+        support_state = passed_spec.get("support") if isinstance(passed_spec.get("support"), dict) else {}
+        artifacts = (
+            support_state.get("artifacts")
+            if isinstance(support_state.get("artifacts"), dict)
+            else {}
+        )
+        fix_record = merge_fix(item)
+        pr_url = str(
+            item.pr_url or artifacts.get("pr_url") or fix_record.get("pr_url") or ""
+        )
+        published_pr = bool(pr_url and "/pull/" in pr_url)
+        if published_pr:
+            try:
+                pr_number = int(pr_url.rstrip("/").rsplit("/", 1)[-1])
+            except ValueError:
+                pr_number = linked_pr_number(item)
+            landing = dict(passed_spec.get("landing") or {}) if isinstance(passed_spec.get("landing"), dict) else {}
+            landing.update(
+                {
+                    "state": "awaiting_merge",
+                    "pr_url": pr_url,
+                    "pr_number": pr_number or linked_pr_number(item),
+                    "branch": str(item.pr_branch or fix_record.get("head_branch") or ""),
+                    "head_sha": str(
+                        artifacts.get("commit_sha")
+                        or fix_record.get("head_sha")
+                        or landing.get("head_sha")
+                        or ""
+                    ),
+                    "base_sha": str(landing.get("base_sha") or ""),
+                    "published_at": str(
+                        landing.get("published_at")
+                        or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    ),
+                    "source": str(landing.get("source") or "support"),
+                }
+            )
+            passed_spec["landing"] = landing
         updated = db.transition_item(
             item.id,
-            to_stage=Stage.DONE,
-            to_status=ItemStatus.DONE,
+            to_stage=Stage.VERIFYING if published_pr else Stage.DONE,
+            to_status=ItemStatus.AWAITING_MERGE if published_pr else ItemStatus.DONE,
             expected_stage=item.stage,
             expected_status=ItemStatus.RUNNING,
             expected_version=item.version,
@@ -3154,16 +3257,14 @@ def _apply_verifying(
                 "retry_count": 0,
                 "last_error_sig": "",
                 "next_retry_at": 0.0,
-                "spec": _spec_with(
-                    item,
-                    {
-                        "verification": verification,
-                        **_no_pr_reason_update(item, boot),
-                    },
-                ),
+                "spec": passed_spec,
             },
             actor=actor,
-            reason=f"support verification passed: {payload['reason']}"[:300],
+            reason=(
+                f"support verification passed; awaiting merge of PR: {payload['reason']}"
+                if published_pr
+                else f"support verification passed: {payload['reason']}"
+            )[:300],
         )
         return SupportStageResult(ok=True, item=updated)
 

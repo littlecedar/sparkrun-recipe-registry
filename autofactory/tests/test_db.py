@@ -2651,7 +2651,7 @@ class PullRequestsMigrationTests(unittest.TestCase):
         db.initialize()
         try:
             self.assertEqual(db.pragma_info()["schema_version"], SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 38)
+            self.assertEqual(SCHEMA_VERSION, 39)
             row = db._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 34"
             ).fetchone()
@@ -2893,7 +2893,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 38)
+            self.assertEqual(SCHEMA_VERSION, 39)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -3255,7 +3255,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 38)
+        self.assertEqual(SCHEMA_VERSION, 39)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -3350,7 +3350,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 38)
+            self.assertEqual(SCHEMA_VERSION, 39)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
@@ -3429,7 +3429,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 38)
+            self.assertEqual(SCHEMA_VERSION, 39)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
@@ -3507,7 +3507,7 @@ class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 38)
+        self.assertEqual(SCHEMA_VERSION, 39)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -3562,7 +3562,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 38)
+            self.assertEqual(SCHEMA_VERSION, 39)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"
@@ -4007,6 +4007,133 @@ class StageRunLifecycleTests(FactoryDBTestBase):
         self.assertEqual(
             row["description"], "add stage_runs.finalizing_at for watch finalization grace"
         )
+
+
+class AwaitingMergeStatusTests(unittest.TestCase):
+    def test_v38_items_migrate_to_accept_awaiting_merge_with_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "v38.db"
+            old_ddl = _ITEMS_TABLE_DDL.replace("{table}", "items").replace(
+                "'awaiting_merge',", ""
+            )
+            self.assertNotIn("awaiting_merge", old_ddl)
+            raw = sqlite3.connect(str(path))
+            try:
+                raw.execute(old_ddl)
+                raw.execute(
+                    "INSERT INTO items (id, track, kind, title, stage, status, version, "
+                    "pr_url, shipped_at, created_at, updated_at) VALUES "
+                    "('legacy', 'support', 'maintenance', 'Legacy', 'verifying', 'queued', 5, "
+                    "'https://github.com/example/repo/pull/9', '', "
+                    "'2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')"
+                )
+                raw.commit()
+                with self.assertRaises(sqlite3.IntegrityError):
+                    raw.execute(
+                        "INSERT INTO items (id, track, kind, title, stage, status, "
+                        "created_at, updated_at) VALUES "
+                        "('bad', 'support', 'maintenance', 'Bad', 'verifying', "
+                        "'awaiting_merge', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')"
+                    )
+                raw.rollback()
+            finally:
+                raw.close()
+            db = FactoryDB(path)
+            db.initialize()
+            try:
+                self.assertTrue(Path(str(path) + ".pre-v39.bak").is_file())
+                row = db._conn().execute(
+                    "SELECT description FROM schema_migrations WHERE version = 39"
+                ).fetchone()
+                self.assertIsNotNone(row)
+                self.assertIn("awaiting_merge", row["description"])
+                legacy = db.get_item("legacy")
+                assert legacy is not None
+                self.assertEqual((legacy.stage, legacy.status, legacy.version), (
+                    Stage.VERIFYING, ItemStatus.QUEUED, 5
+                ))
+                running = db.transition_item(
+                    legacy.id,
+                    to_status=ItemStatus.RUNNING,
+                    expected_status=ItemStatus.QUEUED,
+                )
+                waiting = db.transition_item(
+                    running.id,
+                    to_status=ItemStatus.AWAITING_MERGE,
+                    expected_status=ItemStatus.RUNNING,
+                )
+                self.assertIs(waiting.status, ItemStatus.AWAITING_MERGE)
+                self.assertIs(waiting.stage, Stage.VERIFYING)
+            finally:
+                db.close()
+
+    def test_awaiting_merge_clears_shipped_at_and_is_stage_scoped(self) -> None:
+        db = FactoryDB(":memory:")
+        db.initialize()
+        try:
+            item = db.create_item(
+                kind=ItemKind.MAINTENANCE,
+                title="Published PR waits for merge",
+                track=Track.SUPPORT,
+                stage=Stage.VERIFYING,
+                status=ItemStatus.RUNNING,
+                pr_url="https://github.com/example/repo/pull/11",
+            )
+            done = db.transition_item(
+                item.id,
+                to_stage=Stage.DONE,
+                to_status=ItemStatus.DONE,
+                expected_status=ItemStatus.RUNNING,
+            )
+            self.assertTrue(done.shipped_at)
+            awaiting = db.reassess_item(
+                done.id,
+                stage=Stage.VERIFYING,
+                status=ItemStatus.AWAITING_MERGE,
+                reason="PR #11 is not merged yet",
+            )
+            self.assertIs(awaiting.status, ItemStatus.AWAITING_MERGE)
+            self.assertIs(awaiting.stage, Stage.VERIFYING)
+            self.assertEqual(awaiting.shipped_at, "")
+            bad = db.create_item(
+                kind=ItemKind.MODEL,
+                title="Too early to wait for merge",
+                track=Track.PRODUCTION,
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+            )
+            with self.assertRaises(InvalidTransitionError):
+                db.reassess_item(
+                    bad.id,
+                    stage=Stage.FIT_ASSESSMENT,
+                    status=ItemStatus.AWAITING_MERGE,
+                    reason="invalid stage",
+                )
+            production = db.create_item(
+                kind=ItemKind.MODEL,
+                title="Inclusion wait",
+                track=Track.PRODUCTION,
+                stage=Stage.INCLUSION_ASSESSMENT,
+                status=ItemStatus.RUNNING,
+                pr_url="https://github.com/example/repo/pull/12",
+            )
+            shipped = db.transition_item(
+                production.id,
+                to_stage=Stage.DONE,
+                to_status=ItemStatus.DONE,
+                expected_status=ItemStatus.RUNNING,
+            )
+            self.assertTrue(shipped.shipped_at)
+            production_wait = db.transition_item(
+                shipped.id,
+                to_stage=Stage.INCLUSION_ASSESSMENT,
+                to_status=ItemStatus.AWAITING_MERGE,
+                expected_status=ItemStatus.DONE,
+            )
+            self.assertEqual(production_wait.shipped_at, "")
+            self.assertIs(production_wait.status, ItemStatus.AWAITING_MERGE)
+        finally:
+            db.close()
 
 
 class ParentRunIdTests(unittest.TestCase):

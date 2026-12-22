@@ -21,11 +21,13 @@ read only one would report a pass it never observed:
   label. The probe reads the distribution's direction and records the
   probability; it never invents a label for it.
 
-A booted d1-Omni-2B on this image answered ``choice`` on text and refused the
-spoken state at ``/v1/systemone`` (the WAV's base64 was tokenised as text —
-364,286 tokens against an 8192 window), so the audio cell now carries the
-endpoint's own body into the result and prints it on failure: a null label with
-no endpoint text is the silent pass this probe must not produce.
+A booted d1-Omni-2B on the 2026-11-07 build answered ``choice`` on text and
+refused the spoken state at ``/v1/systemone`` (the WAV's base64 was tokenised
+as text — 364,286 tokens against an 8192 window). The 2026-12-10 pinned ref
+statically carries the mtmd ``input_audio`` decision path and awaits the served
+retest. The audio cell carries the endpoint's own body into the result and
+prints it on failure: a null label with no endpoint text is the silent pass
+this probe must not produce.
 
 Usage
 -----

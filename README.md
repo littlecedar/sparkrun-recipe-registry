@@ -141,7 +141,6 @@ Lane doc: [`recipes/qwen4/README.md`](recipes/qwen4/README.md).
 | qwen4-35b-a3b-mxfp4-fp8attn-solo-vllm | — | 49.1 | 84.4 | 143.2 | 135.5 | — | — | 1 | [Model](https://huggingface.co/kirillbilchenko/Qwen4-35B-A3B-MXFP4-FP8Attn-FP8PLE-MxWave) |
 | qwen4-35b-a3b-q4km-mtp-llamacpp | 🚀 | 72.3 | 106.4 | 116.1 | 98.0 | — | — | 1 | [Model](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF) |
 | qwen4-35b-a3b-nvfp4-mtp-sglang | 🚀 | 63.9 | 110.4 | 200.4 | 223.6 | — | 65% | 2 | [Model](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) |
-| zz-qwen3.8-flash-next-ud-q3k-xl-llamacpp | 🐢 | 32.3 | 43.4 | 42.9 | 47.8 | 83GB | — | 1 | [Model](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) |
 | qwen4-35b-a3b-nvfp4-dflash2-sglang | 🚀 | 61.1 | 94.9 | 133.8 | 123.8 | — | — | 1 | [Model](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) |
 
 * _The solo row's C10 sits below C5 because `max_num_seqs: 8` binds at ten streams, not because the KV pool is short._
@@ -215,12 +214,7 @@ Lane doc: [`recipes/3d/README.md`](recipes/3d/README.md).
 
 A render-gated lane: the ladder columns are chat decode from the serving boot, not a 3D task rate; the arm's capability cell is the lane's mechanical render gate.
 
-| Recipe                                       | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                            Size | Mem% |                  API | TP | Model Cards                                             |
-|:---------------------------------------------|:------|-------:|-------:|-------:|--------:|--------------------------------:|-----:|---------------------:|---:|:--------------------------------------------------------|
-| zz-qwen35-4b-3d-coder-q4km-llamacpp | 🚀👀🤏 | 67.8 | 127.7 | 163.6 | 177.5 | 2.7GB + 675MB mmproj (9.4GiB served) | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/ccore/Qwen3.5-4B-3D-Coder) |
-
-* _`3d-model-survey` is a queue row (desk survey), not a recipe; the lane's only tracked recipe is the arm above._
-* _`zz-` trial probes are indexed here for measurement and do not ship from the lane._
+No shipped arms are indexed in this lane.
 
 ## Explore
 
@@ -239,8 +233,6 @@ Lane doc: [`recipes/explore/README.md`](recipes/explore/README.md).
 | spark-x2.6-4b-bf16-sglang                     | 🧠🦾🔧   |       20.38 |  46.38 |  99.27 |  156.20 |                8.22GB |   85% | /v1/chat/completions |  1 | [Model][XHToken/Spark-X2.6-4B] |
 | ernie-5.5-flash-base-tp4-flashinfer-sparse-sglang | ✨📜 | — | — | — | — | 268.65GB | 78% | /v1/completions | 4 | [Model][baidu/ERNIE-5.5-Flash-Base] |
 | twil-8b-bf16-reasoning-sglang                 | 🧠📜    |           — |      — |      — |       — |               17.6GB |     — | /v1/chat/completions |  1 | [Model][webAI-Official/TwIL-8B] |
-| zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm | ✨🚚🧠🦾🔧 | 9.4 | 16.8 | 24.5 | 35.4 | 57.2GB + 8.1GB draft | 75% | /v1/chat/completions | 1 | [Model](https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4) + DFlash2 draft |
-| zz-ripple-65b-preview-nvfp4-tp1-vllm | ✨🚚🧠🦾🔧 | 3.9 | 7.6 | 17.0 | 25.3 | 57.2GB | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4) |
 | minicpm5-15b-a2.5b-bf16-longctx-tools-vllm | 🐢🚚🔧 | 38.23 | 56.04 | 82.30 | 110.50 | 15B-A2.5B bf16 · 524k ctx | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) |
 | minicpm5-15b-a2.5b-bf16-longctx-tools-vllm | 🐢🚚🔧 | 37.82 | 55.96 | 82.14 | 109.60 | 15B-A2.5B bf16 · 524k ctx | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) |
 | minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm | 🚚🔧 | — | — | — | — | 15B-A2.5B nvfp4 · 524k ctx | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/Xylolabs/MiniCPM5-15B-A2.5B-NVFP4) |
@@ -256,8 +248,6 @@ Lane doc: [`recipes/liquidai/README.md`](recipes/liquidai/README.md).
 | Recipe | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s | Size | Mem% | API | TP | Model Cards |
 |:----------------------------------------------|:------|------------:|-------:|-------:|--------:|---------------------:|------:|---------------------:|---:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | liquidai-lfm3-1.7b-q4km-llamacpp | ✨🤏📜 | — | — | — | — | 1.10GB | — | /v1/chat/completions | 1 | [Model][LiquidAI/LFM3-1.7B-GGUF] |
-| zz-liquidai-lfm3-audio-2b-llamacpp | ✨🤏👂👄🎼📜 | — | — | — | — | 3.47GB + 0.57 mmproj | — | /v1/audio/transcriptions, /tts | 1 | [Model](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF) |
-| zz-liquidai-lfm3-1.7b-base-f16-llamacpp | 🤏📜 | 63.19 | 116.53 | 227.15 | 309.72 | 3.47GB | — | /v1/completions | 1 | [Model](https://huggingface.co/LiquidAI/LFM3-1.7B-Base) |
 
 * _Booted and measured 2026-11-07 at C1 137.51 ± 2.90 t/s on one slot; C2–C10 stay `—` because they time queuing, not concurrency._
 
@@ -267,7 +257,6 @@ the cells are **req/s**, not t/s. See [`recipes/liquidai/README.md`](recipes/liq
 | Recipe | Flags | Accuracy | C1 req/s | C2 req/s | C5 req/s | C10 req/s | Size | Mem% | API | TP | Model Cards |
 |:-------|:------|---------:|---------:|---------:|---------:|----------:|-----:|-----:|:----|---:|:------------|
 | liquidai-d1-2b-q8-systemone-llamacpp | 🤏🚮📜 | — | 9.204 | 9.609 | 9.641 | 9.641 | 2.05GB | — | /v1/systemone | 1 | [Model][LiquidAI/d1-2B-GGUF] |
-| zz-liquidai-d1-omni-2b-q8-systemone-llamacpp | 🤏🚮📜 | — | — | — | — | — | 2.18GB | — | /v1/systemone | 1 | [Model](https://huggingface.co/LiquidAI/d1-Omni-2B-GGUF) |
 
 ## Cybersec
 
@@ -300,10 +289,9 @@ Lane doc: [`recipes/inkling/README.md`](recipes/inkling/README.md).
   decode, two legs, ten samples per rung; quality 12/12). The 2026-12-12 pinned-image A/B is in
   [`recipes/inkling/README.md`](recipes/inkling/README.md)._
 * _The PI adapter booted 2026-12-01 on `.34` and was measured 2026-12-02 on `.33` (pp2048/tg128 ladder
-  and tool-eval-bench 30/30); its Terminal-Bench delta is unmeasured. The authored `zz-` 594B TP4 probe retired to `attic/inkling/`
-  on 2026-12-21 in batch `retire-abac56e6a401`._
-* _Third-party single-GB10 SGLang figures (~66 t/s) are context, not reproduced here. `zz-` marks a trial
-  probe. No flag is a measured capability claim beyond the boot: 🧠 says the arm serves a thinking
+  and tool-eval-bench 30/30); its Terminal-Bench delta is unmeasured._
+* _Third-party single-GB10 SGLang figures (~66 t/s) are context, not reproduced here. No flag is a
+  measured capability claim beyond the boot: 🧠 says the arm serves a thinking
   channel, not that a tool-calling battery passed._
 
 ## Ling
@@ -324,17 +312,6 @@ Lane doc: [`recipes/hy/README.md`](recipes/hy/README.md).
 | Recipe | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s | Size | Mem% | API | TP | Model Cards |
 |:-------|:------|-------:|-------:|-------:|--------:|-----:|-----:|:----|---:|:------------|
 | hy-mt3-30b-a3b-q4km-llamacpp | ✨🚀 | 58.6 | 73.8 | 87.0 | 95.7 | — | — | /v1/chat/completions | 1 | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |
-
-# CI
-
-| Workflow | Trigger | What it does |
-|---|---|---|
-| [`gate.yml`](.github/workflows/gate.yml) | push to `main`, every PR, manual | `uv sync --frozen`, unittest discovery, `sparkrun recipe validate`, `bash -n` on mod scripts, `py_compile` |
-| [`refresh-sweep.yml`](.github/workflows/refresh-sweep.yml) | daily 06:17 UTC, manual | pin-drift sweep: exit 0 clean, 1 drift, 2 could not run; either non-zero opens or updates the single `pin-drift` issue |
-| [`llamacpp-engine.yml`](.github/workflows/llamacpp-engine.yml) | weekly, push to a build input, manual | pinned llama.cpp refs against upstream, releases and feature gates; a push that changes one of the three Dockerfiles (or the workflow) — or a manual dispatch — builds the three arm64 GB10 llama.cpp images (upstream, kolibri1, decision2) on `ubuntu-24.04-arm` — no node, and every tag lands in the one already-public GHCR package |
-
-* _No workflow fails a run for drift — the report and the issue are the signal — and CI never bumps a pin._
-* _A pin edit must satisfy the daily sweep: move the pin, or retire the hold in [`tools/refresh-sweep-accepted.json`](tools/refresh-sweep-accepted.json); a hold that matches nothing is `stale-acceptance` and does gate._
 
 # License Policy
 
@@ -400,7 +377,6 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [prism-ml/Ternary-Bonsai-2-9B-gguf]: https://huggingface.co/prism-ml/Ternary-Bonsai-2-9B-gguf
 [ornith-ai/Ornith-1.5-9B-NVFP4]: https://huggingface.co/ornith-ai/Ornith-1.5-9B-NVFP4
 [ornith-ai/Ornith-1.5-9B-DFlash]: https://huggingface.co/ornith-ai/Ornith-1.5-9B-DFlash
-[z-lab/Qwen3.8-27B-DFlash2]: https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2
 [poolside/Laguna-M.1-NVFP4]: https://huggingface.co/poolside/Laguna-M.1-NVFP4
 [XHToken/Spark-X2.6-4B]: https://huggingface.co/XHToken/Spark-X2.6-4B
 [webAI-Official/TwIL-8B]: https://huggingface.co/webAI-Official/TwIL-8B

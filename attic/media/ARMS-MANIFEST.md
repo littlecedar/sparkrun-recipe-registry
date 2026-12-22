@@ -35,3 +35,7 @@ arm on that list.
 | `zz-pyannote-community-1-diarization-cpu.yaml` | CPU only (pyannote.audio + torch on `python:3.12-slim`) | CPU speaker-diarization instrument (`pyannote/speaker-diarization-community-1`) behind the lane HTTP server mod | **TTR 9.56 s**, RTF **0.247** (two-voice dialogue) / 0.62 (30 s synthetic), **DER = JER 2.83 %** on `tier-b-two-voice.wav`; one speaker on synthetic tonal files (DER 50.0 / 69.9 %) | `.35:~/benchmarks-pyannote/` |
 
 *Archived 2026-12-17 under the recipe-conservation gate.*
+
+## Operator drain for retired zz probes (2026-12-22)
+
+- `recipes/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml` — probe of the shipped Qwen-Image arm's native `sigmas` path (same image and checkpoint as `qwen-image-2.1-turbo-7b-bf16-diffusers-script.yaml`; 4-step cell **6.365 s** on the launcher's native schedule, receipt `head:~/benchmarks/vllm-032-20261022/qwen-image/`). Retired 2026-12-22 as a duplicate/no-longer-relevant probe once the native path became the launcher's sole schedule; model `Qwen/Qwen-Image-2.1-Turbo` stays cited by the shipped arm.

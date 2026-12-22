@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 from autofactory.db import FactoryDB
+from autofactory.pipeline import merge_blockers as mb
 from autofactory.models import (
     GateStatus,
     GateType,
@@ -69,6 +70,17 @@ def _owner(db: FactoryDB, pr: int):
 
 
 def _job(db: FactoryDB, pr: int, *, branch: str, **merge):
+    head = str(merge.get("head_sha") or "a" * 40)
+    reason = str(merge.get("blocked_reason") or "")
+    blocker = merge.get("blocker")
+    if not isinstance(blocker, dict) and reason:
+        blocker = mb.blocker_from_reason(
+            reason,
+            step="rebase" if "conflict" in reason.lower() else "ci",
+            paths=mb.paths_from_reason(reason),
+            head_sha=head,
+            base_sha="b" * 40,
+        )
     spec_merge = {
         "pr_number": pr,
         "pr_url": f"https://github.com/{REPO}/pull/{pr}",
@@ -80,7 +92,12 @@ def _job(db: FactoryDB, pr: int, *, branch: str, **merge):
         "blocked_reason": "",
         "fix_item_id": f"item-merge-fix-pr-{pr}",
         "auto_retries": 0,
-        "head_sha": "a" * 40,
+        "head_sha": head,
+        "block_seq": 1,
+        "blocked_at": OLD,
+        "wait_started_at": OLD,
+        "verified_conflict": True,
+        **({"blocker": blocker} if blocker else {}),
         **merge,
     }
     job = db.create_item(
@@ -130,6 +147,8 @@ def _fix(
                 "head_branch": branch,
                 "head_sha": head,
                 "paths": ["recipes/x.yaml"],
+                "block_seq": 1,
+                "blocked_at": OLD,
             }
         },
         actor="test",
@@ -184,6 +203,15 @@ class RepairBoundTests(unittest.TestCase):
         first_blocked_at: str = OLD,
     ):
         owner = _owner(self.db, pr)
+        blocker = mb.make_blocker(
+            cls="conflict",
+            source="rebase",
+            reason=CONFLICT,
+            paths=["recipes/x.yaml"],
+            head_sha=head,
+            base_sha="b" * 40,
+        )
+        blocker = {**blocker, "signature": signature, "verified_conflict": True}
         job = _job(
             self.db,
             pr,
@@ -194,6 +222,8 @@ class RepairBoundTests(unittest.TestCase):
             first_blocked_at=first_blocked_at,
             auto_retries=retries,
             head_sha=head,
+            blocker=blocker,
+            verified_conflict=True,
         )
         fix = _fix(self.db, pr, branch=owner.pr_branch, head=head)
         record = self._record(pr, owner.pr_branch)
@@ -207,7 +237,7 @@ class RepairBoundTests(unittest.TestCase):
         job = _job(self.db, 40, branch=owner.pr_branch, blocked_reason=CONFLICT)
         spec = job.spec
         merge_spec = dict(spec["merge"])
-        merge_mod._ensure_fix_item(
+        first_id = merge_mod._ensure_fix_item(
             self.db,
             job,
             merge_spec,
@@ -219,7 +249,7 @@ class RepairBoundTests(unittest.TestCase):
         )
         self.assertEqual(self.db.pull_request(REPO, 40)["repair_attempts"], 1)
         # A retired card forces a fresh one: that is a second card, a second bump.
-        fix = self.db.get_item("item-merge-fix-pr-40")
+        fix = self.db.get_item(first_id)
         self.db.transition_item(
             fix.id, to_stage="retired", to_status="retired", actor="test", reason="retired"
         )
@@ -329,7 +359,9 @@ class RepairBoundTests(unittest.TestCase):
 
     def test_repair_bound_closes_pr_with_conflict_verdict(self) -> None:
         owner, job, fix, record = self._blocked(retries=MAX_AUTO_MERGE_RETRIES)
-        view = _view(41, owner.pr_branch)
+        view = _view(
+            41, owner.pr_branch, mergeable="CONFLICTING", mergeStateStatus="DIRTY"
+        )
         closed: list[tuple[int, str]] = []
         with mock.patch(
             "autofactory.scheduler._close_pull_request",
@@ -367,12 +399,15 @@ class RepairBoundTests(unittest.TestCase):
 
     def test_conflict_verdict_pr_is_never_requeued(self) -> None:
         owner, job, fix, record = self._blocked(retries=MAX_AUTO_MERGE_RETRIES)
+        conflict_view = _view(
+            41, owner.pr_branch, mergeable="CONFLICTING", mergeStateStatus="DIRTY"
+        )
         with mock.patch("autofactory.scheduler._close_pull_request"):
             auto_retry_blocked_merges(
-                self.db, views=[_view(41, owner.pr_branch)], actor="policy"
+                self.db, views=[conflict_view], actor="policy"
             )
             again = auto_retry_blocked_merges(
-                self.db, views=[_view(41, owner.pr_branch)], actor="policy"
+                self.db, views=[conflict_view], actor="policy"
             )
         self.assertEqual(again["retried"], [])
         self.assertEqual(again["escalated"], [])
@@ -432,12 +467,12 @@ class RepairBoundTests(unittest.TestCase):
         report = _apply_pr_escalations(
             self.db, repo_dir=None, gh_bin="gh", actor="policy"
         )
-        self.assertEqual([entry["option"] for entry in report["applied"]], ["approve"])
+        self.assertEqual([entry["option"] for entry in report["applied"]], ["retry"])
         rearmed = self.db.get_item(job.id)
         merge = rearmed.spec["merge"]
         self.assertIs(rearmed.status, ItemStatus.QUEUED)
         self.assertFalse(merge["escalated"])
-        self.assertEqual(merge["escalation_decision"], "approve")
+        self.assertEqual(merge["escalation_decision"], "retry")
         self.assertEqual(merge["escalation_note"], "merge the newer recipe line")
         self.assertEqual(merge["auto_retries"], MAX_AUTO_MERGE_RETRIES - 1)
         # Applying the same gate again is a no-op.

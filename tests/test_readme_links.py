@@ -33,6 +33,8 @@ SKIP_SCHEMES = ("http://", "https://", "mailto:")
 LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
 #: A host-private path prefix. Only permitted inside a `](...)` link target.
 PRIVATE_RE = re.compile(r"(?<![A-Za-z0-9_./~-])(~/|\.scratch/|/mnt/|/cache/)")
+#: A trial-probe recipe stem. Probes stay in recipes/ and lane docs, never in the root index.
+ZZ_ENTRY_RE = re.compile(r"(?<![A-Za-z0-9])zz-", re.IGNORECASE)
 
 
 def markdown_links(text: str) -> list[tuple[int, str]]:
@@ -71,12 +73,76 @@ def check_readme(readme: Path) -> list[str]:
     return errors
 
 
+def zz_entries(text: str) -> list[tuple[int, str]]:
+    """(lineno, line) for every zz- trial probe mention in the customer-facing README."""
+    return [
+        (lineno, line)
+        for lineno, line in enumerate(text.splitlines(), 1)
+        if ZZ_ENTRY_RE.search(line)
+    ]
+
+
+def check_main_readme_no_zz(readme: Path) -> list[str]:
+    """A retired/experimental zz- probe must never be indexed in the root README."""
+    return [
+        f"{readme.name}:{lineno}: zz- probe must not appear in the root README: {line.strip()[:80]}"
+        for lineno, line in zz_entries(readme.read_text(encoding="utf-8"))
+    ]
+
+
 class ReadmeLinks(unittest.TestCase):
     def test_every_readme_reference_resolves(self):
         errors = []
         for name in README_FILES:
             errors += check_readme(REPO_ROOT / name)
         self.assertEqual(errors, [], "unclickable README reference(s):\n" + "\n".join(errors))
+
+    def test_main_readme_has_no_zz_entries(self):
+        errors = check_main_readme_no_zz(REPO_ROOT / "README.md")
+        self.assertEqual(errors, [], "zz- entry in the root README:\n" + "\n".join(errors))
+
+
+class ZzEntryNegativeControls(unittest.TestCase):
+    """The zz guard fires on the root README while probe recipes stay legal elsewhere."""
+
+    def _readme(self, tmp: str, text: str) -> Path:
+        path = Path(tmp, "README.md")
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_zz_row_in_a_lane_table_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            readme = self._readme(
+                tmp,
+                "# Registry\n\n## Lane\n\n"
+                "| Recipe | Flags |\n|:--|:--|\n| live-arm | ✨ |\n"
+                "| zz-probe-arm | 🐢 |\n",
+            )
+            errors = check_main_readme_no_zz(readme)
+        self.assertTrue(errors and "zz-probe-arm" in errors[0], errors)
+
+    def test_zz_mention_or_link_in_root_readme_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            readme = self._readme(
+                tmp,
+                "* _The `zz-` probe lives in [`attic/lane/`](attic/lane/)._\n",
+            )
+            errors = check_main_readme_no_zz(readme)
+        self.assertTrue(errors and "zz-" in errors[0], errors)
+
+    def test_probe_recipe_and_lane_docs_are_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "recipes" / "lane").mkdir(parents=True)
+            (root / "recipes" / "lane" / "zz-probe-arm.yaml").write_text(
+                "model: org/probe\n", encoding="utf-8"
+            )
+            (root / "recipes" / "lane" / "README.md").write_text(
+                "# Lane\n\n`zz-probe-arm.yaml` is a trial probe.\n", encoding="utf-8"
+            )
+            readme = self._readme(tmp, "# Registry\n\n| live-arm | ✨ |\n")
+            errors = check_main_readme_no_zz(readme)
+        self.assertEqual(errors, [])
 
 
 class NegativeControls(unittest.TestCase):

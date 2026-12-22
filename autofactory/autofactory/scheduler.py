@@ -64,8 +64,10 @@ from autofactory.intake import IntakePolicy, IntakeReport, run_intake
 from autofactory.trackpolicy import TrackPolicies, resolve_track_policies
 from autofactory.pipeline import merge_queue as mq
 from autofactory.pipeline.merge_queue import PullRequestListError
+from autofactory.pipeline import merge_blockers as mb
 from autofactory.pipeline.merge import (
     arm_mode,
+    finalize_landing,
     check_rollup_verdict,
     ensure_merge_fix_item,
     is_batch_repair,
@@ -123,7 +125,10 @@ MERGE_QUEUE_DEPTH_DEFAULT = 20
 # before the choice (one more repair, close with the evidence, or leave open)
 # goes to the owner.
 MAX_AUTO_MERGE_RETRIES = 2
-PR_ESCALATION_OPTIONS = ("approve", "reject-and-close", "reject-and-leave")
+MAX_FLAKE_RETRIES = 2
+PR_ESCALATION_OPTIONS = ("retry", "reject-and-close", "reject-and-leave")
+# Old gates and tests may still carry the pre-rename option token.
+_PR_OPTION_ALIASES = {"approve": "retry"}
 _MERGE_QUEUE_EVENT_PREFIX = "pr.merge_queue_"
 # mergeStateStatus values an arm may be placed from: CLEAN for a green head and
 # BEHIND for a green head GitHub itself will bring up to date (the queue merges
@@ -524,21 +529,36 @@ def _repair_worthy(reason: str) -> bool:
 def _skip_event(
     db: FactoryDB, number: int, reason: str, *, actor: str, detail: dict[str, Any]
 ) -> None:
-    """Record one deduplicated skip per PR and reason; a waiting PR must not flood."""
+    """Record one deduplicated skip per PR/reason/block; ticks must not flood."""
+    block_seq = str(detail.get("block_seq") or "")
+    blocked_at = str(detail.get("blocked_at") or "")
     existing = db.list_recent_events(
         entity_type="pr",
         entity_id=str(number),
         event_type="pr.auto_merge_skipped",
         limit=200,
     )
-    if any(str(event.payload.get("reason") or "") == reason for event in existing):
+    for event in existing:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if str(payload.get("reason") or "") != reason:
+            continue
+        if str(payload.get("block_seq") or "") != block_seq:
+            continue
+        if str(payload.get("blocked_at") or "") != blocked_at:
+            continue
         return
     db.append_event(
         "pr",
         str(number),
         "pr.auto_merge_skipped",
         actor=actor,
-        payload={"pr_number": number, "reason": reason, **detail},
+        payload={
+            "pr_number": number,
+            "reason": reason,
+            "block_seq": block_seq,
+            "blocked_at": blocked_at,
+            **detail,
+        },
     )
 
 
@@ -586,9 +606,6 @@ def auto_queue_merge_jobs(
     for number, view in sorted(ordered, key=lambda pair: pair[0]):
         branch = str(view.get("headRefName") or "")
         detail = {"branch": branch}
-        if not branch.startswith("autofactory/"):
-            skip(number, "branch_not_factory", **detail)
-            continue
         state = str(view.get("state") or "").upper()
         draft = view.get("isDraft")
         if state not in {"OPEN", "CLOSED", "MERGED"} or not isinstance(draft, bool):
@@ -709,11 +726,20 @@ def _close_conflict_verdict_pr(
     record = db.pull_request(repo, number) if repo else None
     if record is not None and str(record.get("state") or "") in PR_TERMINAL_STATES:
         return None
+    blocker = merge.get("blocker") if isinstance(merge.get("blocker"), dict) else {}
+    paths = [
+        str(path)
+        for path in (blocker.get("paths") or merge.get("conflict_paths") or [])
+        if str(path).strip()
+    ]
+    if not mb.live_conflict(view) or str(blocker.get("class") or "") != "conflict" or not paths:
+        return None
     signature = str(merge.get("conflict_signature") or merge.get("signature") or "")
     base_sha = str(merge.get("base_sha") or "")
     comment = (
-        f"Closed automatically: the repair loop could not clear this conflict "
-        f"(signature `{signature[:12]}`, base `{base_sha[:12]}`)."
+        f"Closed automatically: the repair loop could not clear this verified "
+        f"conflict (signature `{signature[:12]}`, base `{base_sha[:12]}`, "
+        f"paths: {', '.join(paths[:12])})."
     )
     try:
         _close_pull_request(number, comment, repo_dir=repo_dir, gh_bin=gh_bin)
@@ -729,7 +755,7 @@ def _close_conflict_verdict_pr(
     return ""
 
 
-def auto_retry_blocked_merges(
+def _legacy_auto_retry_blocked_merges(
     db: FactoryDB,
     *,
     views: Sequence[Mapping[str, Any]],
@@ -761,6 +787,8 @@ def auto_retry_blocked_merges(
         "escalated": [],
         "closed": [],
     }
+    from autofactory import resolver as resolver_mod
+
     view_by_number: dict[int, Mapping[str, Any]] = {}
     for view in views:
         try:
@@ -841,6 +869,10 @@ def auto_retry_blocked_merges(
             # The owner holds the choice; a decided gate is applied elsewhere.
             skip(number, "retry_escalated", merge_item_id=job.id)
             continue
+        if resolver_mod.merge_queue_case_active(db, merge):
+            # A live queue-ejection resolver case owns the block.
+            skip(number, "queue_resolver_case", merge_item_id=job.id)
+            continue
         reason = str(merge.get("blocked_reason") or "")
         view = view_by_number.get(number)
         if view is None:
@@ -897,20 +929,27 @@ def auto_retry_blocked_merges(
             else:
                 skip(number, "retry_repair_missing", merge_item_id=job.id)
             continue
-        owner_id, basis, owner_detail = _owner_decision(
-            _linked_items(
-                items_by_pr,
-                items_by_branch,
-                items_by_id,
-                number,
+        if _merge_requester(merge) == "operator":
+            # t11: an operator Merge-button job is eligible on the PR's own
+            # safety rules even when the policy owner gate no longer passes.
+            owner_id = str(merge.get("source_item_id") or job.id)
+            basis = "operator_merge_request"
+            owner_detail = {}
+        else:
+            owner_id, basis, owner_detail = _owner_decision(
+                _linked_items(
+                    items_by_pr,
+                    items_by_branch,
+                    items_by_id,
+                    number,
+                    branch,
+                    str(view.get("body") or ""),
+                ),
                 branch,
-                str(view.get("body") or ""),
-            ),
-            branch,
-            head_sha=str(view.get("headRefOid") or ""),
-            pool=all_items,
-            allow_retired_repair=True,
-        )
+                head_sha=str(view.get("headRefOid") or ""),
+                pool=all_items,
+                allow_retired_repair=True,
+            )
         if owner_id:
             record_repo = pr_slug(str(view.get("url") or ""))
             record = db.pull_request(record_repo, number) if record_repo else None
@@ -1077,6 +1116,714 @@ def auto_retry_blocked_merges(
     return report
 
 
+def auto_retry_blocked_merges(
+    db: FactoryDB,
+    *,
+    views: Sequence[Mapping[str, Any]],
+    actor: str = "policy",
+    max_auto_retries: int = MAX_AUTO_MERGE_RETRIES,
+    batch: RepairBatchConfig | None = None,
+    repo_dir: Path | None = None,
+    gh_bin: str = "",
+) -> dict[str, Any]:
+    """Re-arm a blocked merge job only with current-block evidence.
+
+    ``flake``/``infra`` follow a bounded same-head transient path (checks green
+    => re-arm without a repair card). Deterministic classes require a ready
+    repair card bound to the current block, a moved head and green checks.
+    ``UNKNOWN`` mergeability probes are bounded and never consumed or closed.
+    Legacy conflict verdicts without live conflict proof are cleared and
+    requeued, never closed.
+    """
+    report: dict[str, Any] = {
+        "retried": [],
+        "skipped": [],
+        "raced": [],
+        "escalated": [],
+        "closed": [],
+        "cleared": [],
+    }
+    view_by_number: dict[int, Mapping[str, Any]] = {}
+    for view in views:
+        try:
+            number = int(view.get("number"))
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            view_by_number[number] = view
+    all_items = db.list_items()
+    items_by_pr, items_by_branch = _pr_item_index(all_items)
+    items_by_id = {item.id: item for item in all_items}
+    blocked_jobs = [
+        item
+        for item in all_items
+        if item.kind is ItemKind.MERGE_PR and item.status is ItemStatus.BLOCKED
+    ]
+    current_block = {"seq": 0, "blocked_at": ""}
+
+    def skip(number: int, reason: str, **detail: Any) -> None:
+        detail.setdefault("block_seq", current_block["seq"])
+        detail.setdefault("blocked_at", current_block["blocked_at"])
+        _skip_event(db, number, reason, actor=actor, detail=detail)
+        report["skipped"].append(
+            {
+                "pr_number": number,
+                "reason": reason,
+                "block_seq": current_block["seq"],
+                "blocked_at": current_block["blocked_at"],
+                **detail,
+            }
+        )
+
+    def clear_verdict(job: Item, merge: Mapping[str, Any], number: int, why: str) -> None:
+        from autofactory import waits as waits_mod
+
+        waits_mod._clear_legacy_verdict(db, job, merge, actor, why=why)
+        report["cleared"].append(
+            {"pr_number": number, "merge_item_id": job.id, "reason": why}
+        )
+
+    # Legacy conflict verdicts are cleared unless they carry live proof. A
+    # verified verdict with a live conflict still closes through the strict
+    # close helper; a MERGEABLE/unknown PR never closes.
+    for job in all_items:
+        if job.kind is not ItemKind.MERGE_PR:
+            continue
+        if job.stage in {Stage.DONE, Stage.RETIRED} or job.status not in {
+            ItemStatus.BLOCKED,
+            ItemStatus.PARKED,
+        }:
+            continue
+        spec = job.spec if isinstance(job.spec, dict) else {}
+        merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+        if not merge.get("conflict_verdict"):
+            continue
+        if merge.get("queue_resolver_case"):
+            continue
+        number = int(merge.get("pr_number") or _pull_number(job.pr_url) or 0)
+        if number <= 0:
+            continue
+        current_block["seq"] = int(merge.get("block_seq") or 0)
+        current_block["blocked_at"] = str(merge.get("blocked_at") or "")
+        view = view_by_number.get(number)
+        if not merge.get("verified_conflict"):
+            clear_verdict(job, merge, number, "legacy conflict verdict has no live proof")
+            continue
+        if view is None or str(view.get("state") or "").upper() != "OPEN":
+            continue
+        if not mb.live_conflict(view):
+            clear_verdict(job, merge, number, "PR is no longer conflicting")
+            continue
+        error = _close_conflict_verdict_pr(
+            db, job, merge, view, number=number, repo_dir=repo_dir, gh_bin=gh_bin,
+            actor=actor,
+        )
+        if error:
+            skip(number, "pr_conflict_verdict_close_failed", merge_item_id=job.id, error=error)
+        elif error == "":
+            report["closed"].append(
+                {"pr_number": number, "merge_item_id": job.id, "reason": "conflict_verdict"}
+            )
+
+    for job in sorted(blocked_jobs, key=lambda row: row.updated_at):
+        spec = job.spec if isinstance(job.spec, dict) else {}
+        merge = dict(spec.get("merge") or {}) if isinstance(spec.get("merge"), dict) else {}
+        number = int(merge.get("pr_number") or _pull_number(job.pr_url) or 0)
+        if number <= 0:
+            continue
+        block_seq = int(merge.get("block_seq") or 0)
+        blocked_at = str(merge.get("blocked_at") or "")
+        if merge.get("conflict_verdict"):
+            current_block["seq"] = block_seq
+            current_block["blocked_at"] = blocked_at
+            skip(number, "pr_conflict_verdict", merge_item_id=job.id)
+            continue
+        current_block["seq"] = block_seq
+        current_block["blocked_at"] = blocked_at
+        if merge.get("escalated"):
+            skip(number, "retry_escalated", merge_item_id=job.id)
+            continue
+        from autofactory import resolver as resolver_mod
+
+        if resolver_mod.merge_queue_case_active(db, merge):
+            skip(number, "queue_resolver_case", merge_item_id=job.id)
+            continue
+        reason = str(merge.get("blocked_reason") or "")
+        view = view_by_number.get(number)
+        if view is None:
+            skip(number, "retry_pr_not_open", merge_item_id=job.id)
+            continue
+        branch = str(view.get("headRefName") or "")
+        state = str(view.get("state") or "").upper()
+        draft = view.get("isDraft")
+        if state not in {"OPEN", "CLOSED", "MERGED"} or not isinstance(draft, bool):
+            skip(number, "retry_pr_state_unknown", merge_item_id=job.id, branch=branch)
+            continue
+        if state != "OPEN":
+            skip(number, "retry_pr_not_open", merge_item_id=job.id, branch=branch)
+            continue
+        if draft:
+            skip(number, "retry_pr_draft", merge_item_id=job.id, branch=branch)
+            continue
+        mergeable = str(view.get("mergeable") or "").upper()
+        if mergeable == "UNKNOWN" or not mergeable:
+            probed: Mapping[str, Any] | None = view
+            if repo_dir is not None:
+                from autofactory.pipeline import merge as merge_mod
+
+                probed = merge_mod.probe_pr_merge_view(
+                    gh_bin or "gh", number, repo_dir, attempts=3, delay_s=0.2
+                )
+                if probed is not None:
+                    view = probed
+                    branch = str(view.get("headRefName") or branch)
+                    mergeable = str(view.get("mergeable") or "").upper()
+            if mergeable == "UNKNOWN" or not mergeable:
+                skip(
+                    number,
+                    "retry_pr_mergeable_unknown",
+                    merge_item_id=job.id,
+                    branch=branch,
+                    defer_s=2.0,
+                )
+                continue
+        blocker = merge.get("blocker") if isinstance(merge.get("blocker"), dict) else {}
+        if not blocker:
+            step = (
+                "rebase"
+                if "conflict" in reason.lower() or "rebase" in reason.lower()
+                else ("ci" if "check" in reason.lower() or "ci" in reason.lower() else "local_gate")
+            )
+            blocker = mb.blocker_from_reason(
+                reason,
+                step=step,
+                head_sha=str(view.get("headRefOid") or merge.get("head_sha") or ""),
+                base_sha=str(merge.get("base_sha") or ""),
+            )
+        blocker_class = str(blocker.get("class") or "")
+        live_conflict_block = (
+            mergeable == "CONFLICTING"
+            or str(view.get("mergeStateStatus") or "").upper() == "DIRTY"
+        )
+        if live_conflict_block:
+            paths = [
+                str(path)
+                for path in (blocker.get("paths") or mb.paths_from_reason(reason))
+                if str(path).strip()
+            ]
+            refreshed = mb.make_blocker(
+                cls="conflict",
+                source=str(blocker.get("source") or "wait"),
+                reason=reason,
+                paths=paths,
+                head_sha=str(view.get("headRefOid") or merge.get("head_sha") or ""),
+                base_sha=str(merge.get("base_sha") or ""),
+            )
+            if paths:
+                try:
+                    job = db.update_item(
+                        job.id,
+                        expected_version=job.version,
+                        actor=actor,
+                        spec={**spec, "merge": {**merge, "blocker": refreshed}},
+                    )
+                    merge = {**merge, "blocker": refreshed}
+                    blocker = refreshed
+                    blocker_class = "conflict"
+                except ConflictError:
+                    report["raced"].append({"pr_number": number, "merge_item_id": job.id})
+                    continue
+        elif mergeable != "MERGEABLE":
+            skip(
+                number,
+                "retry_pr_not_mergeable",
+                merge_item_id=job.id,
+                branch=branch,
+                mergeable=mergeable or "unknown",
+            )
+            continue
+        fix_spec = dict(spec)
+        merge_side = merge
+        repair_id = str(merge.get("fix_item_id") or f"item-merge-fix-pr-{number}")
+        repair = db.get_item(repair_id)
+        if repair is None:
+            # A block-scoped card may exist without fix_item_id after a race.
+            for card in db.list_items():
+                if card.stage is Stage.RETIRED:
+                    continue
+                fix = (
+                    (card.spec or {}).get("merge_fix")
+                    if isinstance(card.spec, dict)
+                    else None
+                )
+                if (
+                    isinstance(fix, dict)
+                    and int(fix.get("pr_number") or 0) == number
+                    and (block_seq <= 0 or int(fix.get("block_seq") or 0) == block_seq)
+                ):
+                    repair = card
+                    repair_id = card.id
+                    break
+        # flake / infra: same-head green retry, no repair card, own budget.
+        if blocker_class in {"flake", "infra"}:
+            check_verdict, check_detail = check_rollup_verdict(view.get("statusCheckRollup"))
+            if check_verdict != "green":
+                skip(
+                    number,
+                    "retry_transient_check_not_green",
+                    merge_item_id=job.id,
+                    blocker_class=blocker_class,
+                    checks=check_detail,
+                )
+                continue
+            live_head = str(view.get("headRefOid") or merge.get("head_sha") or "")
+            budget = merge.get("flake_retries") if isinstance(merge.get("flake_retries"), dict) else {}
+            key = f"{block_seq}:{live_head}"
+            used = int(budget.get(key) or 0)
+            if used >= MAX_FLAKE_RETRIES:
+                skip(
+                    number,
+                    "retry_flake_limit",
+                    merge_item_id=job.id,
+                    blocker_class=blocker_class,
+                    flake_retries=used,
+                    limit=MAX_FLAKE_RETRIES,
+                )
+                continue
+            now = utc_now_iso()
+            updated_merge = {
+                **merge,
+                "flake_retries": {**budget, key: used + 1},
+                "wait_started_at": now,
+                "wait_alerted_at": "",
+                "last_retry_at": now,
+                "escalated": False,
+                "escalation_gate_id": "",
+            }
+            try:
+                db.update_item(
+                    job.id,
+                    expected_version=job.version,
+                    actor=actor,
+                    spec={**spec, "merge": updated_merge},
+                )
+                db.request_pr_merge(
+                    number,
+                    requester=actor,
+                    source_item_id=str(merge.get("source_item_id") or ""),
+                    pr_url=str(view.get("url") or merge.get("pr_url") or ""),
+                )
+            except ConflictError:
+                report["raced"].append({"pr_number": number, "merge_item_id": job.id})
+                continue
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.exception("transient retry could not re-arm PR #%s", number)
+                skip(number, "retry_failed", merge_item_id=job.id, error=str(exc)[:200])
+                continue
+            payload = {
+                "pr_number": number,
+                "merge_item_id": job.id,
+                "repair_item_id": "",
+                "basis": "transient_cleared",
+                "blocker_class": blocker_class,
+                "retry": used + 1,
+                "block_seq": block_seq,
+                "blocked_at": blocked_at,
+                "head_sha": live_head,
+            }
+            db.append_event(
+                "pr", str(number), "pr.auto_merge_retried", actor=actor, payload=payload
+            )
+            report["retried"].append(payload)
+            continue
+        if repair is None:
+            if blocker_class in {"conflict", "code_red", "gate_policy"} and _repair_worthy(reason):
+                title = (
+                    f"Rebase PR #{number}"
+                    if blocker_class == "conflict" or "conflict" in reason.lower()
+                    else (
+                        f"Resolve recipe conservation on PR #{number}: "
+                        "a new recipe needs a ranked retirement"
+                        if blocker_class == "gate_policy"
+                        and "conservation" in reason.lower()
+                        else f"Fix failing CI on PR #{number}"
+                    )
+                )
+                created = ensure_merge_fix_item(
+                    db,
+                    job,
+                    merge,
+                    title=title,
+                    output=reason,
+                    actor=actor,
+                    reason=reason,
+                    batch=batch,
+                )
+                try:
+                    db.update_item(
+                        job.id,
+                        actor=actor,
+                        spec={**spec, "merge": {**merge, "fix_item_id": created}},
+                    )
+                except ConflictError:
+                    pass
+                skip(
+                    number,
+                    "retry_repair_created",
+                    merge_item_id=job.id,
+                    fix_item_id=created,
+                )
+            else:
+                skip(
+                    number,
+                    "retry_repair_missing",
+                    merge_item_id=job.id,
+                    blocker_class=blocker_class or "unknown",
+                )
+            continue
+        if _merge_requester(merge) == "operator":
+            # t11: an operator Merge-button job is eligible on the PR's own
+            # safety rules even when the policy owner gate no longer passes.
+            owner_id = str(merge.get("source_item_id") or job.id)
+            basis = "operator_merge_request"
+            owner_detail = {}
+        else:
+            owner_id, basis, owner_detail = _owner_decision(
+                _linked_items(
+                    items_by_pr,
+                    items_by_branch,
+                    items_by_id,
+                    number,
+                    branch,
+                    str(view.get("body") or ""),
+                ),
+                branch,
+                head_sha=str(view.get("headRefOid") or ""),
+                pool=all_items,
+                allow_retired_repair=True,
+            )
+        if not owner_id:
+            if basis == "owning_item_active":
+                now = utc_now_iso()
+                try:
+                    db.update_item(
+                        job.id,
+                        actor=actor,
+                        spec={
+                            **spec,
+                            "merge": {
+                                **merge,
+                                "wait_started_at": now,
+                                "last_retry_at": str(merge.get("last_retry_at") or ""),
+                            },
+                        },
+                    )
+                except ConflictError:
+                    pass
+            skip(
+                number,
+                "retry_repair_active" if basis == "repair_active" else basis,
+                merge_item_id=job.id,
+                **owner_detail,
+            )
+            continue
+        if owner_id:
+            record_repo = pr_slug(str(view.get("url") or ""))
+            record = db.pull_request(record_repo, number) if record_repo else None
+            verified_live = mb.live_conflict(view)
+            evidence = _pr_repair_exhausted(
+                db,
+                job,
+                {**merge, "verified_conflict": verified_live},
+                record,
+                view,
+                repair,
+                verified_conflict=verified_live,
+            )
+            if evidence is not None and not merge.get("escalated"):
+                try:
+                    _escalate_exhausted_pr(
+                        db,
+                        job,
+                        merge,
+                        record,
+                        evidence,
+                        owner_id=owner_id,
+                        actor=actor,
+                        repo_dir=repo_dir,
+                        gh_bin=gh_bin,
+                        verified_conflict=True,
+                    )
+                except Exception as exc:  # noqa: BLE001 - one bad job must not stop the pass
+                    skip(
+                        number,
+                        "retry_escalation_failed",
+                        merge_item_id=job.id,
+                        error=f"{type(exc).__name__}: {exc}"[:200],
+                    )
+                    continue
+                report["escalated"].append(
+                    {
+                        "pr_number": number,
+                        "merge_item_id": job.id,
+                        "conditions": list(evidence.get("conditions") or []),
+                    }
+                )
+                skip(number, "retry_escalated", merge_item_id=job.id)
+                continue
+        if live_conflict_block:
+            skip(
+                number,
+                "retry_pr_not_mergeable",
+                merge_item_id=job.id,
+                branch=branch,
+                mergeable="CONFLICTING",
+                blocker_class=blocker_class,
+            )
+            continue
+        fix = (
+            repair.spec.get("merge_fix")
+            if isinstance(repair.spec, dict)
+            and isinstance(repair.spec.get("merge_fix"), dict)
+            else {}
+        )
+        card_block_seq = int(fix.get("block_seq") or 0)
+        if block_seq > 0 and card_block_seq != block_seq:
+            # An old-block or legacy card never counts: allocate a fresh
+            # block-scoped card instead of silently retrying or tripping on
+            # a missing head forever.
+            created = ensure_merge_fix_item(
+                db,
+                job,
+                merge,
+                title=f"Repair PR #{number} after block {block_seq}",
+                paths=[
+                    str(path)
+                    for path in (blocker.get("paths") or fix.get("paths") or [])
+                    if str(path).strip()
+                ],
+                output=reason,
+                actor=actor,
+                reason=reason,
+                batch=batch,
+            )
+            try:
+                db.update_item(
+                    job.id,
+                    actor=actor,
+                    spec={**spec, "merge": {**merge, "fix_item_id": created}},
+                )
+            except ConflictError:
+                pass
+            skip(
+                number,
+                "retry_repair_created",
+                merge_item_id=job.id,
+                fix_item_id=created,
+                stale_fix_item_id=repair.id,
+                stale_block_seq=card_block_seq,
+            )
+            continue
+        active_repair = repair.stage in {
+            Stage.BACKLOG, Stage.RESEARCHING, Stage.AUTHORING, Stage.VERIFYING
+        } and repair.status in {ItemStatus.QUEUED, ItemStatus.RUNNING}
+        if active_repair:
+            skip(
+                number,
+                "retry_repair_active",
+                merge_item_id=job.id,
+                fix_item_id=repair.id,
+                stage=repair.stage.value,
+                status=repair.status.value,
+            )
+            continue
+        terminal = repair.stage in {Stage.DONE, Stage.RETIRED} or repair.status in {
+            ItemStatus.DONE,
+            ItemStatus.RETIRED,
+        }
+        effective = fix.get("effective") is True or repair.status is ItemStatus.AWAITING_MERGE
+        if not terminal and not effective:
+            skip(
+                number,
+                "retry_repair_not_effective",
+                merge_item_id=job.id,
+                fix_item_id=repair.id,
+                stage=repair.stage.value,
+                status=repair.status.value,
+            )
+            continue
+        if fix.get("effective") is False:
+            skip(
+                number,
+                "retry_repair_ineffective",
+                merge_item_id=job.id,
+                fix_item_id=repair.id,
+            )
+            continue
+        blocked_epoch = _iso_epoch(blocked_at)
+        completed_at = str(fix.get("completed_at") or "")
+        if block_seq > 0 and blocked_epoch and completed_at:
+            if _iso_epoch(completed_at) and _iso_epoch(completed_at) < blocked_epoch:
+                skip(
+                    number,
+                    "retry_repair_before_block",
+                    merge_item_id=job.id,
+                    fix_item_id=repair.id,
+                    blocked_at=blocked_at,
+                )
+                continue
+        blocked_event_at = _item_status_event_ts(db, job.id, "blocked")
+        repair_event_at = _item_status_event_ts(db, repair.id, repair.status.value)
+        if block_seq <= 0:
+            if not blocked_event_at or not repair_event_at:
+                skip(
+                    number,
+                    "retry_repair_unknown",
+                    merge_item_id=job.id,
+                    fix_item_id=repair.id,
+                )
+                continue
+            if repair_event_at <= blocked_event_at:
+                skip(
+                    number,
+                    "retry_repair_before_block",
+                    merge_item_id=job.id,
+                    fix_item_id=repair.id,
+                    blocked_at=blocked_event_at,
+                    repair_at=repair_event_at,
+                )
+                continue
+        recorded_head = (
+            str(repair_member(repair, number).get("head_sha") or "").strip()
+            or repair_baseline_head(fix)
+        )
+        live_head = str(view.get("headRefOid") or "")
+        check_verdict, check_detail = check_rollup_verdict(view.get("statusCheckRollup"))
+        if not recorded_head:
+            if block_seq > 0:
+                created = ensure_merge_fix_item(
+                    db,
+                    job,
+                    merge,
+                    title=f"Repair PR #{number} (baseline missing)",
+                    output=reason,
+                    actor=actor,
+                    reason=reason,
+                    batch=batch,
+                    force_new=True,
+                )
+                try:
+                    db.update_item(
+                        job.id,
+                        actor=actor,
+                        spec={**spec, "merge": {**merge, "fix_item_id": created}},
+                    )
+                except ConflictError:
+                    pass
+                report["skipped"].append(
+                    {
+                        "pr_number": number,
+                        "reason": "retry_repair_recreated",
+                        "fix_item_id": created,
+                        "legacy_fix_item_id": repair.id,
+                        "block_seq": block_seq,
+                        "blocked_at": blocked_at,
+                    }
+                )
+            else:
+                skip(
+                    number,
+                    "retry_repair_head_unknown",
+                    merge_item_id=job.id,
+                    fix_item_id=repair.id,
+                )
+            continue
+        if not live_head or live_head == recorded_head:
+            skip(
+                number,
+                "retry_repair_head_unchanged",
+                merge_item_id=job.id,
+                fix_item_id=repair.id,
+                old_head=recorded_head,
+                new_head=live_head,
+            )
+            continue
+        if check_verdict != "green":
+            skip(
+                number,
+                "retry_repair_check_not_green",
+                merge_item_id=job.id,
+                fix_item_id=repair.id,
+                new_head=live_head,
+                checks=check_detail,
+            )
+            continue
+        retries = int(merge.get("auto_retries") or 0)
+        if retries >= max_auto_retries:
+            skip(
+                number,
+                "retry_limit",
+                merge_item_id=job.id,
+                retries=retries,
+                limit=max_auto_retries,
+            )
+            continue
+        now = utc_now_iso()
+        lifetime = max(
+            int(merge.get("auto_retries_lifetime") or 0), retries
+        ) + 1
+        try:
+            # Spend the retry before re-arming: a crash between the two leaves a
+            # consumed count, never an unbounded retry loop.
+            db.update_item(
+                job.id,
+                actor=actor,
+                spec={
+                    **spec,
+                    "merge": {
+                        **merge,
+                        "auto_retries": retries + 1,
+                        "auto_retries_lifetime": lifetime,
+                        "last_retry_at": now,
+                        "wait_started_at": now,
+                        "wait_alerted_at": "",
+                    },
+                },
+            )
+            db.request_pr_merge(
+                number,
+                requester=actor,
+                source_item_id=owner_id,
+                pr_url=str(view.get("url") or ""),
+            )
+        except ConflictError:
+            report["raced"].append({"pr_number": number, "merge_item_id": job.id})
+            continue
+        except Exception as exc:  # noqa: BLE001 - one bad job must not stop the pass
+            LOGGER.exception("auto-retry could not re-arm PR #%s", number)
+            skip(
+                number,
+                "retry_failed",
+                merge_item_id=job.id,
+                error=str(exc)[:200],
+            )
+            continue
+        payload = {
+            "pr_number": number,
+            "merge_item_id": job.id,
+            "repair_item_id": repair.id,
+            "basis": basis,
+            "retry": retries + 1,
+            "auto_retries_lifetime": lifetime,
+            "block_seq": block_seq,
+            "blocked_at": blocked_at,
+            "repair_at": repair_event_at,
+        }
+        db.append_event("pr", str(number), "pr.auto_merge_retried", actor=actor, payload=payload)
+        report["retried"].append(payload)
+    return report
+
+
 def _repair_pr_number(item: Item) -> int | None:
     """The PR a merge-repair card targets."""
     spec = item.spec if isinstance(item.spec, dict) else {}
@@ -1123,6 +1870,11 @@ def _queue_ready(view: Mapping[str, Any]) -> bool:
     )
 
 
+def _merge_requester(merge: Mapping[str, Any]) -> str:
+    """Who requested this merge job: ``policy`` auto-queue or an operator click."""
+    return str(merge.get("requester") or "policy")
+
+
 def _retry_block_reason(
     db: FactoryDB,
     job: Item,
@@ -1137,9 +1889,11 @@ def _retry_block_reason(
     if merge.get("escalated"):
         # The owner holds the choice: never re-arm, never open another card.
         return "wait", "escalated_to_owner"
-    if merge.get("queue_resolver_case") or merge.get("queue_state") == "exhausted":
-        # The resolver case owns an exhausted queue ejection; reconcile must
-        # neither spawn a repair card nor re-queue the PR.
+    from autofactory import resolver as resolver_mod
+
+    if resolver_mod.merge_queue_case_active(db, merge):
+        # The live resolver case owns an exhausted queue ejection; reconcile
+        # must neither spawn a repair card nor re-queue the PR.
         return "wait", "queue_resolver_case"
     if repair is not None and _repair_owns_branch(repair):
         return "repair", "repair_active"
@@ -1194,32 +1948,47 @@ def _pr_repair_exhausted(
     merge: Mapping[str, Any],
     record: Mapping[str, Any] | None,
     view: Mapping[str, Any],
-    repair: Item,
+    repair: Item | None,
+    *,
+    verified_conflict: bool = False,
 ) -> dict[str, Any] | None:
     """The conflict evidence when a blocked PR's repair loop cannot progress.
 
-    Four independent conditions, any one of which proves the loop is stuck:
-    C1 the same conflicted paths came back after a repair ran; C2 the repair
-    card's own gate failed twice; C3 the retry bound is spent with the live head
-    still the one the card recorded; C4 the card is terminal and the head never
-    moved. A moved head is never exhaustion: there is new work to judge.
+    Requires a structured ``conflict`` blocker and explicit live-conflict
+    verification; a bare clock or an unverified legacy reason never closes.
+    Four independent conditions prove the loop is stuck: C1 the same paths came
+    back after a repair ran; C2 the repair card's own gate failed twice; C3 the
+    retry bound is spent with the live head still the recorded one; C4 the card
+    is terminal and the head never moved.
     """
     if job.status not in _MERGE_JOB_WAITING_STATUSES:
         return None
-    if repair.status in _LANE_STATUSES:
-        # A queued/running card may still move the head; only a card that
-        # cannot progress is evidence of a stuck loop.
+    if repair is not None and repair.status in _LANE_STATUSES:
         return None
-    reason = str(merge.get("blocked_reason") or "")
-    failure = failure_classes.classify(reason)
-    if failure is None or failure.name != "rebase_conflict":
+    blocker = merge.get("blocker") if isinstance(merge.get("blocker"), Mapping) else {}
+    if str(blocker.get("class") or "") != "conflict":
         return None
+    verified = bool(
+        verified_conflict
+        or merge.get("verified_conflict")
+        or blocker.get("verified_conflict")
+    )
+    if not verified:
+        return None
+    paths = [
+        str(path).strip()
+        for path in (blocker.get("paths") or [])
+        if str(path).strip()
+    ]
+    if not paths:
+        return None
+    reason = str(merge.get("blocked_reason") or blocker.get("reason") or "")
     number = int(merge.get("pr_number") or _pull_number(job.pr_url) or 0)
     live_head = str(view.get("headRefOid") or "")
-    signature = str(merge.get("conflict_signature") or "")
+    signature = str(merge.get("conflict_signature") or blocker.get("signature") or "")
     previous = str(merge.get("previous_conflict_signature") or "")
-    first_blocked_at = str(merge.get("first_blocked_at") or "")
-    runs = db.list_stage_runs(item_id=repair.id)
+    first_blocked_at = str(merge.get("first_blocked_at") or merge.get("blocked_at") or "")
+    runs = db.list_stage_runs(item_id=repair.id) if repair is not None else []
     ran_since_block = bool(first_blocked_at) and any(
         str(run.started_at) >= first_blocked_at for run in runs
     )
@@ -1228,18 +1997,22 @@ def _pr_repair_exhausted(
         for run in runs
         if str(run.error_class or "") in {"validation_failed", "hygiene_error"}
     ]
-    fix_spec = repair.spec if isinstance(repair.spec, dict) else {}
+    fix_spec = repair.spec if repair is not None and isinstance(repair.spec, dict) else {}
     fix = fix_spec.get("merge_fix") if isinstance(fix_spec.get("merge_fix"), dict) else {}
-    recorded_head = str(
-        repair_member(repair, number).get("head_sha") or ""
-    ).strip() or repair_baseline_head(fix)
-    terminal = repair.stage in {Stage.DONE, Stage.RETIRED} or repair.status in {
-        ItemStatus.DONE,
-        ItemStatus.RETIRED,
-        ItemStatus.PARKED,
-    }
-    retries = int(merge.get("auto_retries") or 0)
+    recorded_head = ""
+    if repair is not None:
+        recorded_head = str(
+            repair_member(repair, number).get("head_sha") or ""
+        ).strip() or repair_baseline_head(fix)
     job_head = str(merge.get("head_sha") or "")
+    if not recorded_head:
+        recorded_head = job_head
+    terminal = repair is not None and (
+        repair.stage in {Stage.DONE, Stage.RETIRED}
+        or repair.status
+        in {ItemStatus.DONE, ItemStatus.RETIRED, ItemStatus.PARKED}
+    )
+    retries = int(merge.get("auto_retries") or 0)
     conditions = {
         "C1_recurrence": bool(signature) and signature == previous and ran_since_block,
         "C2_fix_gate_failed_twice": len(failed_runs) >= 2,
@@ -1255,13 +2028,12 @@ def _pr_repair_exhausted(
     hit = sorted(name for name, fired in conditions.items() if fired)
     if not hit:
         return None
-    paths = [str(path) for path in (fix.get("paths") or []) if str(path).strip()]
     return {
         "pr_number": number,
         "paths": paths,
         "excerpt": reason[:800],
         "head_sha": live_head,
-        "base_sha": str(merge.get("base_sha") or ""),
+        "base_sha": str(merge.get("base_sha") or blocker.get("base_sha") or ""),
         "blocked_reason": reason[:1000],
         "signature": signature,
         "previous_signature": previous,
@@ -1271,9 +2043,17 @@ def _pr_repair_exhausted(
             "count": len(failed_runs),
             "classes": sorted({str(run.error_class or "") for run in failed_runs}),
         },
-        "fix_item_id": repair.id,
+        "fix_item_id": repair.id if repair is not None else str(merge.get("fix_item_id") or ""),
         "first_blocked_at": first_blocked_at,
         "conditions": hit,
+        "verified_conflict": True,
+        "live_view": {
+            "state": str(view.get("state") or ""),
+            "mergeable": str(view.get("mergeable") or ""),
+            "mergeStateStatus": str(view.get("mergeStateStatus") or ""),
+            "head_sha": live_head,
+        },
+        "blocker": dict(blocker),
     }
 
 
@@ -1288,20 +2068,57 @@ def _escalate_exhausted_pr(
     actor: str,
     repo_dir: Path | None = None,
     gh_bin: str = "",
+    verified_conflict: bool = False,
 ) -> dict[str, Any]:
-    """Close a PR whose repair loop cannot progress, with the conflict verdict."""
+    """Close a PR whose verified conflict repair loop cannot progress.
+
+    Closing is allowed only with a structured conflict blocker, real paths, a
+    live CONFLICTING/DIRTY proof and the C1-C4 exhaustion evidence; every other
+    path escalates instead.
+    """
     number = int(evidence.get("pr_number") or 0)
     conflict = dict(evidence)
+    blocker = (
+        conflict.get("blocker")
+        if isinstance(conflict.get("blocker"), Mapping)
+        else (merge.get("blocker") if isinstance(merge.get("blocker"), Mapping) else {})
+    )
+    live = conflict.get("live_view") if isinstance(conflict.get("live_view"), Mapping) else {}
+    paths = [
+        str(path).strip()
+        for path in (conflict.get("paths") or blocker.get("paths") or [])
+        if str(path).strip()
+    ]
+    verified = bool(
+        verified_conflict
+        or conflict.get("verified_conflict")
+        or merge.get("verified_conflict")
+    )
+    live_conflict = (
+        str(live.get("mergeable") or "").upper() == "CONFLICTING"
+        or str(live.get("mergeStateStatus") or "").upper() == "DIRTY"
+    )
+    if (
+        not verified
+        or str(blocker.get("class") or "") != "conflict"
+        or not paths
+        or not live_conflict
+        or not list(conflict.get("conditions") or [])
+    ):
+        raise ValueError(
+            f"refusing to close PR #{number} without verified live conflict evidence"
+        )
     signature = str(conflict.get("signature") or "")
-    paths = [str(path) for path in conflict.get("paths") or [] if str(path).strip()]
     retries = int(conflict.get("auto_retries") or 0)
     failed = int((conflict.get("failed_fix_runs") or {}).get("count") or 0)
     base_sha = str(conflict.get("base_sha") or "")
     comment = (
-        f"Closed automatically: the repair loop could not clear this conflict "
-        f"(signature `{signature[:12]}`, base `{base_sha[:12]}`, "
-        f"{retries} auto-retr(ies), {failed} failed repair run(s)). "
-        f"Paths: {', '.join(paths) or 'unknown'}."
+        f"Closed automatically: the repair loop could not clear this verified "
+        f"conflict (signature `{signature[:12]}`, base `{base_sha[:12]}`, "
+        f"{retries} auto-retr(ies), {failed} failed repair run(s); "
+        f"mergeable `{str(live.get('mergeable') or '')}`, "
+        f"state `{str(live.get('mergeStateStatus') or '')}`). "
+        f"Paths: {', '.join(paths)}."
     )
     _close_pull_request(number, comment, repo_dir=repo_dir, gh_bin=gh_bin)
     repo = str((record or {}).get("repo") or "")
@@ -1343,7 +2160,9 @@ def _escalate_exhausted_pr(
             "merge": {
                 **dict(merge),
                 "conflict_verdict": True,
+                "verified_conflict": True,
                 "conflict_signature": signature,
+                "blocker": dict(blocker),
             },
         },
     )
@@ -1358,9 +2177,204 @@ def _escalate_exhausted_pr(
         "base_sha": base_sha,
         "paths": paths,
         "blocked_reason": str(conflict.get("blocked_reason") or ""),
+        "verified_conflict": True,
+        "blocker": dict(blocker),
+        "live_mergeable": str(live.get("mergeable") or ""),
+        "live_merge_state": str(live.get("mergeStateStatus") or ""),
     }
     db.append_event("pr", str(number), "pr.conflict_verdict", actor=actor, payload=payload)
     return payload
+
+
+def open_pr_escalation_gate(
+    db: FactoryDB,
+    job: Item,
+    merge: Mapping[str, Any],
+    *,
+    owner_id: str = "",
+    actor: str = "policy",
+    blocker: Mapping[str, Any] | None = None,
+    live_view: Mapping[str, Any] | None = None,
+    repo: str = "",
+) -> tuple[Gate | None, bool]:
+    """Open or reuse the single owner escalation gate for ``(pr, block_seq)``."""
+    number = int(merge.get("pr_number") or _pull_number(job.pr_url) or 0)
+    if number <= 0:
+        return None, False
+    block_seq = int(merge.get("block_seq") or 0)
+    gate_id = f"gate-pr-escalation-{number}-b{block_seq}"
+    existing = db.get_gate(gate_id)
+    if existing is not None:
+        return existing, False
+    owner = db.get_item(owner_id) if owner_id else None
+    if (
+        owner is None
+        or owner.kind is ItemKind.MERGE_PR
+        or owner.stage in TERMINAL_STAGES
+    ):
+        owner = job
+    for gate in db.list_gates(item_id=owner.id, gate_type=GateType.FAILURE_TRIAGE):
+        if gate.status not in {GateStatus.PENDING, GateStatus.DEFERRED}:
+            continue
+        details = gate.details if isinstance(gate.details, dict) else {}
+        escalation = (
+            details.get("pr_escalation")
+            if isinstance(details.get("pr_escalation"), dict)
+            else {}
+        )
+        if int(escalation.get("pr_number") or 0) != number:
+            continue
+        if int(details.get("block_seq") or escalation.get("block_seq") or 0) != block_seq:
+            continue
+        return gate, False
+    blocker_ev = dict(blocker or merge.get("blocker") or {})
+    if not blocker_ev:
+        blocker_ev = {
+            "class": "unknown",
+            "source": "wait",
+            "reason": str(merge.get("blocked_reason") or ""),
+            "paths": [],
+        }
+    paths = [
+        str(path).strip()
+        for path in (blocker_ev.get("paths") or [])
+        if str(path).strip()
+    ]
+    live = live_view if isinstance(live_view, Mapping) else {}
+    reason = str(merge.get("blocked_reason") or blocker_ev.get("reason") or "")
+    evidence = {
+        "pr_number": number,
+        "paths": paths,
+        "excerpt": reason[:800],
+        "head_sha": str(blocker_ev.get("head_sha") or merge.get("head_sha") or ""),
+        "base_sha": str(blocker_ev.get("base_sha") or merge.get("base_sha") or ""),
+        "blocked_reason": reason[:1000],
+        "signature": str(
+            merge.get("conflict_signature") or blocker_ev.get("signature") or ""
+        ),
+        "previous_signature": str(merge.get("previous_conflict_signature") or ""),
+        "auto_retries": int(merge.get("auto_retries") or 0),
+        "repair_attempts": int(merge.get("repair_attempts") or 0),
+        "failed_fix_runs": {"count": 0, "classes": []},
+        "fix_item_id": str(merge.get("fix_item_id") or ""),
+        "first_blocked_at": str(
+            merge.get("first_blocked_at") or merge.get("blocked_at") or ""
+        ),
+        "conditions": [],
+        "verified_conflict": False,
+        "blocker": blocker_ev,
+        "live_view": {
+            "state": str(live.get("state") or ""),
+            "mergeable": str(live.get("mergeable") or ""),
+            "mergeStateStatus": str(live.get("mergeStateStatus") or ""),
+        },
+        "block_seq": block_seq,
+    }
+    if not repo:
+        repo = pr_slug(str(merge.get("pr_url") or job.pr_url or ""))
+    summary = (
+        f"PR #{number} merge wait deadline: {mb.blocker_summary(blocker_ev)}"
+    )[:300]
+    details = {
+        "boundary": "structural_change",
+        "decision_kind": "structural_change",
+        "support_class": "owner",
+        "agent_options": list(PR_ESCALATION_OPTIONS),
+        "conflict": evidence,
+        "pr_escalation": {
+            "pr_number": number,
+            "repo": repo,
+            "block_seq": block_seq,
+        },
+        "block_seq": block_seq,
+        "question": "Retry the merge, reject and close the PR, or reject and leave it open?",
+    }
+    created = False
+    try:
+        gate = db.open_gate(
+            owner.id,
+            GateType.FAILURE_TRIAGE,
+            summary,
+            details=details,
+            gate_id=gate_id,
+            actor=actor,
+            pause_item=False,
+        )
+        created = gate is not None
+    except ConflictError:
+        gate = db.get_gate(gate_id)
+    return gate, created
+
+
+def escalate_merge_wait(
+    db: FactoryDB,
+    job: Item,
+    merge: Mapping[str, Any],
+    *,
+    actor: str,
+    blocker: Mapping[str, Any] | None = None,
+    live_view: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Open/reuse the owner gate, persist escalation state, emit one alert."""
+    number = int(merge.get("pr_number") or _pull_number(job.pr_url) or 0)
+    if number <= 0:
+        return None
+    block_seq = int(merge.get("block_seq") or 0)
+    gate, _created = open_pr_escalation_gate(
+        db,
+        job,
+        merge,
+        owner_id=str(merge.get("source_item_id") or ""),
+        actor=actor,
+        blocker=blocker,
+        live_view=live_view,
+    )
+    if gate is None:
+        return None
+    now = utc_now_iso()
+    already_alerted = (
+        bool(merge.get("wait_alerted_at"))
+        and int(merge.get("escalation_block_seq") or block_seq) == block_seq
+    )
+    updated = {
+        **dict(merge),
+        "escalated": True,
+        "escalation_gate_id": gate.id,
+        "escalation_block_seq": block_seq,
+        "wait_alerted_at": str(merge.get("wait_alerted_at") or now),
+    }
+    spec = dict(job.spec) if isinstance(job.spec, dict) else {}
+    try:
+        db.update_item(
+            job.id,
+            actor=actor,
+            spec={**spec, "merge": updated},
+        )
+    except Exception:  # noqa: BLE001 - gate exists; alert can retry next tick
+        pass
+    repo = pr_slug(str(merge.get("pr_url") or job.pr_url or ""))
+    if repo:
+        try:
+            db.update_pull_request(repo, number, escalation_gate_id=gate.id)
+        except Exception:  # noqa: BLE001
+            pass
+    if not already_alerted:
+        blocker_ev = blocker if isinstance(blocker, Mapping) else updated.get("blocker")
+        db.append_event(
+            "pr",
+            str(number),
+            "pr.wait_deadline_alert",
+            actor=actor,
+            payload={
+                "pr_number": number,
+                "merge_item_id": job.id,
+                "gate_id": gate.id,
+                "block_seq": block_seq,
+                "blocker": dict(blocker_ev) if isinstance(blocker_ev, Mapping) else {},
+                "summary": gate.summary,
+            },
+        )
+    return updated
 
 
 def _apply_pr_escalations(
@@ -1389,8 +2403,9 @@ def _apply_pr_escalations(
         if number <= 0 or details.get("pr_escalation_applied"):
             continue
         option = str(details.get("chosen_option") or "").strip()
+        option = _PR_OPTION_ALIASES.get(option, option)
         if option not in PR_ESCALATION_OPTIONS:
-            option = "approve" if gate.status is GateStatus.APPROVED else "reject-and-close"
+            option = "retry" if gate.status is GateStatus.APPROVED else "reject-and-close"
         repo = str(
             (details.get("pr_escalation") or {}).get("repo")
             if isinstance(details.get("pr_escalation"), dict)
@@ -1443,9 +2458,15 @@ def _apply_pr_escalation(
         repo = str(merge.get("pr_url") and pr_slug(str(merge["pr_url"])) or "")
     note = str(gate.decision_note or "")[:1000]
     payload = {"pr_number": number, "option": option, "gate_id": gate.id, "note": note}
-    if option == "approve":
+    blocker = (
+        conflict.get("blocker")
+        if isinstance(conflict.get("blocker"), Mapping)
+        else (merge.get("blocker") if isinstance(merge.get("blocker"), Mapping) else {})
+    )
+    if option == "retry":
         if job is None:
             raise ValueError(f"no merge job exists for PR #{number}")
+        now = utc_now_iso()
         db.update_item(
             job.id,
             actor=actor,
@@ -1453,31 +2474,41 @@ def _apply_pr_escalation(
                 **spec,
                 "merge": {
                     **merge,
+                    "conflict_verdict": False,
+                    "verified_conflict": False,
                     "escalated": False,
-                    "escalation_decision": "approve",
+                    "escalation_gate_id": "",
+                    "escalation_decision": "retry",
                     "escalation_note": note,
-                    # One more repair: exactly one retry slot remains.
+                    # Grant exactly one current-block retry slot and reset the clock.
                     "auto_retries": max(0, MAX_AUTO_MERGE_RETRIES - 1),
+                    "wait_started_at": now,
+                    "wait_alerted_at": "",
+                    "last_retry_at": now,
                 },
             },
         )
         db.request_pr_merge(
             number,
             requester=actor,
-            source_item_id=gate.item_id,
+            source_item_id=str(merge.get("source_item_id") or gate.item_id),
             pr_url=str(merge.get("pr_url") or (job.pr_url if job else "") or ""),
         )
         db.append_event("pr", str(number), "pr.escalation_approved", actor=actor, payload=payload)
         return {**payload, "merge_item_id": job.id}
     if option == "reject-and-close":
-        comment = (
-            f"Closed by the owner: the repair loop could not clear this conflict "
-            f"(signature `{str(conflict.get('signature') or '')[:12]}`, base "
-            f"`{str(conflict.get('base_sha') or '')[:12]}`, "
-            f"{int(conflict.get('auto_retries') or 0)} auto-retr(ies), "
-            f"{int((conflict.get('failed_fix_runs') or {}).get('count') or 0)} failed "
-            f"repair run(s)). Paths: {', '.join(conflict.get('paths') or []) or 'unknown'}."
+        # Comment carries the real blocker evidence; never fabricates a conflict.
+        reason = str(conflict.get("blocked_reason") or blocker.get("reason") or "")
+        signature = str(
+            conflict.get("signature") or blocker.get("signature") or ""
         )
+        details_text = (
+            f"blocker `{mb.blocker_summary(blocker)}`; reason: {reason[:500]}; "
+            f"paths: {', '.join(str(p) for p in conflict.get('paths') or blocker.get('paths') or []) or 'none'}"
+        )
+        if signature:
+            details_text += f"; signature `{signature[:12]}`"
+        comment = f"Closed by the owner after the merge wait deadline ({details_text})."
         if note:
             comment += f" Owner note: {note}"
         _close_pull_request(number, comment, repo_dir=repo_dir, gh_bin=gh_bin)
@@ -1510,6 +2541,7 @@ def _apply_pr_escalation(
                     **merge,
                     "escalated": True,
                     "escalation_decision": "reject-and-leave",
+                    "wait_alerted_at": str(merge.get("wait_alerted_at") or utc_now_iso()),
                 },
             },
         )
@@ -1562,9 +2594,6 @@ def _classify_pr(
         "action": "wait",
         "reason": "",
     }
-    if not branch.startswith("autofactory/"):
-        row["reason"] = "branch_not_factory"
-        return row
     state = str(view.get("state") or "").upper()
     draft = view.get("isDraft")
     if state not in {"OPEN", "CLOSED", "MERGED"} or not isinstance(draft, bool):
@@ -1585,15 +2614,29 @@ def _classify_pr(
         items_by_pr, items_by_branch, items_by_id, number, branch, str(view.get("body") or "")
     )
     job = merge_jobs.get(number)
-    owner_id, basis, owner_detail = _owner_decision(
-        candidates,
-        branch,
-        head_sha=str(view.get("headRefOid") or ""),
-        pool=all_items,
-        allow_retired_repair=(
-            job is not None and job.status in _MERGE_JOB_WAITING_STATUSES
-        ),
+    job_merge = (
+        job.spec.get("merge")
+        if job is not None
+        and isinstance(job.spec, dict)
+        and isinstance(job.spec.get("merge"), dict)
+        else {}
     )
+    if _merge_requester(job_merge) == "operator" and job is not None:
+        # t11: an operator Merge-button job is eligible on the PR's own safety
+        # rules; the policy owner-eligibility gate exists for auto-queued jobs.
+        owner_id = str(job_merge.get("source_item_id") or job.id)
+        basis = "operator_merge_request"
+        owner_detail = {}
+    else:
+        owner_id, basis, owner_detail = _owner_decision(
+            candidates,
+            branch,
+            head_sha=str(view.get("headRefOid") or ""),
+            pool=all_items,
+            allow_retired_repair=(
+                job is not None and job.status in _MERGE_JOB_WAITING_STATUSES
+            ),
+        )
     if job is not None:
         row["merge_item_id"] = job.id
         row["item_id"] = str(owner_id or _merge_state_source(job))
@@ -2487,6 +3530,7 @@ def _resolve_merge_job(
     merge_commit: str,
     *,
     actor: str,
+    repo_dir: Path | None = None,
 ) -> None:
     """Finish a merge job whose PR left the open list outside this lane."""
     spec = dict(job.spec) if isinstance(job.spec, dict) else {}
@@ -2512,7 +3556,7 @@ def _resolve_merge_job(
             actor=actor,
             reason=f"PR #{number} merged outside the lane as {merge_commit[:12]}",
         )
-        db.transition_item(
+        item = db.transition_item(
             item.id,
             to_stage=Stage.DONE,
             to_status=ItemStatus.DONE,
@@ -2521,6 +3565,28 @@ def _resolve_merge_job(
             actor=actor,
             reason=f"PR #{number} merged outside the lane",
         )
+        try:
+            finalize_landing(
+                db,
+                number,
+                merge_commit,
+                actor=actor,
+                repo=pr_slug(
+                    str(merge.get("pr_url") or job.pr_url or "")
+                ),
+                merge_job_id=job.id,
+            )
+        except Exception:  # noqa: BLE001 - landing reconcile must not fail reconcile
+            LOGGER.exception("landing finalization failed for PR #%s", number)
+        if merge.get("batch_id"):
+            try:
+                from autofactory.pipeline import merge_batch
+
+                merge_batch.note_member_merged(
+                    db, item, merge, actor=actor, repo_dir=repo_dir
+                )
+            except Exception:  # noqa: BLE001 - batch bookkeeping must not fail reconcile
+                LOGGER.exception("batch bookkeeping failed for reconciled PR #%s", number)
     else:
         db.transition_item(
             job.id,
@@ -2917,7 +3983,15 @@ def _reconcile_missing_prs(
                 )
                 continue
             try:
-                _resolve_merge_job(db, job, number, state, merge_commit, actor=actor)
+                _resolve_merge_job(
+                    db,
+                    job,
+                    number,
+                    state,
+                    merge_commit,
+                    actor=actor,
+                    repo_dir=repo_dir,
+                )
             except Exception as exc:  # noqa: BLE001 - one bad job must not stop the pass
                 report["errors"].append(
                     f"PR #{number} job {job.id}: {type(exc).__name__}: {exc}"
@@ -2978,6 +4052,241 @@ def _reconcile_missing_prs(
                 continue
             report["retired_items"].append(
                 {"pr_number": number, "item_id": held.id, "state": state.lower()}
+            )
+    return report
+
+
+def reconcile_landing_state(
+    db: FactoryDB,
+    *,
+    dry_run: bool = False,
+    actor: str = "policy",
+    repo_dir: Path | None = None,
+    gh_bin: str = "",
+) -> dict[str, Any]:
+    """Make landed/shipped truth match the PR record for done/awaiting items.
+
+    A closed-unmerged PR makes the item unlanded: ``shipped_at`` is cleared and
+    a legacy done row returns to ``inclusion_assessment``/``verifying`` with
+    ``awaiting_merge`` and ``needs_recovery=True``. A merged successor or a
+    head already contained in the base finalizes the landing instead.
+    """
+    report: dict[str, Any] = {
+        "checked": 0,
+        "landed": [],
+        "unlanded": [],
+        "skipped": [],
+        "errors": [],
+    }
+    records = db.list_pull_requests()
+    by_number: dict[int, dict[str, Any]] = {}
+    for row in records:
+        number = int(row.get("number") or 0)
+        if number > 0:
+            by_number.setdefault(number, row)
+    for item in db.list_items(include_dismissed=True):
+        if item.kind is ItemKind.MERGE_PR:
+            continue
+        if item.status not in {ItemStatus.DONE, ItemStatus.AWAITING_MERGE}:
+            continue
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        landing = (
+            dict(spec.get("landing"))
+            if isinstance(spec.get("landing"), dict)
+            else {}
+        )
+        support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
+        artifacts = (
+            support.get("artifacts") if isinstance(support.get("artifacts"), dict) else {}
+        )
+        number = int(
+            landing.get("pr_number")
+            or _pull_number(str(artifacts.get("pr_url") or ""))
+            or _pull_number(item.pr_url)
+            or 0
+        )
+        if number <= 0:
+            continue
+        report["checked"] += 1
+        if landing.get("state") in {"merged", "unlanded"}:
+            report["skipped"].append(
+                {"item_id": item.id, "pr_number": number, "state": landing.get("state")}
+            )
+            continue
+        record = by_number.get(number)
+        if record is None:
+            report["skipped"].append(
+                {"item_id": item.id, "pr_number": number, "reason": "no_pr_record"}
+            )
+            continue
+        record_state = str(record.get("state") or "").lower()
+        if record_state == "merged":
+            if dry_run:
+                report["landed"].append(
+                    {"item_id": item.id, "pr_number": number, "dry_run": True}
+                )
+                continue
+            try:
+                finalize_landing(
+                    db,
+                    number,
+                    str(landing.get("merge_commit") or ""),
+                    actor=actor,
+                    repo=str(record.get("repo") or ""),
+                )
+                report["landed"].append({"item_id": item.id, "pr_number": number})
+            except Exception as exc:  # noqa: BLE001 - one item must not stop the pass
+                report["errors"].append(
+                    f"{item.id} PR #{number}: {type(exc).__name__}: {exc}"
+                )
+            continue
+        if record_state != "closed":
+            report["skipped"].append(
+                {"item_id": item.id, "pr_number": number, "reason": f"record_{record_state}"}
+            )
+            continue
+        # Closed unmerged: prove a merged successor/head-on-base before unlanded.
+        head = str(landing.get("head_sha") or artifacts.get("commit_sha") or "")
+        repo = str(record.get("repo") or pr_slug(item.pr_url))
+        successor = int(
+            landing.get("merged_successor_pr")
+            or spec.get("superseded_by_pr")
+            or 0
+        )
+        on_base = False
+        if not successor and head and repo_dir is not None:
+            try:
+                successor = _merged_pr_for_head(
+                    item.pr_url or str(record.get("repo") or ""),
+                    head,
+                    repo_dir=repo_dir,
+                    gh_bin=gh_bin,
+                )
+                if not successor:
+                    on_base = _head_on_base(
+                        item.pr_url or str(record.get("repo") or ""),
+                        head,
+                        "main",
+                        repo_dir=repo_dir,
+                        gh_bin=gh_bin,
+                    )
+            except Exception as exc:  # noqa: BLE001 - probe failure leaves unlanded
+                report["errors"].append(
+                    f"PR #{number} landing probe: {type(exc).__name__}: {exc}"
+                )
+        if successor or on_base:
+            evidence = {
+                "merged_successor_pr": successor,
+                "head_on_base": on_base,
+                "head_sha": head,
+            }
+            if dry_run:
+                report["landed"].append(
+                    {
+                        "item_id": item.id,
+                        "pr_number": number,
+                        "evidence": evidence,
+                        "dry_run": True,
+                    }
+                )
+                continue
+            landing.update({"state": "awaiting_merge", **evidence})
+            try:
+                current = db.update_item(
+                    item.id,
+                    expected_version=item.version,
+                    actor=actor,
+                    spec={**spec, "landing": landing},
+                )
+                finalize_landing(
+                    db,
+                    number,
+                    head if on_base else "",
+                    actor=actor,
+                    repo=repo,
+                )
+                report["landed"].append(
+                    {
+                        "item_id": item.id,
+                        "pr_number": number,
+                        "evidence": evidence,
+                        "dry_run": False,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                report["errors"].append(
+                    f"{item.id} PR #{number}: {type(exc).__name__}: {exc}"
+                )
+            continue
+        landing.update(
+            {
+                "state": "unlanded",
+                "needs_recovery": True,
+                "reconciled_at": utc_now_iso(),
+                "reason": "closed_unmerged",
+                "pr_number": number,
+                "pr_url": str(landing.get("pr_url") or record.get("url") or item.pr_url or ""),
+            }
+        )
+        if dry_run:
+            report["unlanded"].append(
+                {
+                    "item_id": item.id,
+                    "pr_number": number,
+                    "from_status": item.status.value,
+                    "dry_run": True,
+                }
+            )
+            continue
+        target_stage = (
+            Stage.INCLUSION_ASSESSMENT
+            if item.track is Track.PRODUCTION
+            else Stage.VERIFYING
+        )
+        try:
+            if item.status is ItemStatus.DONE:
+                updated = db.transition_item(
+                    item.id,
+                    to_stage=target_stage,
+                    to_status=ItemStatus.AWAITING_MERGE,
+                    expected_stage=item.stage,
+                    expected_status=item.status,
+                    expected_version=item.version,
+                    updates={"spec": {**spec, "landing": landing}},
+                    actor=actor,
+                    reason=f"PR #{number} closed unmerged; landing needs recovery",
+                )
+            else:
+                updated = db.update_item(
+                    item.id,
+                    expected_version=item.version,
+                    actor=actor,
+                    spec={**spec, "landing": landing},
+                )
+            db.append_event(
+                "item",
+                updated.id,
+                "item.landing_reconciled",
+                actor=actor,
+                payload={
+                    "pr_number": number,
+                    "state": "unlanded",
+                    "prior_status": item.status.value,
+                    "needs_recovery": True,
+                    "shipped_at_cleared": item.status is ItemStatus.DONE,
+                },
+            )
+            report["unlanded"].append(
+                {
+                    "item_id": item.id,
+                    "pr_number": number,
+                    "from_status": item.status.value,
+                    "needs_recovery": True,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - one item must not stop the pass
+            report["errors"].append(
+                f"{item.id} PR #{number}: {type(exc).__name__}: {exc}"
             )
     return report
 
@@ -3060,6 +4369,15 @@ def reconcile_open_pull_requests(
     report["batch_repairs"] = missing.get("batch_repairs") or []
     report["errors"].extend(missing["errors"])
     report["closed_pr_states"] = missing["states"]
+    landing_report = reconcile_landing_state(
+        db,
+        dry_run=dry_run,
+        actor=actor,
+        repo_dir=repo_dir,
+        gh_bin=gh_bin,
+    )
+    report["landing"] = landing_report
+    report["errors"].extend(landing_report["errors"])
     refreshed_views = missing.get("refreshed_views") or []
     if refreshed_views:
         known = {number for number, _ in ordered}

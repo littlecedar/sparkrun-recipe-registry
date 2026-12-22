@@ -951,10 +951,16 @@ class MergePrTests(unittest.TestCase):
         merge = item.spec["merge"]
         self.assertEqual(merge["state"], "blocked")
         self.assertIn("conflict", merge["blocked_reason"])
-        self.assertEqual(merge["fix_item_id"], "item-merge-fix-pr-1")
+        self.assertEqual(merge["block_seq"], 1)
+        self.assertEqual(merge["blocker"]["class"], "conflict")
+        self.assertEqual(merge["blocker"]["source"], "rebase")
+        self.assertEqual(merge["blocker"]["paths"], ["README.md"])
+        self.assertTrue(merge["wait_started_at"])
+        self.assertEqual(merge["fix_item_id"], "item-merge-fix-pr-1-b1")
         fixes = self._maintenance()
         self.assertEqual(len(fixes), 1)
-        self.assertEqual(fixes[0].title, "Rebase PR #1")
+        self.assertIn("Rebase PR #1", fixes[0].title)
+        self.assertIn("never hand-merge generated ledgers", fixes[0].title)
         self.assertEqual(fixes[0].spec["merge_fix"]["paths"], ["README.md"])
         self.assertTrue(fixes[0].spec["merge_fix"]["output"])
         # The repair lands on the PR's own branch: no second PR to merge.
@@ -1523,8 +1529,9 @@ class MergePrTests(unittest.TestCase):
             "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
         ):
             run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+            first_fix_id = self._item().spec["merge"]["fix_item_id"]
             self.db.transition_item(
-                "item-merge-fix-pr-1",
+                first_fix_id,
                 to_stage=Stage.RETIRED,
                 to_status=ItemStatus.RETIRED,
                 expected_status=ItemStatus.QUEUED,
@@ -1545,17 +1552,15 @@ class MergePrTests(unittest.TestCase):
         merge = self._item().spec["merge"]
         self.assertEqual(merge["state"], "blocked")
         fresh_id = merge["fix_item_id"]
-        self.assertNotEqual(fresh_id, "item-merge-fix-pr-1")
-        self.assertTrue(fresh_id.startswith("item-merge-fix-pr-1-r"))
+        self.assertNotEqual(fresh_id, first_fix_id)
+        self.assertTrue(fresh_id.startswith("item-merge-fix-pr-1-b2"))
         fresh = self.db.get_item(fresh_id)
         self.assertIsNotNone(fresh)
         self.assertIs(fresh.stage, Stage.BACKLOG)
         self.assertIs(fresh.status, ItemStatus.QUEUED)
         self.assertEqual(fresh.spec["merge_fix"]["head_branch"], "autofactory/item-1")
         # The retired card stays retired: the repair is not silently re-run there.
-        self.assertIs(
-            self.db.get_item("item-merge-fix-pr-1").stage, Stage.RETIRED
-        )
+        self.assertIs(self.db.get_item(first_fix_id).stage, Stage.RETIRED)
 
     def test_merge_defers_while_a_repair_card_is_active(self) -> None:
         self.db.create_item(
@@ -2599,6 +2604,163 @@ class MergePrTests(unittest.TestCase):
             ])[0],
             "red",
         )
+
+
+    def test_gate_rerun_flake_blocks_without_a_repair_card(self) -> None:
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh-flake", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        gate = mock.Mock(
+            side_effect=[
+                (False, "autofactory suite failed (rc=1):\nFAIL: tests.test_x"),
+                (True, ""),
+            ]
+        )
+        with mock.patch("autofactory.pipeline.merge._run_local_gate", gate):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        merge = item.spec["merge"]
+        self.assertEqual(merge["blocker"]["class"], "flake")
+        self.assertEqual(merge["blocker"]["source"], "local_gate")
+        self.assertEqual(merge["blocker"]["attempts"], 2)
+        self.assertEqual(merge["fix_item_id"], "")
+        self.assertEqual(self._maintenance(), [])
+        self.assertEqual(gate.call_count, 2)
+
+    def test_enospc_gate_is_infra_and_never_creates_a_card(self) -> None:
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh-infra", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate",
+            return_value=(False, "bwrap: No space left on device"),
+        ) as gate:
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        merge = item.spec["merge"]
+        self.assertEqual(merge["blocker"]["class"], "infra")
+        self.assertEqual(merge["blocker"]["attempts"], 1)
+        self.assertEqual(merge["fix_item_id"], "")
+        self.assertEqual(self._maintenance(), [])
+        self.assertEqual(gate.call_count, 1)
+        self.assertFalse(self.marker.exists())
+
+    def test_conservation_failure_creates_gate_policy_card(self) -> None:
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh-policy", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        detail = "push-gate failed (rc=1): recipe conservation would be violated by new recipe"
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate",
+            return_value=(False, detail),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        merge = item.spec["merge"]
+        self.assertEqual(merge["blocker"]["class"], "gate_policy")
+        self.assertEqual(merge["blocker"]["source"], "local_gate")
+        fixes = self._maintenance()
+        self.assertEqual(len(fixes), 1)
+        self.assertEqual(fixes[0].id, merge["fix_item_id"])
+        self.assertIn("ranked retirement", fixes[0].title)
+        self.assertIn("conservation", fixes[0].spec["merge_fix"]["output"])
+        self.assertEqual(fixes[0].spec["merge_fix"]["blocker_class"], "gate_policy")
+
+    def test_merge_finalizes_awaiting_merge_owner(self) -> None:
+        owner = next(
+            item for item in self.db.list_items() if item.kind is ItemKind.MODEL
+        )
+        landing = {
+            "state": "awaiting_merge",
+            "pr_number": 1,
+            "pr_url": self.pr_url,
+            "head_sha": self.head_sha,
+        }
+        owner = self.db.update_item(
+            owner.id,
+            expected_version=owner.version,
+            actor="test",
+            spec={**(owner.spec or {}), "landing": landing},
+        )
+        owner = self.db.reassess_item(
+            owner.id,
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.AWAITING_MERGE,
+            reason="published PR awaits merge",
+        )
+        self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
+        self._advance_main(path="recipes/other/main-only.yaml", content="other: 1\n")
+        fake = _write_fake_gh(
+            self.tmp / "gh-landing", self._fast_payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+        self.assertTrue(outcome.ok)
+        self.assertTrue(self.marker.exists())
+        updated = self.db.get_item(owner.id)
+        assert updated is not None
+        self.assertIs(updated.stage, Stage.DONE)
+        self.assertIs(updated.status, ItemStatus.DONE)
+        self.assertTrue(updated.shipped_at)
+        self.assertEqual(updated.spec["landing"]["state"], "merged")
+        self.assertEqual(updated.spec["landing"]["pr_number"], 1)
+
+    def test_closed_unmerged_reverts_awaiting_merge_landing(self) -> None:
+        from autofactory.scheduler import reconcile_landing_state
+
+        owner = next(
+            item for item in self.db.list_items() if item.kind is ItemKind.MODEL
+        )
+        owner = self.db.update_item(
+            owner.id,
+            expected_version=owner.version,
+            actor="test",
+            spec={
+                **(owner.spec or {}),
+                "landing": {
+                    "state": "awaiting_merge",
+                    "pr_number": 1,
+                    "pr_url": self.pr_url,
+                },
+            },
+        )
+        owner = self.db.reassess_item(
+            owner.id,
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.AWAITING_MERGE,
+            reason="published PR awaits merge",
+        )
+        self.db.upsert_pull_request_state(
+            "example/repo",
+            1,
+            state="closed",
+            head_branch=owner.pr_branch,
+            head_sha=self.head_sha,
+            item_id=owner.id,
+        )
+        report = reconcile_landing_state(self.db)
+        self.assertEqual(report["unlanded"][0]["item_id"], owner.id)
+        updated = self.db.get_item(owner.id)
+        assert updated is not None
+        self.assertIs(updated.status, ItemStatus.AWAITING_MERGE)
+        self.assertEqual(updated.shipped_at, "")
+        self.assertEqual(updated.spec["landing"]["state"], "unlanded")
+        self.assertTrue(updated.spec["landing"]["needs_recovery"])
 
 
 class MergeLockSafetyTests(unittest.TestCase):

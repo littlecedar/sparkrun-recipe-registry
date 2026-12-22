@@ -1692,9 +1692,11 @@ and published core `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless @
 `/mnt/beegfs/huggingface/hub` on one idle GB10 node, with publisher
 verification, and no serving container or boot. `--all` is required for the
 `engram.tables` detail; the summary and `--unverified` outputs report only the
-table count. The plugin now accepts `embedding_table_storage: hybrid`; no hybrid
-ABBA boot was run because the geometry makes any safe promotion budget infeasible
-under the retained c10 settings.
+table count. At the time of this check the plugin accepted
+`embedding_table_storage: hybrid`; the later v0.7.9 re-pin removed that selector
+because upstream merged whole-table promotion into `disk`. No hybrid ABBA boot
+was run because the geometry makes any safe promotion budget infeasible under
+the retained c10 settings.
 
 ### Logical table geometry
 

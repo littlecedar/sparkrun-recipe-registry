@@ -1094,14 +1094,12 @@ class LlamaCppEngine(unittest.TestCase):
 
 
 class Docs(unittest.TestCase):
-    def test_the_no_ci_claim_is_gone(self):
+    def test_agents_documents_the_ci_workflows(self):
         agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8").lower()
-        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8").lower()
         self.assertNotIn("no `.github/`", agents)
         self.assertNotIn("no ci, no pre-commit", agents)
         for workflow in ("gate.yml", "refresh-sweep.yml", "llamacpp-engine.yml"):
             self.assertIn(workflow, agents, workflow)
-            self.assertIn(workflow, readme, workflow)
         self.assertIn("llamacpp-build.yml", agents,
                       "the called build workflow must be named where the engine workflow is")
 

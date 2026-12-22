@@ -3,9 +3,12 @@
 Models whose deliverable is **3D content**, not a picture or a paragraph: interactive scenes
 (Three.js / WebGL / WebGPU), procedural geometry, meshes (`GLB`/`OBJ`), and parametric CAD.
 
-**No arm ships yet.** The lane is registered by two frozen queue rows, `3d-qwen35-4b-3d-coder-arm` (build
-the first recipe) and `3d-model-survey` (find the other candidates), both in `mad-science/queue.json` (retired 2026-12-06; the live record is autofactory);
-receipts and measured cells land in this file as they are taken. The survey row's output is the
+**No arm ships yet.** The first arm, `ccore/Qwen3.5-4B-3D-Coder`, measured **97/213 (45.5%)** on the
+2026-11-07 render-gate battery and failed the pre-registered gate; it was retired to
+[`attic/3d/`](../../attic/3d/) on 2026-12-22 ([manifest](../../attic/3d/ARMS-MANIFEST.md)). The lane is
+registered by two frozen queue rows, `3d-qwen35-4b-3d-coder-arm` (build the first recipe) and
+`3d-model-survey` (find the other candidates), both in `mad-science/queue.json` (retired 2026-12-06;
+the live record is autofactory); receipts and measured cells land in this file as they are taken. The survey row's output is the
 [two tables below](#candidates--the-survey-rows-table): six candidates that clear all four gates, and
 a rejects table that records which gate each family failed so the census is never repeated. Those are
 candidate rows to draft, not recipes.
@@ -20,6 +23,8 @@ compared only with another instrumented boot of the identical recipe, never with
 baseline — see [benchmarking/README.md §Instrumentation and comparability](../benchmarking/README.md#instrumentation-and-comparability).
 
 ## First arm — `ccore/Qwen3.5-4B-3D-Coder`
+
+**Retired to [`attic/3d/zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml`](../../attic/3d/zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml) on 2026-12-22** after the 213-prompt render-gate battery scored 97/213 (45.5%) against the pre-registered gate. The history below is preserved as the lane's first-arm record.
 
 Independent fine-tune of `Qwen/Qwen3.5-4B` by CCORE, Apache-2.0, ungated; an early preview, **not
 an official Qwen release** (card and `config.json`, read 2026-11-02). Its output is a **single
@@ -54,7 +59,7 @@ Facts that decide the boot:
 `upstream-6023692` `llama-server` carried both (`qwen35` 81 times in the binary, `qwen3vl` 64), so the
 llama.cpp route needed **no image build** — the card's `b11889` floor is met by a ref we already ship.
 The arm now pins the 2026-12-08 CUDA 13.5.0 rebuild of the same upstream line, `upstream-b80ec40-20261210`.
-Arm authored as [`zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml`](zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml):
+Arm authored as [`zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml`](../../attic/3d/zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml):
 Q4_K_M in-repo GGUF (2,709,000,000 B class) plus the BF16 projector, `ctx 65536`, `--parallel 1`,
 `--flash-attn on`, card sampling (temp 0.6 / top-p 0.95 / top-k 20 / rep 1.0), `--jinja`, and **no
 speculative flags** so the MTP block stays idle. Weights are not in the shared pool and the image's
@@ -95,7 +100,7 @@ its own N — never reported as "the battery".
 headless Chromium:
 
 ```bash
-sparkrun run recipes/3d/zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml -H <node> --cluster WOPR
+sparkrun run attic/3d/zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml -H <node> --cluster WOPR
 
 # 1. ask (system prompt is the card's, plus the output-only line; thinking is off server-side)
 python3 - <<'EOF'
@@ -235,6 +240,15 @@ their byte count so a future image class can reopen them without another census.
 | `guell00/OBSIDIAN-9B-Coder` (2026-11-03) | 1, scene code | (a) | A `threejs`-tagged 9B coder with **no license tag** on the card at all |
 | `coderofpears/gemma-cad` (2026-11-03) | 3, CAD code | (a) | 10,278,842,002 B, `gemma4` architecture, 205-byte card, `license: apache-2.0` with no base model named: the grant cannot be traced to a licensor |
 | `yuvit-batra/qwen2.5-coder-7b-cadquery-gguf` (2026-11-03) | 3, CAD code | none — **held in reserve** | 4,683,078,719 B single GGUF, `cc-by-nc-sa-4.0` → eval-only banner if used, llama.cpp route, same CadQuery metric as the axis-3 row. Out of the table because `gudo7208/CAD-Coder` is Apache-2.0 and has 4× the parameters; it is the fallback if that provenance ever fails |
+
+## Attic index
+
+Retired arms live in [`attic/3d/`](../../attic/3d/) with their manifest:
+
+| file | what it holds |
+|---|---|
+| [`ARMS-MANIFEST.md`](../../attic/3d/ARMS-MANIFEST.md) | Manifest for retired 3D-lane arms |
+| [`zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml`](../../attic/3d/zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml) | Retired 2026-12-22 — Qwen3.5-4B-3D-Coder Q4_K_M + BF16 projector on llama.cpp; measured-rejected **97/213 (45.5%)** render gate on 2026-11-07 |
 
 ## What the survey settles
 

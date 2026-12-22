@@ -860,7 +860,7 @@ class FactoryAPI:
                     payload={"note": note[:500]},
                 )
             item = self.db.get_item(item.id) or item
-        return self.db.transition_item(
+        retired = self.db.transition_item(
             item.id,
             to_stage=Stage.RETIRED,
             to_status=ItemStatus.RETIRED,
@@ -869,6 +869,11 @@ class FactoryAPI:
             reason=reason,
             allow_pending_gates=True,
         )
+        if resolver.is_case(retired):
+            resolver.release_merge_jobs_for_case(
+                self.db, retired, actor=actor, reason=reason
+            )
+        return retired
 
     def _stop_item_boots(
         self, item: Any, *, actor: str, why: str
@@ -1911,6 +1916,13 @@ class FactoryAPI:
                         window_s=float(data.get("window_s") or 0.0),
                         actor=actor,
                     )
+                    if resolver.is_case(updated):
+                        resolver.release_merge_jobs_for_case(
+                            self.db,
+                            updated,
+                            actor=actor,
+                            reason=str(data.get("reason") or "resolver case dismissed"),
+                        )
                     return APIResponse(200, {"item": updated.to_dict()})
                 if action == "undismiss":
                     updated = self.db.undismiss_item(item_id, actor=actor)

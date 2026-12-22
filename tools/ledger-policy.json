@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "generated": [
+    {
+      "path": "tools/recipe-census.json",
+      "regenerate": ["python3", "tools/recipe-census.py", "--write"],
+      "verify": ["python3", "tools/recipe-census.py", "--check"]
+    }
+  ],
+  "structured_append": [
+    {
+      "path": "tools/recipe-updates-accepted.json",
+      "list_key": "accepted",
+      "key_fields": ["class", "ref"]
+    }
+  ],
+  "append_only_text": [
+    {"glob": "attic/*/ARMS-MANIFEST.md", "mode": "lines"},
+    {"glob": "recipes/*/README.md", "mode": "lines"},
+    {"path": "README.md", "mode": "lane_table"},
+    {"path": "mad-science/SESSION-RECORD.md", "mode": "lines"}
+  ],
+  "deny": [
+    "recipes/**/*.yaml",
+    "**/*.py",
+    "tests/**",
+    "docs/**",
+    "mad-science/**"
+  ]
+}

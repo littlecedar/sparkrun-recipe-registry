@@ -22,11 +22,15 @@ for this arm without changing serving.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import math
+import os
 import re
 import shlex
-from pathlib import PurePosixPath
+import socket
+import sys
+from pathlib import Path, PurePosixPath
 
 from sparkrun.orchestration.executors.docker import DockerExecutor
 from sparkrun.plugins import RuntimePlugin
@@ -130,7 +134,7 @@ _UNSUPPORTED = {
 }
 _CHOICES = {
     "scheduler_policy": {"balanced", "throughput"},
-    "embedding_table_storage": {"disk", "ram", "hybrid"},
+    "embedding_table_storage": {"disk", "ram"},
     "lossless_kv_compression": {"cpu", "gpu", "off"},
     "embedding_table_workers": {1, 2, 4, 8},
 }
@@ -144,6 +148,7 @@ _GLP_KEYS = (
     "proxy_startup_timeout",
     "internal_host",
     "internal_port",
+    "request_log",
 )
 _PUBLISHED_SOURCE_KEYS = (
     "repository",
@@ -624,6 +629,213 @@ if __name__ == "__main__":
 '''
 
 
+def _parse_proxy_state(text):
+    try:
+        import yaml
+
+        loaded = yaml.safe_load(text)
+        if isinstance(loaded, dict):
+            return loaded
+    except Exception:
+        pass
+    state = {}
+    in_process = False
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        stripped = raw.strip()
+        if indent == 0:
+            key, _, value = stripped.partition(":")
+            key = key.strip()
+            value = value.strip()
+            if key == "process":
+                state["process"] = {}
+                in_process = True
+            else:
+                in_process = False
+                if value:
+                    state[key] = value.strip("'\"")
+        elif in_process:
+            key, _, value = stripped.partition(":")
+            if key.strip():
+                state["process"][key.strip()] = value.strip().strip("'\"")
+    return state
+
+
+def _process_alive(pid: int, process=None) -> bool:
+    if pid <= 1:
+        return False
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.exists():
+        try:
+            fields = stat_path.read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
+            if not fields or fields[0] in {"Z", "X"}:
+                return False
+            if isinstance(process, dict):
+                created = process.get("created")
+                if created is not None and str(created) != str(fields[19]):
+                    return False
+                boot = process.get("boot")
+                if boot is not None:
+                    try:
+                        current_boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+                    except OSError:
+                        return False
+                    if str(boot) != current_boot:
+                        return False
+            return True
+        except (OSError, IndexError):
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _proxy_state_running(cache_dir, profile_id="sparkrun") -> bool:
+    state_path = Path(cache_dir) / "proxy" / "state.yaml"
+    try:
+        text = state_path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    state = _parse_proxy_state(text)
+    if not isinstance(state, dict):
+        return False
+    if profile_id is not None and state.get("distribution", "sparkrun") != profile_id:
+        return False
+    try:
+        pid = int(state.get("pid"))
+    except (TypeError, ValueError):
+        return False
+    process = state.get("process")
+    if isinstance(process, dict) and process.get("pid") is not None:
+        try:
+            if int(process["pid"]) != pid:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return _process_alive(pid, process if isinstance(process, dict) else None)
+
+
+def _gateway_supervisor_running() -> bool:
+    from sparkrun.plugins import GatewaySupervisor
+
+    return bool(GatewaySupervisor().is_running())
+
+
+def _resolve_proxy_cache_dir() -> Path:
+    try:
+        from sparkrun.plugins import resolve_sparkrun_cache_dir
+    except ImportError:
+        from sparkrun.core.config import resolve_sparkrun_cache_dir
+    return Path(resolve_sparkrun_cache_dir())
+
+
+def _sparkrun_proxy_running() -> bool:
+    try:
+        return _gateway_supervisor_running()
+    except Exception:
+        pass
+    try:
+        try:
+            from sparkrun.plugins import get_application_profile
+        except ImportError:
+            from sparkrun.core.application_profile import get_application_profile
+
+        profile_id = get_application_profile().id
+    except Exception:
+        profile_id = "sparkrun"
+    try:
+        return _proxy_state_running(_resolve_proxy_cache_dir(), profile_id)
+    except Exception:
+        return False
+
+
+def _normalize_ip(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip().split("%", 1)[0]
+    if not text:
+        return None
+    try:
+        parsed = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        parsed = parsed.ipv4_mapped
+    return str(parsed)
+
+
+def _local_ip_for(target_host):
+    if not isinstance(target_host, str):
+        return None
+    target = target_host.strip()
+    if not target or target in {"<HEAD_IP>", "0.0.0.0", "::"}:
+        return None
+    try:
+        from sparkrun.utils.net import local_ip_for
+
+        resolved = _normalize_ip(local_ip_for(target))
+        if resolved:
+            return resolved
+    except Exception:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect((target, 9))
+            return _normalize_ip(sock.getsockname()[0])
+    except OSError:
+        return None
+
+
+def _get_local_ips():
+    try:
+        from sparkrun.utils.net import get_local_ips
+
+        raw = get_local_ips()
+    except Exception:
+        raw = set()
+        try:
+            raw = {info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None)}
+        except OSError:
+            raw = set()
+    addresses = set()
+    for value in raw:
+        normalized = _normalize_ip(value)
+        if normalized is None:
+            continue
+        if not ipaddress.ip_address(normalized).is_loopback:
+            addresses.add(normalized)
+    return sorted(addresses)
+
+
+def _sparkrun_proxy_trusted_ips(target_host=None):
+    try:
+        if not _sparkrun_proxy_running():
+            return []
+    except Exception:
+        return []
+    target = target_host.strip() if isinstance(target_host, str) else ""
+    if target:
+        resolved = _local_ip_for(target)
+        if resolved:
+            return [resolved]
+    addresses = _get_local_ips()
+    if addresses:
+        return addresses
+    print(
+        "flare-glp: sparkrun proxy is running but no proxy node IP could be determined; omitting --trusted-proxies",
+        file=sys.stderr,
+    )
+    return []
+
+
 def _size_is_zero(value) -> bool:
     text = str(value).strip()
     digits = 0
@@ -978,6 +1190,12 @@ class FlareGlpRuntime(RuntimePlugin):
             )
             if glp["internal_port"] > 65535:
                 raise ValueError("internal_port must be between 1 and 65535")
+            request_log = config.get("request_log")
+            if request_log is None:
+                request_log = True
+            if not isinstance(request_log, bool):
+                raise ValueError("request_log must be a boolean")
+            glp["request_log"] = request_log
         else:
             glp = None
             if any(config.get(key) is not None for key in _GLP_KEYS if key != "steered_model_name"):
@@ -1087,6 +1305,7 @@ class FlareGlpRuntime(RuntimePlugin):
     def prepare(self, recipe, hosts, config=None, dry_run=False, transfer_mode="auto", overrides=None):
         self._validated_config(recipe, overrides)
         self._validate_topology(recipe, overrides, len(hosts))
+        self._launch_hosts = tuple(hosts or ())
 
     def _validate_topology(self, recipe, overrides, num_nodes, placement=None):
         config = recipe.build_config_chain(overrides)
@@ -1151,7 +1370,29 @@ class FlareGlpRuntime(RuntimePlugin):
         argv = self._append_flags(["exec", "flare", "run", package, "--gpus", "0"], values, skip_keys, peer=peer)
         return shlex.join(argv)
 
-    def _proxy_argv(self, values, glp):
+    def _launch_host(self):
+        hosts = getattr(self, "_launch_hosts", ())
+        if hosts:
+            first = hosts[0]
+            if isinstance(first, str) and first.strip():
+                return first.strip()
+        return None
+
+    def _proxy_target_host(self, hosts=None, head_ip=None):
+        if hosts:
+            for host in hosts:
+                if isinstance(host, str) and host.strip():
+                    return host.strip()
+        cached = self._launch_host()
+        if cached:
+            return cached
+        if isinstance(head_ip, str):
+            value = head_ip.strip()
+            if value and value != "<HEAD_IP>":
+                return value
+        return None
+
+    def _proxy_argv(self, values, glp, target_host=None):
         argv = [
             "flare-glp-proxy",
             "--listen",
@@ -1175,9 +1416,16 @@ class FlareGlpRuntime(RuntimePlugin):
         ]
         if values["api_key_file"] is not None:
             argv.extend(["--api-key-file", values["api_key_file"]])
+        if not glp["request_log"]:
+            argv.append("--no-request-log")
+        trusted = _sparkrun_proxy_trusted_ips(target_host)
+        if trusted:
+            argv.extend(["--trusted-proxies", ",".join(trusted)])
         return argv
 
-    def _glp_command(self, package, values, glp, recipe, overrides, skip_keys, *, peer=False, rank=0, rendezvous=None):
+    def _glp_command(
+        self, package, values, glp, recipe, overrides, skip_keys, *, peer=False, rank=0, rendezvous=None, target_host=None
+    ):
         flare_values = dict(values)
         if not peer:
             flare_values["host"] = glp["internal_host"]
@@ -1189,7 +1437,7 @@ class FlareGlpRuntime(RuntimePlugin):
         for key in ("roce_ring", "roce_chain"):
             if config.get(key):
                 argv.append("--" + key.replace("_", "-"))
-        proxy = [] if peer else self._proxy_argv(values, glp)
+        proxy = [] if peer else self._proxy_argv(values, glp, target_host=target_host)
         role = "worker" if peer else "head"
         command = shlex.join(
             ["exec", "bash", "-c", _SUPERVISOR_SCRIPT, "flare-glp-supervisor", role, str(len(argv)), *argv, *proxy]
@@ -1212,6 +1460,9 @@ class FlareGlpRuntime(RuntimePlugin):
             raise ValueError("init_port must be <= 65535")
         package, values, glp = self._validated_config(recipe, overrides)
         if glp is not None:
+            target_host = None
+            if node_rank == 0:
+                target_host = self._proxy_target_host(hosts, None if address == "<HEAD_IP>" else address)
             return self._glp_command(
                 package,
                 values,
@@ -1222,6 +1473,7 @@ class FlareGlpRuntime(RuntimePlugin):
                 peer=node_rank > 0,
                 rank=node_rank,
                 rendezvous=f"{address}:{port}",
+                target_host=target_host,
             )
         command = self._plain_command(package, values, skip_keys, peer=node_rank > 0)
         command += " " + shlex.join(["--rank", str(node_rank), "--rendezvous", f"{address}:{port}"])
@@ -1238,7 +1490,18 @@ class FlareGlpRuntime(RuntimePlugin):
             raise ValueError("multi-host packages require cluster mode")
         package, values, glp = self._validated_config(recipe, overrides)
         if glp is not None:
-            return self._glp_command(package, values, glp, recipe, overrides, skip_keys, peer=False, rank=0, rendezvous=None)
+            return self._glp_command(
+                package,
+                values,
+                glp,
+                recipe,
+                overrides,
+                skip_keys,
+                peer=False,
+                rank=0,
+                rendezvous=None,
+                target_host=self._proxy_target_host(),
+            )
         return self._with_published_stage(
             self._plain_command(package, values, skip_keys), recipe, package, values, 0
         )

@@ -15,7 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOCKER_BIN="${DOCKER_BIN:-docker}"
 
 DEFAULT_FLARE_REPO="https://github.com/littlecedar/hyperflare-inference"
-DEFAULT_FLARE_REF="d1010f77395f66ada1de0c38daf23875c30b6568"
+DEFAULT_FLARE_REF="acc2dca502a86baaba1d8b0618c3fa0b49cacf47"
 DEFAULT_RECIPES_REPO="https://github.com/littlecedar/hyperflare-recipes"
 DEFAULT_RECIPES_REF="f6d786809b1946fd46e8b32193ffb2a7a96b75a2"
 
@@ -26,8 +26,8 @@ RECIPES_REF="${DEFAULT_RECIPES_REF}"
 RECIPES_DIR=""
 
 ONLY="all"
-SERVE_IMAGE="littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias"
-PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-a0df39ba"
+SERVE_IMAGE="littlecedar-flare:dsv41-weightless-acc2dca5-request-logging"
+PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-acc2dca5"
 NO_CACHE=0
 PUSH=0
 DISTRIBUTE_HOSTS=""
@@ -47,13 +47,13 @@ DeepSeek-V4.1-Flash-1214 with GLP v3 steering.
 Options:
   --only MODE                all | serve | prepare (default: all)
   --serve-image REF          Serving image tag
-                             (default: littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias)
+                             (default: littlecedar-flare:dsv41-weightless-acc2dca5-request-logging)
   --prepare-image REF        Preparation image tag
-                             (default: littlecedar-flare-prepare:dsv41-weightless-a0df39ba)
+                             (default: littlecedar-flare-prepare:dsv41-weightless-acc2dca5)
   --flare-repo URL           Hyperflare inference Git URL
                              (default: https://github.com/littlecedar/hyperflare-inference)
   --flare-ref REF            Hyperflare inference Git SHA or branch
-                             (default: d1010f77395f66ada1de0c38daf23875c30b6568)
+                             (default: acc2dca502a86baaba1d8b0618c3fa0b49cacf47)
                              Steer at upstream after the fix lands with:
                              --flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main
   --recipes-repo URL         Hyperflare recipes Git URL

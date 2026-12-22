@@ -26,6 +26,7 @@ from autofactory.gates import (
 from autofactory.models import (
     GateStatus,
     HOLDING_STAGES,
+    ItemKind,
     ItemStatus,
     Stage,
     Track,
@@ -945,6 +946,53 @@ def resolver_candidates(
                     "error_class": error_class,
                     "item_ids": distinct,
                     "run_ids": [run.id for run in failed],
+                },
+            }
+        )
+
+    # A merge-queue ejection case stays an active anomaly while the merge job
+    # still points at a live case; otherwise the resolver sweep would clear it
+    # within seconds of opening.
+    from autofactory import resolver as resolver_mod
+
+    for item in items:
+        if item.kind is not ItemKind.MERGE_PR:
+            continue
+        if item.stage in {Stage.DONE, Stage.RETIRED} or item.status in {
+            ItemStatus.DONE,
+            ItemStatus.RETIRED,
+        }:
+            continue
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+        if not resolver_mod.merge_queue_case_active(db, merge):
+            continue
+        case_item = by_id.get(str(merge.get("queue_resolver_case") or ""))
+        if case_item is None:
+            continue
+        case = resolver_mod.case_spec(case_item)
+        key = str(case.get("key") or "")
+        if not key:
+            continue
+        family = str(case.get("family") or "merge_queue_ejection")
+        _add(
+            {
+                "key": key,
+                "family": family,
+                "kind": "merge_queue",
+                "item_id": item.id,
+                "gate_id": "",
+                "evidence": {
+                    "summary": (
+                        f"merge job {item.id} owns resolver case {case_item.id}: "
+                        f"{merge.get('queue_ejection_class') or 'queue'} ejection "
+                        f"{merge.get('queue_ejection_reason') or ''}"
+                    )[:500],
+                    "merge_item_id": item.id,
+                    "case_item_id": case_item.id,
+                    "pr_number": merge.get("pr_number") or 0,
+                    "class": str(merge.get("queue_ejection_class") or ""),
+                    "reason": str(merge.get("queue_ejection_reason") or ""),
                 },
             }
         )

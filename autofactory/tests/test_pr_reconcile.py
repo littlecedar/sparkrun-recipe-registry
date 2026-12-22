@@ -12,15 +12,18 @@ import tempfile
 import unittest
 from unittest import mock
 
+from autofactory import resolver
 from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.gates import open_gate
-from autofactory.models import GateStatus, GateType, ItemStatus, Stage
+from autofactory.models import GateStatus, GateType, ItemStatus, Stage, Track
+from autofactory.pipeline import merge_batch
 from autofactory.scheduler import (
     FactoryScheduler,
     PullRequestListError,
     auto_retry_blocked_merges,
     classify_open_pull_requests,
+    reconcile_landing_state,
     reconcile_open_pull_requests,
 )
 
@@ -145,6 +148,36 @@ def _repair(db: FactoryDB, pr: int, *, status: str = "queued", head: str = OTHER
                 "pr_number": pr,
                 "head_branch": f"autofactory/item-{pr}",
                 "head_sha": head,
+            }
+        },
+        actor="test",
+    )
+
+
+def _resolver_case(
+    db: FactoryDB,
+    case_id: str,
+    *,
+    state: str = "new",
+    stage: str = "backlog",
+    status: str = "queued",
+    affected: tuple[str, ...] = (),
+):
+    return db.create_item(
+        kind="maintenance",
+        title="Resolver case",
+        item_id=case_id,
+        track="support",
+        stage=stage,
+        status=status,
+        spec={
+            "resolver_case": {
+                "key": f"merge_queue:example/repo:5:{case_id}",
+                "family": "merge_queue_ejection",
+                "kind": "merge_queue",
+                "state": state,
+                "affected": list(affected),
+                "evidence": [{"merge_item_id": affected[0] if affected else ""}],
             }
         },
         actor="test",
@@ -498,6 +531,47 @@ class ReconcileTests(unittest.TestCase):
             ["item-merge-fix-pr-62"],
         )
 
+    def test_reconciled_merges_complete_the_batch(self) -> None:
+        batch_id = "batch-reconciled"
+        _job(self.db, 51, status="queued", batch_id=batch_id, batch_position=1)
+        _job(self.db, 52, status="queued", batch_id=batch_id, batch_position=2)
+        self.db.append_event(
+            "merge_batch",
+            batch_id,
+            "merge_batch.enqueued",
+            actor="test",
+            payload={
+                "batch_id": batch_id,
+                "state": "enqueued",
+                "leader_item_id": "item-merge-pr-51",
+                "members": [
+                    {"item_id": "item-merge-pr-51", "pr_number": 51, "position": 1},
+                    {"item_id": "item-merge-pr-52", "pr_number": 52, "position": 2},
+                ],
+            },
+        )
+        self.assertEqual(
+            merge_batch.merge_batch_states(self.db, batch_id)[batch_id]["state"],
+            "enqueued",
+        )
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state",
+            side_effect=lambda number, **_: ("MERGED", "c" * 40),
+        ):
+            report = reconcile_open_pull_requests(self.db, views=[], lane_cap=1)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(
+            merge_batch.merge_batch_states(self.db, batch_id)[batch_id]["state"],
+            "completed",
+        )
+        completed = self.db.list_recent_events(
+            entity_type="merge_batch",
+            entity_id=batch_id,
+            event_type="merge_batch.completed",
+            limit=10,
+        )
+        self.assertEqual(len(completed), 1)
+
     def test_closed_target_mutation_control_open_state_keeps_both(self) -> None:
         _job(self.db, 62, status="blocked", reason="CI is not green")
         _repair(self.db, 62)
@@ -658,8 +732,9 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(row["action"], "queue")
         self.assertEqual(row["reason"], "stale_merge_block")
 
-    def test_exhausted_queue_ejection_block_is_not_requeued_as_stale(self) -> None:
+    def test_exhausted_queue_ejection_block_waits_while_case_is_active(self) -> None:
         _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        _resolver_case(self.db, "item-resolver-1", affected=("item-merge-pr-5",))
         _job(
             self.db,
             5,
@@ -677,7 +752,68 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(row["reason"], "queue_resolver_case")
         self.assertIsNone(self.db.get_item("item-merge-fix-pr-5"))
 
-    def test_queue_wait_timeout_block_is_not_requeued_as_stale(self) -> None:
+    def test_retired_queue_resolver_case_releases_the_merge_job(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        case = _resolver_case(self.db, "item-resolver-1", affected=("item-merge-pr-5",))
+        _job(
+            self.db,
+            5,
+            status="blocked",
+            reason=(
+                "PR #5 left the merge queue (flake: merge queue check flaked: "
+                "gate (CANCELLED)) after 2 retries; resolver case item-resolver-1; "
+                "PR stays open"
+            ),
+            queue_resolver_case="item-resolver-1",
+            queue_state="exhausted",
+        )
+        resolver._retire_case(
+            self.db, self.db.get_item(case.id), reason="owner dismissed", actor="operator"
+        )
+        job = self.db.get_item("item-merge-pr-5")
+        self.assertEqual(job.status, ItemStatus.QUEUED)
+        merge = job.spec["merge"]
+        self.assertEqual(merge["state"], "queued")
+        self.assertNotIn("queue_resolver_case", merge)
+        self.assertNotIn("queue_state", merge)
+        # Fresh dispatch is possible again: the queued job is lane-active.
+        row = self._row(self._classify([_view(5, "autofactory/owner-5")]), 5)
+        self.assertEqual(row["action"], "wait")
+        self.assertEqual(row["reason"], "merge_job_active")
+
+    def test_stale_retired_resolver_case_allows_a_fresh_repair(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        _resolver_case(
+            self.db,
+            "item-resolver-1",
+            state="resolved",
+            stage="retired",
+            status="retired",
+            affected=("item-merge-pr-5",),
+        )
+        _job(
+            self.db,
+            5,
+            status="blocked",
+            reason=(
+                "PR #5 left the merge queue (flake: merge queue check flaked: "
+                "gate (CANCELLED)) after 2 retries; resolver case item-resolver-1; "
+                "PR stays open"
+            ),
+            queue_resolver_case="item-resolver-1",
+            queue_state="exhausted",
+        )
+        view = _view(5, "autofactory/owner-5")
+        row = self._row(self._classify([view]), 5)
+        self.assertEqual(row["action"], "repair")
+        self.assertEqual(row["reason"], "repair_pending")
+        report = auto_retry_blocked_merges(self.db, views=[view])
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_created"]
+        )
+        self.assertIsNotNone(self.db.get_item("item-merge-fix-pr-5"))
+
+    def test_queue_wait_timeout_with_unavailable_case_is_not_owned(self) -> None:
         _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
         _job(
             self.db,
@@ -692,7 +828,7 @@ class ReconcileTests(unittest.TestCase):
         )
         row = self._row(self._classify([_view(5, "autofactory/owner-5")]), 5)
         self.assertEqual(row["action"], "wait")
-        self.assertEqual(row["reason"], "queue_resolver_case")
+        self.assertEqual(row["reason"], "merge_blocked")
 
     def test_a_stale_arm_timeout_block_with_a_red_check_waits(self) -> None:
         _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
@@ -986,6 +1122,255 @@ class RepairRetirementProbeTests(unittest.TestCase):
         self.assertIn("item-merge-pr-94", text)
         self.assertIn("PullRequestListError", text)
         self.assertIn("boom", text)
+
+
+class LandingReconcileTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _closed(self, pr: int) -> None:
+        self.db.upsert_pull_request_state(
+            "example/repo",
+            pr,
+            state="closed",
+            head_branch=f"autofactory/item-{pr}",
+            head_sha=COMMIT,
+            item_id=f"owner-{pr}",
+        )
+
+    def _legacy_done(self, pr: int):
+        item = _item(
+            self.db,
+            f"owner-{pr}",
+            pr=pr,
+            branch=f"autofactory/item-{pr}",
+            status="done",
+            stage="done",
+        )
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE items SET shipped_at = ? WHERE id = ?",
+                ("2026-12-01T00:00:00Z", item.id),
+            )
+        item = self.db.get_item(item.id)
+        assert item is not None and item.shipped_at
+        return item
+
+    def test_legacy_done_closed_unmerged_becomes_awaiting_merge_unlanded(self) -> None:
+        item = self._legacy_done(50)
+        self._closed(50)
+        dry = reconcile_landing_state(self.db, dry_run=True)
+        self.assertEqual(len(dry["unlanded"]), 1)
+        self.assertTrue(dry["unlanded"][0]["dry_run"])
+        unchanged = self.db.get_item(item.id)
+        assert unchanged is not None
+        self.assertIs(unchanged.status, ItemStatus.DONE)
+        self.assertTrue(unchanged.shipped_at)
+        self.assertNotIn("landing", unchanged.spec or {})
+        self.assertEqual(
+            self.db.list_recent_events(
+                entity_type="item",
+                entity_id=item.id,
+                event_type="item.landing_reconciled",
+                limit=10,
+            ),
+            [],
+        )
+        report = reconcile_landing_state(self.db)
+        self.assertEqual(len(report["unlanded"]), 1)
+        updated = self.db.get_item(item.id)
+        assert updated is not None
+        self.assertIs(updated.status, ItemStatus.AWAITING_MERGE)
+        self.assertIs(updated.stage, Stage.VERIFYING)
+        self.assertEqual(updated.shipped_at, "")
+        landing = updated.spec["landing"]
+        self.assertEqual(landing["state"], "unlanded")
+        self.assertTrue(landing["needs_recovery"])
+        self.assertEqual(landing["reason"], "closed_unmerged")
+        events = self.db.list_recent_events(
+            entity_type="item",
+            entity_id=item.id,
+            event_type="item.landing_reconciled",
+            limit=10,
+        )
+        self.assertEqual(len(events), 1)
+        self.assertTrue(events[0].payload["shipped_at_cleared"])
+        # A second pass is a no-op and does not duplicate the event.
+        again = reconcile_landing_state(self.db)
+        self.assertEqual(again["unlanded"], [])
+        self.assertEqual(len(again["skipped"]), 1)
+        self.assertEqual(
+            len(
+                self.db.list_recent_events(
+                    entity_type="item",
+                    entity_id=item.id,
+                    event_type="item.landing_reconciled",
+                    limit=10,
+                )
+            ),
+            1,
+        )
+
+    def test_production_legacy_done_returns_to_inclusion_assessment(self) -> None:
+        item = _item(
+            self.db,
+            "owner-52",
+            pr=52,
+            branch="autofactory/item-52",
+            track="production",
+            kind="model",
+            status="done",
+            stage="done",
+        )
+        self._closed(52)
+        reconcile_landing_state(self.db)
+        updated = self.db.get_item(item.id)
+        assert updated is not None
+        self.assertEqual(
+            (updated.track, updated.stage, updated.status),
+            (Track.PRODUCTION, Stage.INCLUSION_ASSESSMENT, ItemStatus.AWAITING_MERGE),
+        )
+        self.assertEqual(updated.shipped_at, "")
+
+    def test_awaiting_merge_merged_outside_lane_finalizes_via_reconcile(self) -> None:
+        item = _item(
+            self.db,
+            "owner-51",
+            pr=51,
+            branch="autofactory/item-51",
+            status="awaiting_merge",
+            stage="verifying",
+            spec={
+                "landing": {
+                    "state": "awaiting_merge",
+                    "pr_number": 51,
+                    "pr_url": "https://github.com/example/repo/pull/51",
+                    "head_sha": COMMIT,
+                }
+            },
+        )
+        self.db.upsert_pull_request_state(
+            "example/repo",
+            51,
+            state="merged",
+            head_branch="autofactory/item-51",
+            head_sha=COMMIT,
+            item_id=item.id,
+        )
+        report = reconcile_open_pull_requests(self.db, views=[], lane_cap=1)
+        self.assertEqual(report["landing"]["landed"][0]["item_id"], item.id)
+        updated = self.db.get_item(item.id)
+        assert updated is not None
+        self.assertIs(updated.stage, Stage.DONE)
+        self.assertIs(updated.status, ItemStatus.DONE)
+        self.assertTrue(updated.shipped_at)
+        self.assertEqual(updated.spec["landing"]["state"], "merged")
+        self.assertTrue(
+            self.db.list_recent_events(
+                entity_type="item",
+                entity_id=item.id,
+                event_type="item.landed",
+                limit=10,
+            )
+        )
+
+    def test_closed_pr_with_merged_successor_or_head_on_base_finalizes(self) -> None:
+        for pr, successor, on_base in ((53, 77, False), (54, 0, True)):
+            with self.subTest(pr=pr):
+                item = _item(
+                    self.db,
+                    f"owner-{pr}",
+                    pr=pr,
+                    branch=f"autofactory/item-{pr}",
+                    status="awaiting_merge",
+                    stage="verifying",
+                    spec={
+                        "landing": {
+                            "state": "awaiting_merge",
+                            "pr_number": pr,
+                            "head_sha": COMMIT,
+                        }
+                    },
+                )
+                self.db.upsert_pull_request_state(
+                    "example/repo",
+                    pr,
+                    state="closed",
+                    head_branch=f"autofactory/item-{pr}",
+                    head_sha=COMMIT,
+                    item_id=item.id,
+                )
+                with mock.patch(
+                    "autofactory.scheduler._merged_pr_for_head",
+                    return_value=successor,
+                ), mock.patch(
+                    "autofactory.scheduler._head_on_base", return_value=on_base
+                ):
+                    report = reconcile_landing_state(
+                        self.db, repo_dir=Path("/tmp"), gh_bin="gh"
+                    )
+                self.assertEqual(report["unlanded"], [])
+                self.assertTrue(
+                    any(row["item_id"] == item.id for row in report["landed"])
+                )
+                updated = self.db.get_item(item.id)
+                assert updated is not None
+                self.assertIs(updated.status, ItemStatus.DONE)
+                self.assertTrue(updated.shipped_at)
+                landing = updated.spec["landing"]
+                self.assertEqual(landing["state"], "merged")
+                if successor:
+                    self.assertEqual(landing["merged_successor_pr"], 77)
+                else:
+                    self.assertTrue(landing["head_on_base"])
+
+    def test_finalize_landing_prefers_the_merge_job_source_owner(self) -> None:
+        first = _item(
+            self.db,
+            "owner-a",
+            pr=55,
+            branch="autofactory/item-55",
+            status="awaiting_merge",
+            stage="verifying",
+            spec={"landing": {"state": "awaiting_merge", "pr_number": 55}},
+        )
+        second = _item(
+            self.db,
+            "owner-b",
+            pr=55,
+            branch="autofactory/other-55",
+            status="awaiting_merge",
+            stage="verifying",
+            spec={"landing": {"state": "awaiting_merge", "pr_number": 55}},
+        )
+        _job(self.db, 55, source_item_id=second.id)
+        self.db.upsert_pull_request_state(
+            "example/repo",
+            55,
+            state="merged",
+            head_branch=second.pr_branch,
+            head_sha=COMMIT,
+            item_id=second.id,
+        )
+        from autofactory.pipeline.merge import finalize_landing
+
+        finalized = finalize_landing(self.db, 55, COMMIT, repo="example/repo")
+        self.assertEqual(finalized["finalized"][0]["item_id"], second.id)
+        self.assertEqual(
+            [row["item_id"] for row in finalized["finalized"]],
+            [second.id, first.id],
+        )
+        for item in (first, second):
+            updated = self.db.get_item(item.id)
+            assert updated is not None
+            self.assertIs(updated.status, ItemStatus.DONE)
+            self.assertEqual(updated.spec["landing"]["state"], "merged")
 
 
 if __name__ == "__main__":

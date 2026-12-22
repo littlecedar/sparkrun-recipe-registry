@@ -20,7 +20,7 @@ DOCKER_BIN="${DOCKER_BIN:-docker}"
 HOSTS_CSV=""
 RENDEZVOUS_IP=""
 RENDEZVOUS_PORT="29630"
-PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-a0df39ba"
+PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-acc2dca5"
 
 MODEL_REPO="deepseek-ai/DeepSeek-V4.1-Flash-1214"
 MODEL_REVISION="1589ebaad349c28fa53ee02584ff0b48c1728522"
@@ -68,7 +68,7 @@ Required:
 Options:
   --rendezvous-port PORT     Rank 0 Ignition rendezvous TCP port (default: 29630)
   --prepare-image REF        Preparation Docker image on all 4 hosts
-                             (default: littlecedar-flare-prepare:dsv41-weightless-a0df39ba)
+                             (default: littlecedar-flare-prepare:dsv41-weightless-acc2dca5)
   --hf-home DIR              Configured Hugging Face cache host path mounted at
                              /cache/huggingface on every rank
                              (default: $HF_HOME or $HOME/.cache/huggingface)

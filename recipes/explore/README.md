@@ -10,13 +10,15 @@ measured headroom, the best 262k aggregate at c10, the fastest/smallest GGUF arm
 Nemotron-3.5-Lightning 30B-A3B NVFP4 arm booted 2026-10-21 (highest C1 of any single-node chat arm
 here), and the Spark-X2.6 pair (FP8 fast tier + bf16 accuracy control, booted 2026-10-22) — plus one
 authored, eval-only arm (`twil-8b-bf16-reasoning-sglang`, authored 2026-11-16, booted 2026-12-01 on
-`v1.0.0-cu130`) and the **two 2026-11-20 probes** — `zz-edge0-145b-nvfp4-latentmoe-strata`
-(booted 2026-11-22 on `.35`) and `zz-sensenova-loop-9b-bf16-thinking-ref-vllm` (boot-verified
-2026-11-20 on `.30`), both still unmeasured beyond one cell — plus the
+`v1.0.0-cu130`) and the **2026-11-20 probe** — `zz-edge0-145b-nvfp4-latentmoe-strata`
+(booted 2026-11-22 on `.35`), still unmeasured beyond one cell — plus the
 other **ten** measured arms from the 2026-10-14…18 expansions are
 archived with their receipts in [`attic/explore/`](../../attic/explore/) (manifest:
 [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md)). The three Ripple-65B Preview cells were
 measured 2026-11-20 (one boot each, `rc=0`, §[Ripple-65B Preview](#ripple-65b-preview-2026-11-08-trial)).
+The `zz-sensenova-loop-9b-bf16-thinking-ref-vllm` reference-route probe (boot-verified 2026-11-20 on
+`.30`) had no serving measurement path and was retired to [`attic/explore/`](../../attic/explore/) on
+2026-12-22.
 The 17-row decision table with one
 receipt path per arm is [§Selection](#selection-2026-10-19); per-arm measured histories, serving traps
 and the full candidate research live in [`attic/explore/AGENTS.md`](../../attic/explore/AGENTS.md) and
@@ -65,10 +67,8 @@ lane.
 - [Kimi-K3.1-Pro spinoffs: REAPs, drafters and the EXL3 2-bit](#kimi-k31-pro-spinoffs-reaps-drafters-and-the-exl3-2-bit)
 - [Ripple-65B Preview (2026-11-08 trial)](#ripple-65b-preview-2026-11-08-trial)
 - [zz-edge0-145b-nvfp4-latentmoe-strata](#zz-edge0-145b-nvfp4-latentmoe-strata)
-- [zz-sensenova-loop-9b-bf16-thinking-ref-vllm](#zz-sensenova-loop-9b-bf16-thinking-ref-vllm)
 - [twil-8b-bf16-reasoning-sglang](#twil-8b-bf16-reasoning-sglang)
 - [muse-glimmer-30b-q4km-thinking-tools-llamacpp](#muse-glimmer-30b-q4km-thinking-tools-llamacpp)
-- [zz-haru-4b-bf16-duplex-s2s-vllm-omni](#zz-haru-4b-bf16-duplex-s2s-vllm-omni)
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
 - [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](#nemotron-35-super-vl-120b-a12b-nvfp4-vllm)
 - [minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm](#minicpm5-15b-a25b-nvfp4-longctx-tools-vllm)
@@ -604,12 +604,19 @@ verdict and its same-window pair live in the parent section above; the receipt i
 llama.cpp (stock-upstream build) · **1 node (TP=1)** · **probe, not shippable — the MTP draft-length harness**.
 
 The Mellum Q4_K_M arm plus the checkpoint's own MTP head — a full draft model in the same repo, served
-from the pool snapshot — on the upstream build the shipped pin has no `graph_mtp` for. What to watch:
+from the pool snapshot — on the retained stock-upstream MTP build. What to watch:
 `-o spec_draft_n_max=<n>` is the knob under test, and the arm is measured-rejected at every draft
 length and quantization tried (parent section); its standing use is the retest harness for the next
 upstream move.
 
-**Engine pin (re-pinned 2026-11-03).** `container:` is
+**Engine pin (re-pinned 2026-12-22).** `container:` is
+`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71…` — the
+stock-upstream `b80ec40` build (2026-12-08 CUDA 13.5.0 rebuild), shared with the shipped Hy-MT3,
+3D and cybersec llama.cpp arms and the `zz-llamacpp-cuda135-engine-bump` boot vehicle. The
+same-model plain-decode control is
+`attic/explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-a37cc46.yaml`; launch it with the same
+`container:` override (`-o container=ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71`)
+so the MTP drafter is the only variable. The previous pin (2026-11-03) was
 `ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8…` — the stock-upstream
 `a37cc4610` build, the engine every 2026-10-22 cell in the parent section ran on, and the one image
 the tree's other stock-upstream arms already share. The pin it replaces,
@@ -647,6 +654,19 @@ the push: a newly created package starts private and needs its visibility flippe
   Engine identity verified from the image, not the tag: `sha256:a28fde60…` carries RepoDigest
   `…@sha256:ef2d4bc8…` with empty `RepoTags` (digest pulls store untagged) and was re-tagged
   `upstream-a37cc46-cu130` immediately, because an untagged image is what a peer's prune deletes.
+
+- **Retest state (2026-12-22, prepared on `b80ec40-20261210`).** The owner retention stands, and the
+  pin moved to `upstream-b80ec40-20261210@sha256:c6eddf71…` so the next single-node A/B measures the
+  MTP arm against the same-model plain control on one engine. Both arms use the recipe geometry
+  (ctx 131,072, `parallel: 10`, `--load-mode none`, `--kv-unified`); the probe keeps
+  `spec_draft_n_max: 1`. The bounded ladder is c1/c2/c5/c10 at pp2048/tg128, with acceptance and
+  mean-accepted-length recorded for the MTP side; receipts belong under
+  `~/benchmarks/mellum-mtp-b80ec40-20261222/` (ladder JSON, serve-log capture, health/metadata,
+  acceptance). A receipt has not yet been recorded in this checkout; the verdict remains
+  **measured-rejected / watch** until the ladder data exists. **Standing retest trigger:** re-run
+  this A/B when upstream llama.cpp publishes a commit after `b80ec40` touching
+  `src/models/mellum.cpp`, `common/speculative.cpp` or `ggml-cuda`, or when a new published
+  `littlecedar-llamacpp` `upstream-<ref>-<date>` digest supersedes `b80ec40-20261210`.
 
 ## [nemotron-3.5-lightning-30b-a3b-nvfp4-vllm](nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml)
 
@@ -1598,7 +1618,9 @@ owner ruled on 2026-11-20 that the license terms do not apply to our use case, s
 blocks; the `zz-` prefix is now a promotion question — the arm booted 2026-11-22 and one C1 cell is
 its only measurement.
 
-## [zz-sensenova-loop-9b-bf16-thinking-ref-vllm](zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml)
+## zz-sensenova-loop-9b-bf16-thinking-ref-vllm — retired 2026-12-22
+
+**Retired to [`attic/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml`](../../attic/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml) on 2026-12-22** ([manifest](../../attic/explore/ARMS-MANIFEST.md)): the reference route was a correctness probe only, and the model still has no production engine support (llama.cpp registers no `sensenova_loop`, vLLM PR #64832 and SGLang PR #47281 were unmerged). The bring-up record stays below.
 
 **Boot-verified 2026-11-20 (reference route, TP=1 on `.30`); receipt
 `head:~/benchmarks/tp2-completion-20261120/sensenova-loop-9b/`.** Staged 19.3 GB in 2 m 39 s; the
@@ -1724,50 +1746,6 @@ obligation rather than a license class. The obligations travel with the arm to w
 weights; 13,312 B/token on the 13 full layers with the 39 sliding layers capped at 2,048, so one
 131,072-token slot costs 1.74 GB and `-c 1310720 -np 10` is 17.4 GB of KV, ~34 GB plus buffers against
 ~119 GiB usable.
-
-## [zz-haru-4b-bf16-duplex-s2s-vllm-omni](zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml)
-
-**Boot-verified 2026-11-20 (TP=1 on `.30`); receipt
-`head:~/benchmarks/tp2-completion-20261120/haru-4b/`.** Ready 2 m 34 s after container start
-(`/v1/models` 200, `max_model_len` 32768); the author's realtime client (mod `probe.py`, byte-identical
-on the head before launch) returned **rc 0**: `probe ok: the duplex session delivered output` — frames
-**in 9 / out 9**, 28,800 samples at 24 kHz with **9 of 9 non-silent** (peak 1.000), 19 characters of
-text, opening frame 16.75 s, steps median **69 ms** (68–78). One launch defect came first: the
-SHA-only download wrote no `refs/` and the container runs offline, so the first attempt died
-`LocalEntryNotFoundError`; `hf download higurashi-ai/Haru-4B` wrote `refs/main = 8d6e83bc` and the
-relaunch was clean.
-
-**Probe arm, authored 2026-11-20.** `higurashi-ai/Haru-4B` @ `8d6e83bc` is a
-5.27B-parameter BF16 **full-duplex speech-to-speech** model: every 133 ms it takes one frame of user
-audio and emits one frame of its own audio plus text, both summed into a single language-model
-position. One `model.safetensors`, **10,540,113,510 B**, 1,022 BF16 tensors, header-verified complete.
-Backbone is a `qwen3_5_text` hybrid (32 layers, hidden 2560, 16 q / 4 kv at head_dim 256, 8
-full-attention + 24 Gated-DeltaNet layers), with a causal VibeVoice codec and a 4-layer MeanFlow head.
-
-**Route — the author's vLLM-Omni plugin on the 0.32 image.** The checkpoint has no `auto_map` and no
-modeling code, and no engine registers `haru` (llama.cpp, vLLM v0.32/v0.33, vLLM-Omni v0.32, SGLang
-v0.5.22, transformers all have zero matches), so the arm pins
-`vllm/vllm-omni:v0.32.0@sha256:f713b909…` (arm64 child `sha256:6da195b8…`) and
-`mods/haru-4b-realtime-launcher` installs the author's `haru-speech-vllm==0.1.1` +
-`haru-speech==0.1.1` into it, then runs `vllm-omni serve --omni --deploy-config …/haru.yaml`. The
-only API is the realtime duplex WebSocket at `/v1/realtime?duplex=1`, not `/v1/chat/completions`, so
-`readiness.inference` is false. The plugin's `_check_supported` rejects tensor/pipeline parallelism,
-so the arm is TP=1 by construction.
-
-**No servable 4-bit variant on GB10.** Exactly one 4-bit-class artefact exists:
-`Twu31/Haru-4B-MLP-GPTQ-W4A16-G32-Lab` (7,284,305,934 B = 6.78 GiB, GPTQ W4A16 group-32 over the 96
-backbone MLP projections), and its route needs native Haru code at vLLM-Omni v0.34.0rc1 or later —
-no such image is published, and its own pilot reports +400 ms of end-of-speech-to-audio latency
-against BF16. There is no NVFP4, MXFP4, EXL3 or AWQ anywhere; the GGUFs are speech.cpp's private
-layout, whose own README says llama.cpp cannot read them and whose release artifacts have no CUDA
-backend.
-
-**Fit — one node, ~20 GiB.** 9.82 GiB of weights plus 32 KiB/token of KV on the 8 full-attention
-layers (2 sessions × 32,768 positions = 2.0 GiB against the deploy config's 8 GiB grant), plus codec,
-MeanFlow head and per-session activations — ~20 GiB against a 121.7 GiB device at 0.85. License
-Apache-2.0, `gated: false`; the checkpoint repo ships no LICENSE file (the GGUF sibling carries the
-Apache text and an MIT notice for the VibeVoice codec parameters). Unmeasured, all of it: no boot, no
-frame latency, no real-time factor, no transcript quality.
 
 ## [flung-8b-bf16-language-flow-transformers](flung-8b-bf16-language-flow-transformers.yaml)
 
@@ -1898,7 +1876,7 @@ receipt `run-fd509c81bcb8` (source item `item-99b0aca74d73`). The recipe was nev
 Everything that is not a shipped recipe lives in [`attic/explore/`](../../attic/explore/) — lane working
 state, measured histories, selection receipts, serving traps, the candidate research, and the
 archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe, 4 retired probes
-2026-11-19, 4 retired 2026-11-20 and 1 retired 2026-12-17).
+2026-11-19, 4 retired 2026-11-20, 1 retired 2026-12-17 and 1 retired 2026-12-22).
 
 
 
@@ -1938,6 +1916,7 @@ archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe
 | [`zz-spark-x2.6-4b-fp8-ngram-sglang.yaml`](../../attic/explore/zz-spark-x2.6-4b-fp8-ngram-sglang.yaml) | Retired 2026-11-20 — **measured-rejected 2026-10-25**: NGRAM **38.0 / 69.6 / 134.7 / 189.0** vs plain **40.3 / 75.7 / 143.8 / 214.8** t/s at c1/2/5/10, same node and window, n=5 (−5.7 % C1 to −12.0 % C10). Receipt `head:~/benchmarks/tplt4-20261024/sparkx26/` (`ladder-ngram.yaml`, `ladder-plain-ctl30.yaml`). |
 | [`zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap-loadmode.yaml`](../../attic/explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap-loadmode.yaml) | Retired 2026-11-20 — the maintained copy of the mmap A side (revision `4159d684`, `--load-mode none` spelling); mmap ON vs the shipped OFF: **108.80 vs 110.64 / 151.78 vs 151.87 / 196.48 vs 208.28 / 143.45 vs 144.82** t/s, worst cell C5 −5.7 %. Receipt `~/benchmarks/mellum-mmap-20261019/`. |
 | [`lumine2-9.65b-bf16-vision-tools-vllm.yaml`](../../attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml) | Retired 2026-12-17 — **deterministic llama-benchy coherence-gate failure**: four healthy boots (`perf:healthy:clean`, oom clean, TTR ~260 s, quality battery mostly passing) all failed at d0 c1 with `Coherence test FAILED: Expected 'Paris'. Got: The capital of France反过来...`, leaving `throughput.cells` empty; the BC chat template adds no implicit thinking prefix and no recipe knob changes the answer. Evidence: [`LUMINE2-SNAPSHOT.md`](LUMINE2-SNAPSHOT.md#assessment-outcome--retired-2026-12-17); receipt `run-fd509c81bcb8`. |
+| [`zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml`](../../attic/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml) | Retired 2026-12-22 — boot-verified reference route only (receipt `head:~/benchmarks/tp2-completion-20261120/sensenova-loop-9b/`), no serving measurement path; llama.cpp registers no `sensenova_loop`, vLLM PR #64832 and SGLang PR #47281 were unmerged. |
 
 
 ---

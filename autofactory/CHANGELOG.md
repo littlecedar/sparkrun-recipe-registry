@@ -657,6 +657,16 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Merge-queue ejection handoffs no longer strand a PR: `health.resolver_candidates`
+  publishes the active `merge_queue_ejection` case while its merge job owns it, so the
+  resolver sweep cannot clear it seconds after opening; retiring, dismissing, clearing
+  or exhausting the case clears the job's `queue_resolver_case` and re-queues a blocked
+  job for fresh evaluation/repair, and stale or `unavailable` markers no longer make
+  reconcile or the wait sweep skip forever. Reconciled merges run the batch member
+  completion bookkeeping so a batch whose members merged outside the worker records
+  `merge_batch.completed`; merge routing accepts owner-ready non-factory PRs and keeps
+  operator Merge-button jobs eligible without the policy owner gate while preserving
+  fail-closed draft/closed/unknown-owner and fork checks.
 - A timed-out remote benchmark no longer leaves an orphaned `sparkrun benchmark`
   process holding the state-directory lock for the next pass. Performance Assessment
   runs the ladder in an owned `setsid --wait` process group with recorded PGID,

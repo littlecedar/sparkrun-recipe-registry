@@ -787,7 +787,7 @@ repo, itself a downstream of MiaAI-Lab's).
 | Topology | TP=4, four GB10 nodes, one rank per node, switched ConnectX-7 RoCEv2 |
 | Context / concurrency | 1,048,576-token scheduler ceiling; `max_num_seqs: 16` and `kv_cache_limit: 8388608` (nominally 65,536 KV pages; desktop-full host safe default) |
 | Engram | disk-backed table, `embedding_table_cache_size: 16GiB`, resident scales (`1.4 GiB` host RAM per rank), one worker |
-| Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc` — digest-pinned public arm64 serving image |
+| Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:c5fd4f03f1427f5df1bf3fffed663c0591b77ae18474417246c5a30db1aa84fd` — digest-pinned public arm64 serving image (Hyperflare-Inference v0.7.9 + fork preparation commits + request logging) |
 | Tags | `fast`, `large_context`, `lcg_favorite`, `reasoning`, `agent`, `vision`, `tools`, `uncensored` |
 | License | MIT for the DeepSeek-V4.1-Flash-1214 base, the littlecedar core, and the msuiche GLP-L40 vector (vector repo HF-gated `auto`); provenance in LITTLECEDAR-HYPERFLARE-GLP.md |
 | Status | **Shipped desktop-full host arm** (`🌲 lcg_favorite`). |
@@ -807,6 +807,27 @@ cache isolation by `core_parameters`.
 desktop-full host safe default). The plugin renders
 `--embedding-table-cache-size 16GiB`, `--max-concurrency 16`,
 `--memory-limit=-7.9GiB`, and `--kv-cache-limit 8388608`.
+
+**Request logging.** On by default, `flare-glp-proxy` writes plain single-line
+`flare-glp-proxy: request ...` and `flare-glp-proxy: response ...` records to
+stderr, which land in `/tmp/sparkrun_serve.log` and show verbatim through
+`sparkrun logs <recipe>` (`-n` and `-f`). The landing record carries `rid`,
+`rid_source`, `peer`, `client`, `client_source`, `trusted_peer`, sanitized
+`forwarded_headers`, the path-only quoted request line, requested `model`,
+`steered`, `steering_scale`, and `request_bytes`; the completion record carries
+`status`, `outcome`, `streaming`, `reply_bytes`, `duration_ms`, and an optional
+closed `error`. WS `/v1/responses` adds a handshake pair and one pair per
+`response.create` turn with `turn=<n>` and the same `rid`. Bodies, prompts,
+query strings, cookies, `Authorization`, `X-Api-Key`, and other headers are
+never logged; generated request IDs are log-only. Set `request_log: false` in
+recipe defaults to render `--no-request-log` without changing the image. When
+`sparkrun proxy` runs on the control host, the plugin auto-detects it and passes
+the proxy node's source IP in `--trusted-proxies`; otherwise the flag is omitted
+and direct requests are assumed, with untrusted forwarding headers still logged
+sanitized for discrepancy checks. Format, caps, and trusted-proxy precedence
+(`Forwarded` > `X-Real-IP` > `X-Client-IP` > `X-Forwarded-For`) are in
+[`LITTLECEDAR-HYPERFLARE-GLP.md`](LITTLECEDAR-HYPERFLARE-GLP.md#request-logging);
+the same applies to the debloat-safe sibling.
 
 **Measured evidence.**
 - Production boot at the debloat-safe configuration (2026-12-21,
@@ -2884,7 +2905,7 @@ Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor 
 | #9/#41/#28/#52 | image prefix reuse | defer — `picom-census-image-prefix`; #52 supersedes #9/#41 as the branch to judge, #28 is the durable tier |
 | #2/#35 | DSML parse, LoopGuard | defer — `picom-census-dsml-loopguard`; #2 needs a semantic port onto #7's parser before a build (evidence below) |
 | #37 | Engram io-wq | no user — the Engram shards are `O_DIRECT` on node-local ext4, where the kernel issues the read inline and the io-wq mask is never exercised |
-| #27 | memory growth, reasoning levels | defer — `picom-census-memory-growth` |
+| #27 | memory growth, reasoning levels | measured — growth ≤ 0.243 GiB against the 4 GiB cap, cap not reached (receipt `rcpt-3e3752581fbd`); the probe arm was retired to `attic/ds4/` on 2026-12-22 |
 | #10 | GID by address | skip — the launcher resolves the GID itself |
 | #12/#39/#36/#20/#42/#43–#46/#49/#50 | metrics, session table, bundles, runner, build pin | skip — off-scope; #43 closed (superseded by #46), #49/#50 are sparkDash metrics (#50 closed) |
 | #47 | Anthropic Messages API | skip — a client protocol we do not serve (our clients speak OpenAI chat completions) |
@@ -3825,6 +3846,7 @@ regression guards in `tests/` (via `ATTIC_DIR`), which is deliberate. Restore a 
 | `zz-ds4-1017-main-tree-sglang.yaml` | Retired 2026-11-03 — the S0 control arm: stock main-tree SGLang `6563312`, no adapter overlay, flag-level survey vehicle. Measured NEGATIVE on the two runners tried (cutlass ÷128 geometry, triton OOM; `marlin` untried there): the 1017 did not boot in that image without the vendored padding. Its `container:` is a fleet-local tag, never published — why the file moved instead of gaining a registry pin (the publish command is in `AGENTS.md`). |
 | `zz-deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` | Retired 2026-11-18 — the picom probe arm: booted and smoke-verified 2026-11-17 (`head:~/benchmarks/picom-20261117/`), and its configuration is what the shipped picom arm carries. The contract guards now read the shipped exact arm. |
 | `deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` | Retired 2026-12-22 under batch `retire-ab26df936e1d` — the lossy `PICOM_OEA=4,12,9` twin of the shipped picom arm; provenance in `ARMS-MANIFEST.md`. |
+| `zz-ds4-1017-picom-memory-growth.yaml` | Retired 2026-12-22 — the Picom family #27 memory-growth probe. Measured on 2026-12-07 (receipt `rcpt-3e3752581fbd`, measured=1, healthy, oom clean): peak growth **0.243 GiB** on node-31 (plateau 0.209 GiB), 0.000 GiB on nodes 32–34; cap not reached, admitted 1.286 GiB of the 4.0 GiB budget. Provenance in `ARMS-MANIFEST.md`. |
 | `zz-deepseek-v4.1-flash-exl3-tp4-1m-tensorfold-sglang.yaml` | Retired 2026-11-18 — EXL3 TensorFold TP=4 topology arm: **refused at argument validation** 2026-10-24 (task `0e1ba22adca89044_62e26734c214`, `--tp 4: DeepSeek-V4.1-Flash runs on one or two GPUs on CUDA`), so the TP=2-vs-TP=4 number cannot exist on that stack. A measured negative, not a boot. |
 | `zz-ds4-1017-08c8657f-template-ab.yaml` | Retired 2026-11-18 — chat-template A/B treatment half: booted in `head:~/benchmarks/fit-ds4-template-ab-20261110/` and `fit-ds4-rev08c8657f-validate-20261110/` (cells with exits and JSON). |
 | `zz-ds4-1017-malloc-pin-sglang.yaml` | Retired 2026-11-18 — glibc malloc-pin A/B treatment: booted 2026-11-10, `head:~/benchmarks/tp4-20261110b/malloc-ab32-treatment/` (ladder JSON, task id, launch log) against `malloc-ab32-control/`. |

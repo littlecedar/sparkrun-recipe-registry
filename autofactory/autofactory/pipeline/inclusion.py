@@ -9,7 +9,7 @@ import re
 import shutil
 from typing import Any
 
-from autofactory import autonomy, gates, recipe_index, reclaim as reclaim_mod, repin, repin_ingest, security
+from autofactory import autonomy, gates, readme_index, recipe_index, reclaim as reclaim_mod, repin, repin_ingest, security
 from autofactory.commit_message import inclusion_commit, inclusion_pr_body
 from autofactory.pipeline import stage_run_progress
 from autofactory.pipeline.preprod import (
@@ -1076,6 +1076,12 @@ def apply_inclusion_decision(
         if entry not in prev:
             manifest.write_text(prev.rstrip() + "\n" + entry + "\n", encoding="utf-8")
             touched.append(f"attic/{lane}/ARMS-MANIFEST.md")
+        if item.recipe_path:
+            readme_changed, _removed = readme_index.remove_retired_recipes_from_root_readme(
+                ws.path, [item.recipe_path]
+            )
+            if readme_changed and "README.md" not in touched:
+                touched.append("README.md")
 
     # Local hygiene check on all touched tracked files before committing/pushing.
     hygiene_errors = []
@@ -1158,8 +1164,15 @@ def apply_inclusion_decision(
                 payload={"gate_id": gate_id, "error": str(exc)[:300]},
             )
 
-    final_stage = Stage.DONE if decision == "ship" else Stage.RETIRED
-    final_status = ItemStatus.DONE if decision == "ship" else ItemStatus.RETIRED
+    published_pr = pr is not None
+    if decision == "ship" and published_pr:
+        # The branch is pushed but the work has not landed: shipped_at is
+        # stamped only when the merge job finalizes the landing.
+        final_stage = Stage.INCLUSION_ASSESSMENT
+        final_status = ItemStatus.AWAITING_MERGE
+    else:
+        final_stage = Stage.DONE if decision == "ship" else Stage.RETIRED
+        final_status = ItemStatus.DONE if decision == "ship" else ItemStatus.RETIRED
     updates: dict[str, Any] = {"pr_branch": ws.branch_name, "pr_url": pr_url}
     spec = dict(item.spec)
     if plan is not None and not plan.old_present:
@@ -1178,6 +1191,19 @@ def apply_inclusion_decision(
                     **regression,
                     "pr_number": _pr_number(pr),
                 }
+        if published_pr:
+            from autofactory.models import utc_now_iso
+
+            spec["landing"] = {
+                "state": "awaiting_merge",
+                "pr_url": pr_url,
+                "pr_number": _pr_number(pr),
+                "branch": ws.branch_name,
+                "head_sha": commit_sha,
+                "base_sha": str(getattr(ws, "base_sha", "") or getattr(ws, "base_branch", "") or ""),
+                "published_at": utc_now_iso(),
+                "source": "inclusion",
+            }
     if pr is not None:
         # Cache the PR's GitHub state so the Pull Requests tab never has to call
         # GitHub on page render; it reports "state not cached" for older rows.

@@ -566,7 +566,12 @@ with live merge jobs (jobs own their queue events), fail closed on unreadable pr
 `queue_entries`/`queue_config` plus drain metrics from `GET /api/prs/reconcile`. Queue mode arms
 with `--auto` and polls the queue probe; adaptive wait budget is depth × measured merge-group
 duration (`depth*group*1.5 + group`), rebased on drift, ejections are classified and recovered
-under bounded retries, and exhaustion opens a resolver case while leaving the PR open.
+under bounded retries, and exhaustion opens a resolver case while leaving the PR open. The case
+stays an active anomaly while the merge job owns it; retiring, dismissing or clearing it clears
+the job's `queue_resolver_case` and re-queues a blocked job, and stale/`unavailable` markers no
+longer stall reconcile or the wait sweep. Reconciled merges complete their batch, owner-ready
+non-factory PRs route through the same merge jobs, and operator Merge-button jobs stay eligible
+without the policy owner gate (draft/closed/unknown-owner/fork cases still skip fail-closed).
 `asset` items (`kind=asset`, `source=maintenance`, stage `asset_acquisition`) are the acquisition
 cards described above; `POST /api/items` defaults them to `asset_acquisition` and validates
 `spec.asset` (download key/repo/revision, build requirements), defaulting `no_pr_reason`.

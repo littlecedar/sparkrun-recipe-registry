@@ -131,6 +131,8 @@ class BranchPruneTests(unittest.TestCase):
             [("autofactory/old-arm", "pr_terminal")],
         )
         self.assertEqual(self._ref("autofactory/old-arm"), "")
+        self.assertEqual(report["preserved"], [])
+        self.assertFalse((self.root / "removed-branches").exists())
         events = self.db.list_recent_events(
             entity_type="pr", entity_id="90", event_type="pr.branch_pruned", limit=10
         )
@@ -213,6 +215,80 @@ class BranchPruneTests(unittest.TestCase):
         self.assertNotIn(
             "main", [row["branch"] for row in report["pruned"] + report["kept"]]
         )
+        self.assertFalse((self.root / "removed-branches").exists())
+
+    def test_closed_unmerged_branch_is_bundled_and_verified_before_delete(self) -> None:
+        tip = self._branch("autofactory/closed-arm")
+        self._record(
+            95,
+            "autofactory/closed-arm",
+            state="closed",
+            terminal_at="2026-12-01T00:00:00Z",
+        )
+        report = self._prune()
+        self.assertEqual(
+            [(row["branch"], row["reason"]) for row in report["pruned"]],
+            [("autofactory/closed-arm", "pr_terminal")],
+        )
+        self.assertEqual(self._ref("autofactory/closed-arm"), "")
+        self.assertEqual(len(report["preserved"]), 1)
+        entry = report["preserved"][0]
+        self.assertEqual(entry["number"], 95)
+        self.assertEqual(entry["branch"], "autofactory/closed-arm")
+        self.assertEqual(entry["head"], tip)
+        bundle = Path(entry["bundle_path"])
+        self.assertTrue(bundle.is_file())
+        verified = subprocess.run(
+            ["git", "-C", str(self.other), "bundle", "verify", str(bundle)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        manifest = (self.root / "removed-branches" / "manifest.jsonl").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("autofactory/closed-arm", manifest)
+        self.assertIn(str(bundle), manifest)
+        events = self.db.list_recent_events(
+            entity_type="pr",
+            entity_id="95",
+            event_type="pr.branch_preserved",
+            limit=10,
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["bundle_path"], str(bundle))
+        pruned = self.db.list_recent_events(
+            entity_type="pr", entity_id="95", event_type="pr.branch_pruned", limit=10
+        )
+        self.assertEqual(pruned[0].payload["bundle_path"], str(bundle))
+
+    def test_awaiting_merge_branch_is_kept_even_when_pr_record_is_terminal(self) -> None:
+        self._branch("autofactory/awaiting-arm")
+        self._record(
+            96,
+            "autofactory/awaiting-arm",
+            state="closed",
+            terminal_at="2026-12-01T00:00:00Z",
+        )
+        self.db.create_item(
+            kind="model",
+            title="Awaiting merge arm",
+            item_id="awaiting-owner",
+            track="production",
+            stage="inclusion_assessment",
+            status="awaiting_merge",
+            pr_branch="autofactory/awaiting-arm",
+            actor="test",
+        )
+        report = self._prune()
+        self.assertEqual(report["pruned"], [])
+        self.assertIn(
+            {"branch": "autofactory/awaiting-arm", "reason": "item_claims_branch"},
+            report["kept"],
+        )
+        self.assertNotEqual(self._ref("autofactory/awaiting-arm"), "")
+        self.assertFalse((self.root / "removed-branches").exists())
 
 
 if __name__ == "__main__":

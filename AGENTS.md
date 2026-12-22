@@ -305,7 +305,6 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
 
   | Recipe | Findings |
   |---|---|
-  | `3d/zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml` | `recipe-metadata` |
   | `cybersec/orcacyber-nano-1.0-15.7g-dflash2-llamacpp.yaml` | `restated-managed-path` |
   | `cybersec/zz-devsecllm-ornith-1.5-122b-nvfp4-ablated-dflash2-sglang.yaml` | `restated-managed-path` |
   | `decision/timestral-209m-forecast-cpu.yaml` | `inline-script`, `restated-managed-path` |
@@ -325,12 +324,10 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `explore/poolside-laguna-xs-2.1-nvfp4-dflash-vllm.yaml` | `restated-managed-path` |
   | `explore/ternary-bonsai-2-9b-q2_0-llamacpp.yaml` | `recipe-metadata`, `restated-managed-path` |
   | `explore/zz-edge0-145b-nvfp4-latentmoe-strata.yaml` | `recipe-metadata` |
-  | `explore/zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml` | `unpinned-model-revision` |
   | `hy/zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml` | `restated-platform-env` |
   | `explore/zz-kimi-k3.1-pro-superexpert-24b-q4p-ref-vllm.yaml` | `unpinned-model-revision` |
   | `hy/zz-llamacpp-cuda135-engine-bump.yaml` | 2× `recipe-metadata` |
   | `explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mtp.yaml` | `restated-managed-path` |
-  | `explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml` | `unpinned-model-revision` |
   | `hy/hy-mt3-30b-a3b-q4km-llamacpp.yaml` | 2× `recipe-metadata` |
   | `ifm/k2-horizon-0.9b-bf16-uno-sglang.yaml` | `restated-managed-path` |
   | `ifm/k2-horizon-7b-fp8-uno-sglang.yaml` | `restated-managed-path` |
@@ -351,7 +348,6 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `media/viggle-remake-h3-lora-v2v-comfyui-script.yaml` | `restated-managed-path` |
   | `media/zz-inworld-voice-isolator-gpu-script.yaml` | `restated-managed-path` |
   | `media/zz-minimax-h3-fl2va-t2va-sglang.yaml` | 3× `restated-managed-path` |
-  | `media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml` | `restated-managed-path` |
   | `ornith/ornith-1.5-35b-a3b-nvfp4-dflash2-sglang.yaml` | 2× `restated-managed-path` |
   | `ornith/ornith-1.5-35b-a3b-nvfp4-yarn-1m-sglang.yaml` | `restated-managed-path` |
   | `ornith/zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml` | `restated-managed-path` |
@@ -746,6 +742,13 @@ Rules that follow:
   the root README links that lane doc instead of quoting the private path.
   `tests/test_readme_links.py` enforces the root README's link targets and its absence of bare
   private paths; its `README_FILES` constant is where a lane README is added if that is ever wanted.
+- **Trial `zz-` probes never appear in the root README.** They stay in `recipes/` and their lane
+  docs; `tests/test_readme_links.py` fails when a `zz-` row, link, or mention lands in the
+  customer-facing root index.
+- **A retirement removes the root README entry automatically.** `autofactory.readme_index` removes
+  the retired arm's row, footnote, and orphan links in the inclusion retire PR and in support
+  authoring (single or batch retirement); `tools/recipe-conservation.py` refuses a retirement that
+  leaves one in the root README (`--fix-readme` repairs locally).
 - **A dated snapshot belongs in the ledger or `attic/`.** Updating a live doc with a past measurement
   makes it read as current.
 - **A session closes in the ledger, not in a commit body.** Every session appends a close-out to
