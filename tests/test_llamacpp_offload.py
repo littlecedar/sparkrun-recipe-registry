@@ -107,12 +107,33 @@ RENDERED_FLAG = (
     "  --port 8000 --ctx-size 32768 --parallel 2 --n-gpu-layers 999 --flash-attn auto\n"
 )
 
-# The shipped arm the row was measured on; its command is the positive fixture.
-FIXTURE_RECIPE = "attic/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml"
+# A representative llama.cpp arm: the positive offload fixture, with the
+# local-tag exemption block intact.
+FIXTURE_RECIPE = """\
+recipe_version: "2"
+model: example/llama-gguf:Q4_K_M
+model_revision: 0000000000000000000000000000000000000000
+runtime: llama-cpp
+container: oci-relay/pinned:0000000000000000000000000000000000000000000000000000000000000000
+distribution_config:
+  containers:
+    enabled: false
+min_nodes: 1
+max_nodes: 1
+defaults:
+  host: 0.0.0.0
+  port: 8000
+  n_gpu_layers: 999
+command: >
+  llama-server -m {model}
+  --host {host}
+  --port {port}
+  --n-gpu-layers {n_gpu_layers}
+"""
 
 
 def fixture_raw() -> str:
-    return (REPO_ROOT / FIXTURE_RECIPE).read_text(encoding="utf-8")
+    return FIXTURE_RECIPE
 
 
 def run_offload_block(recipe_raw: str, logs: dict[str, str],

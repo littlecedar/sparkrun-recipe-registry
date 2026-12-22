@@ -1,7 +1,9 @@
 """Guards for the qwen3 lane's TensorFold arm.
 
-Run:
-    python3 -m unittest discover -s tests -v
+Run (archived: this file lives in `attic/qwen3/`, so `unittest discover -s tests`
+no longer picks it up -- run it by path instead):
+    python3 -m unittest attic.qwen3.test_qwen3_recipes -v
+    python3 attic/qwen3/test_qwen3_recipes.py
 
 Stdlib-only, recipe parsed as TEXT with regex rather than through PyYAML (see
 AGENTS.md: tests/ never gains a dependency). The lane's SGLang arms are covered
@@ -41,7 +43,7 @@ import re
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 RECIPE = REPO_ROOT / "attic" / "qwen3" / "qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml"
 MANIFEST = REPO_ROOT / "attic" / "qwen3" / "ARMS-MANIFEST.md"
 # Archived 2026-12-15 under the pool-cap retirement; the guard stays as frozen regression

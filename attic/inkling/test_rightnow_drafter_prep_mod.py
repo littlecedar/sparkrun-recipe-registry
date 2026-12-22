@@ -1,7 +1,9 @@
 """Guards for the `rightnow-drafter-prep` mod.
 
-Run:
-    python3 -B -m unittest discover -s tests -p 'test_rightnow_drafter_prep_mod.py' -v
+Run (archived: this file lives in `attic/inkling/`, so `unittest discover -s tests`
+no longer picks it up -- run it by path instead):
+    python3 -B -m unittest attic.inkling.test_rightnow_drafter_prep_mod -v
+    python3 attic/inkling/test_rightnow_drafter_prep_mod.py
 
 Stdlib-only, like every other test here (AGENTS.md: "tools/ and tests/ are
 stdlib-only, on purpose").
@@ -42,7 +44,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 MOD_DIR = REPO_ROOT / "attic" / "inkling" / "mods" / "rightnow-drafter-prep"
 MOD_SCRIPT = MOD_DIR / "run.sh"
 
