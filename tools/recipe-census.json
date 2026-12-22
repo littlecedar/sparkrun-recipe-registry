@@ -18,8 +18,8 @@
     "shipped": 7
    },
    "explore": {
-    "attic": 40,
-    "shipped": 25
+    "attic": 41,
+    "shipped": 24
    },
    "glm": {
     "attic": 7,
@@ -67,8 +67,8 @@
    }
   },
   "by_status": {
-   "attic": 196,
-   "shipped": 105
+   "attic": 197,
+   "shipped": 104
   }
  },
  "counts": {
@@ -528,7 +528,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "haru",
    "quants": [
     "bf16"
@@ -536,8 +536,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "5.27B"
    ]
@@ -3466,36 +3466,6 @@
   },
   {
    "base_model": "",
-   "container": "vllm/vllm-omni:v0.32.0@sha256:f713b909f16cf8c7901f17c3aee3f471cbee5fbde5603b7dbe2631630887d7c2",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "haru",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "higurashi-ai/Haru-4B",
-   "model_dtype": "bf16",
-   "model_params": "5.27B",
-   "model_revision": "8d6e83bcd3701a76fc27a764965665da1df7da78",
-   "path": "recipes/explore/zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "higurashi-ai/Haru-4B",
-   "status": "shipped",
-   "tags": [
-    "trial",
-    "probe",
-    "speech",
-    "speech-to-speech",
-    "full-duplex",
-    "audio",
-    "realtime"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
    "draft_model": "",
    "eval_only": false,
@@ -3521,7 +3491,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
    "family": "mellum2.1-thinking-k-m",
@@ -7307,6 +7277,36 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-omni:v0.32.0@sha256:f713b909f16cf8c7901f17c3aee3f471cbee5fbde5603b7dbe2631630887d7c2",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "haru",
+   "kv_dtype": "bf16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "higurashi-ai/Haru-4B",
+   "model_dtype": "bf16",
+   "model_params": "5.27B",
+   "model_revision": "8d6e83bcd3701a76fc27a764965665da1df7da78",
+   "path": "attic/explore/zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "higurashi-ai/Haru-4B",
+   "status": "attic",
+   "tags": [
+    "trial",
+    "probe",
+    "speech",
+    "speech-to-speech",
+    "full-duplex",
+    "audio",
+    "realtime"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:98a2535b5fa227e529f25ed376751b41d8f707200c81fac82d327a9deee93b15",
    "draft_model": "",
    "eval_only": false,
@@ -10352,6 +10352,6 @@
    ]
   }
  ],
- "source_commit": "eb883bacc662ad47e50eb734be224ff20cb8d236",
+ "source_commit": "a3384c95126d08147746b859e1a36de41bca15cb",
  "version": 1
 }
