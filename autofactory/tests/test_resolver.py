@@ -1806,5 +1806,192 @@ class OperatorEvictTests(unittest.TestCase):
         )
 
 
+class MergeQueueCaseTests(unittest.TestCase):
+    """An ejection case lives while its merge job owns it, then releases it."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.cfg = _cfg(self.root)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _job(self, number: int = 5):
+        url = f"https://github.com/example/repo/pull/{number}"
+        job = self.db.create_item(
+            kind=ItemKind.MERGE_PR,
+            title=f"Merge PR #{number}",
+            item_id=f"item-merge-pr-{number}",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            pr_url=url,
+            spec={
+                "merge": {
+                    "pr_number": number,
+                    "pr_url": url,
+                    "state": "queued",
+                }
+            },
+            actor="test",
+        )
+        return self.db.transition_item(
+            job.id,
+            to_status=ItemStatus.BLOCKED,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+            reason="queue ejection exhausted",
+        )
+
+    def _case(self, job, *, key: str = "merge_queue:example/repo:5:ef043f1ece"):
+        case = resolver.ensure_case(
+            self.db,
+            {
+                "key": key,
+                "family": "merge_queue_ejection",
+                "kind": "merge_queue",
+                "item_id": job.id,
+                "evidence": {
+                    "merge_item_id": job.id,
+                    "pr_number": 5,
+                    "class": "lost",
+                    "reason": "auto-merge request vanished",
+                },
+            },
+            actor="test",
+            cfg=self.cfg,
+        )
+        assert case is not None
+        current = self.db.get_item(job.id)
+        spec = dict(current.spec) if isinstance(current.spec, dict) else {}
+        merge = dict(spec.get("merge") or {})
+        merge.update(
+            {
+                "state": "blocked",
+                "queue_resolver_case": case.id,
+                "queue_state": "exhausted",
+                "queue_ejection_class": "lost",
+                "queue_ejection_reason": "auto-merge request vanished",
+                "blocked_reason": (
+                    f"PR #5 left the merge queue (lost: auto-merge request vanished) "
+                    f"after 2 retries; resolver case {case.id}; PR stays open"
+                ),
+            }
+        )
+        self.db.update_item(
+            job.id, expected_version=current.version, spec={**spec, "merge": merge}, actor="test"
+        )
+        return case
+
+    def test_active_merge_queue_case_is_a_candidate_and_survives_sweep(self) -> None:
+        job = self._job()
+        case = self._case(job)
+        candidates = health.resolver_candidates(
+            self.db, now=time.time(), grace_s=0, stuck_s=0, repeat_n=3
+        )
+        hit = [
+            candidate
+            for candidate in candidates
+            if candidate["key"] == case.spec["resolver_case"]["key"]
+        ]
+        self.assertEqual(len(hit), 1)
+        self.assertEqual(hit[0]["family"], "merge_queue_ejection")
+        self.assertEqual(hit[0]["kind"], "merge_queue")
+        self.assertEqual(hit[0]["item_id"], job.id)
+        self.assertFalse(
+            resolver._anomaly_clear(self.db, self.cfg, resolver.case_spec(case))
+        )
+        report = resolver.sweep(self.db, self.cfg, actor="test")
+        self.assertNotIn(case.id, report["cleared"])
+        saved = self.db.get_item(case.id)
+        self.assertEqual(resolver.case_spec(saved).get("outcome"), "")
+        self.assertIsNot(saved.status, ItemStatus.RETIRED)
+
+    def test_retiring_case_releases_merge_job_for_fresh_dispatch(self) -> None:
+        job = self._job()
+        case = self._case(job)
+        resolver._retire_case(
+            self.db, self.db.get_item(case.id), reason="fixed by repair", actor="operator"
+        )
+        saved = self.db.get_item(job.id)
+        self.assertIs(saved.status, ItemStatus.QUEUED)
+        merge = saved.spec["merge"]
+        self.assertEqual(merge["state"], "queued")
+        self.assertNotIn("queue_resolver_case", merge)
+        self.assertNotIn("queue_state", merge)
+        self.assertEqual(merge["blocked_reason"], "")
+        released = self.db.list_recent_events(
+            entity_type="item",
+            entity_id=job.id,
+            event_type="item.merge_resolver_released",
+            limit=10,
+        )
+        self.assertEqual(len(released), 1)
+        self.assertEqual(released[0].payload["disposition"], "requeued")
+
+    def test_manual_retirement_is_released_by_the_sweep(self) -> None:
+        job = self._job()
+        case = self._case(job)
+        self.db.transition_item(
+            case.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_status=ItemStatus.QUEUED,
+            actor="operator",
+            reason="operator retired the case",
+        )
+        resolver.sweep(self.db, self.cfg, actor="resolver")
+        saved = self.db.get_item(job.id)
+        self.assertIs(saved.status, ItemStatus.QUEUED)
+        self.assertNotIn("queue_resolver_case", saved.spec["merge"])
+        self.assertNotIn("queue_state", saved.spec["merge"])
+
+    def test_cleared_case_clears_a_linked_non_owning_job_marker(self) -> None:
+        case = resolver.ensure_case(
+            self.db,
+            {
+                "key": "merge_queue:example/repo:6:ef043f1ece",
+                "family": "merge_queue_ejection",
+                "kind": "merge_queue",
+                "item_id": "item-merge-pr-6",
+                "evidence": {"merge_item_id": "item-merge-pr-6", "pr_number": 6},
+            },
+            actor="test",
+            cfg=self.cfg,
+        )
+        assert case is not None
+        terminal = self.db.create_item(
+            kind=ItemKind.MERGE_PR,
+            title="Merge PR #6",
+            item_id="item-merge-pr-6",
+            track=Track.SUPPORT,
+            stage=Stage.DONE,
+            status=ItemStatus.DONE,
+            spec={
+                "merge": {
+                    "pr_number": 6,
+                    "state": "merged",
+                    "queue_resolver_case": case.id,
+                }
+            },
+            actor="test",
+        )
+        self.assertTrue(
+            resolver._anomaly_clear(self.db, self.cfg, resolver.case_spec(case))
+        )
+        resolver.sweep(self.db, self.cfg, actor="resolver")
+        saved_case = self.db.get_item(case.id)
+        self.assertEqual(resolver.case_spec(saved_case).get("outcome"), "anomaly_cleared")
+        saved_terminal = self.db.get_item(terminal.id)
+        self.assertNotIn(
+            "queue_resolver_case",
+            saved_terminal.spec["merge"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

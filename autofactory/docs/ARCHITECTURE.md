@@ -316,9 +316,12 @@ Queue waits use an adaptive budget from depth × measured completed merge-group 
 an ejection is classified as conflict/red/flake/unknown/lost and recovered under
 `queue_retries`: conflict re-prepares and re-arms, red blocks with a repair card, flake retries
 re-arm the same gated head without regating, and exhaustion opens a `merge_queue_ejection`
-resolver case and blocks the job while the PR stays open. A blocked job does not hide a healthy PR:
-the old worker arm-timeout block still classifies `stale_merge_block`, while resolver-owned
-exhausted blocks wait. `GET /api/prs/reconcile` reports `queued_before`, `armed_pending`,
+resolver case and blocks the job while the PR stays open. `health.resolver_candidates` keeps
+that case an active anomaly while the merge job owns it; retiring, dismissing or clearing the
+case clears `queue_resolver_case` and re-queues a blocked job for fresh evaluation/repair, and
+stale or `unavailable` markers no longer make reconcile or the wait sweep skip forever. A
+blocked job does not hide a healthy PR: the old worker arm-timeout block still classifies
+`stale_merge_block`, while live resolver-owned exhausted blocks wait. `GET /api/prs/reconcile` reports `queued_before`, `armed_pending`,
 `free_slots`, `enqueued`, `queue_entries`, `queue_config`, `merge_group_seconds` and
 `drain_minutes`, and the PR board shows each PR's queue state, batch position, retries and
 resolver case.
@@ -335,8 +338,11 @@ with `--force-with-lease`, waits for combined checks, enqueues members in order 
 mid-enqueue refusal or an expired lease restores affected non-merged branches to their original
 heads with `--force-with-lease` and drops the retained refs, so stacked peer commits cannot leak
 into a later single-PR merge; ejection also cancels and dequeues later suffix members so they
-re-plan. When every member merges the batch records `completed`. A small
-ready batch enqueues immediately rather than waiting for `minimumEntriesToMerge`.
+re-plan. When every member merges — by the batch worker or by PR reconciliation — the batch
+records `completed`. A small ready batch enqueues immediately rather than waiting for
+`minimumEntriesToMerge`. Reconcile routes any owner-ready PR (factory or non-factory branch)
+through the same merge-job/batch path, and operator Merge-button jobs stay eligible without
+the policy owner gate while drafts, closed PRs, unknown owners and forks remain fail-closed.
 The job holds the DB-backed `merge_lock` row in two separate scopes
 (`FactoryDB.acquire_merge_lock`): PREPARE (resolve, fast path, clone, rebase, gate, push) and ADMIT
 (re-view the PR, prove the base, `gh pr merge --match-head-commit`). The CI wait runs between them

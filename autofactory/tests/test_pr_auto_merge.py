@@ -129,10 +129,9 @@ class AutoQueueTests(unittest.TestCase):
         self.assertEqual(len(self._events(5, "pr.auto_merge_queued")), 1)
         self.assertEqual(len(self._events(5, "pr.auto_merge_skipped")), 1)
 
-    def test_draft_closed_and_operator_branches_are_never_queued(self) -> None:
+    def test_draft_closed_and_foreign_orphan_branches_are_never_queued(self) -> None:
         _owner(self.db, 1)
         _owner(self.db, 2)
-        _owner(self.db, 3)
         report = auto_queue_merge_jobs(
             self.db,
             views=[
@@ -145,10 +144,24 @@ class AutoQueueTests(unittest.TestCase):
         self.assertEqual(report["queued"], [])
         self.assertEqual(
             [row["reason"] for row in report["skipped"]],
-            ["pr_draft", "pr_not_open", "branch_not_factory"],
+            ["pr_draft", "pr_not_open", "owning_item_unknown"],
         )
         for pr in (1, 2, 3):
             self.assertIsNone(self.db.get_item(f"item-merge-pr-{pr}"))
+
+    def test_non_factory_ready_pr_routes_through_the_merge_system(self) -> None:
+        owner = _owner(self.db, 4, branch="feature/operator-change")
+        report = auto_queue_merge_jobs(
+            self.db,
+            views=[_view(4, "feature/operator-change")],
+            lane_cap=1,
+        )
+        self.assertEqual([row["pr_number"] for row in report["queued"]], [4])
+        self.assertEqual(report["queued"][0]["basis"], "item_done")
+        job = self.db.get_item("item-merge-pr-4")
+        self.assertIsNotNone(job)
+        self.assertEqual(job.spec["merge"]["source_item_id"], owner.id)
+        self.assertEqual(job.spec["merge"]["requester"], "policy")
 
     def test_pr_state_unknown_is_skipped_never_guessed(self) -> None:
         _owner(self.db, 1)
@@ -374,8 +387,15 @@ class RetryTests(unittest.TestCase):
         self.db.close()
         self._td.cleanup()
 
-    def _block_job(self, pr: int, *, reason: str = "", retries: int = 0) -> str:
-        state = self.db.request_pr_merge(pr, requester="test")
+    def _block_job(
+        self,
+        pr: int,
+        *,
+        reason: str = "",
+        retries: int = 0,
+        requester: str = "test",
+    ) -> str:
+        state = self.db.request_pr_merge(pr, requester=requester)
         job_id = state["item_id"]
         job = self.db.get_item(job_id)
         spec = dict(job.spec if isinstance(job.spec, dict) else {})
@@ -539,6 +559,34 @@ class RetryTests(unittest.TestCase):
         report = auto_retry_blocked_merges(self.db, views=[_view(23, "autofactory/owner-23")])
         self.assertEqual([row["reason"] for row in report["skipped"]], ["owning_item_active"])
         self.assertEqual(self._job(23).status, ItemStatus.BLOCKED)
+
+    def test_operator_merge_button_job_retries_on_a_non_factory_branch(self) -> None:
+        owner = _owner(
+            self.db,
+            40,
+            branch="feature/operator-change",
+            stage="verifying",
+            status="queued",
+        )
+        self._block_job(40, reason="local gate is red: push-gate failed", requester="operator")
+        self._repair_done(40, owner.pr_branch)
+        view = _view(40, owner.pr_branch)
+        plan = classify_open_pull_requests(self.db, views=[view], lane_cap=None)
+        self.assertEqual(plan["rows"][0]["action"], "repair")
+        self.assertEqual(plan["rows"][0]["reason"], "retry_pending")
+        report = auto_retry_blocked_merges(self.db, views=[view])
+        self.assertEqual([row["pr_number"] for row in report["retried"]], [40])
+        self.assertEqual(self._job(40).status, ItemStatus.QUEUED)
+
+    def test_draft_operator_job_is_not_retried(self) -> None:
+        owner = _owner(self.db, 41, branch="feature/draft-change")
+        self._block_job(41, reason="local gate is red", requester="operator")
+        self._repair_done(41, owner.pr_branch)
+        report = auto_retry_blocked_merges(
+            self.db, views=[_view(41, owner.pr_branch, isDraft=True)]
+        )
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["retry_pr_draft"])
+        self.assertEqual(self._job(41).status, ItemStatus.BLOCKED)
 
     def test_repair_head_unblocks_owner_waiting_on_an_unrelated_gate(self) -> None:
         owner = _owner(
