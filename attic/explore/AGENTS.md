@@ -1247,6 +1247,25 @@ bytes needed a distinct name: the original 2026-10-19 archive keeps
 revision (`4159d684`, the `--load-mode none` spelling plus `--metrics`) moved in beside it as
 `…-mmap-loadmode.yaml`. Both hashes were checked before and after the `mv`.
 
+## Mellum MTP retention watch (2026-12-22)
+
+The owner retention of `zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mtp` stands: it is still
+measured-rejected as a mechanism and still the live retest harness for the next upstream llama.cpp
+move, paired with its plain-decode control
+[`zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-a37cc46.yaml`](zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-a37cc46.yaml).
+The probe arm was re-pinned to the newer published engine
+`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71`
+(llama.cpp `b80ec40`, 2026-12-08 CUDA 13.5.0 rebuild), superseding `upstream-a37cc46-cu130`.
+The bounded A/B retest uses the same-model control with the same `container:` override, recipe
+geometry (`ctx_size: 131072`, `parallel: 10`, `--load-mode none`, `--kv-unified`) and
+`spec_draft_n_max: 1`, ladder c1/c2/c5/c10 at pp2048/tg128 with MTP acceptance and mean accepted
+length; receipts go to `~/benchmarks/mellum-mtp-b80ec40-20261222/`. No retest receipt exists yet,
+so the verdict remains **measured-rejected / watch** rather than being relabelled from the old
+pin. **Standing retest trigger:** re-run this A/B when upstream llama.cpp publishes a commit after
+`b80ec40` touching `src/models/mellum.cpp`, `common/speculative.cpp` or `ggml-cuda`, or when a new
+published `littlecedar-llamacpp` `upstream-<ref>-<date>` digest supersedes `b80ec40-20261210`.
+Do not retire either arm while the owner retention stands.
+
 ## Kimi K3.1 Pro pruned-75 retirement (2026-11-21)
 
 Three arms left `recipes/explore/` on the owner's decision: the plain TP=4 pair
