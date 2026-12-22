@@ -915,6 +915,7 @@ def tool_rows() -> list[tuple[str, ...]]:
                 "tools/ci-shard-times.tsv": "Shard timing table for the CI split",
                 "tools/recipe-updates-accepted.json": "Recorded accepted recipe-updates findings (test fixture)",
                 "tools/refresh-sweep-accepted.json": "Recorded accepted refresh-sweep findings (test fixture)",
+                "tools/retire-accepted.json": "Recorded accepted retirement-veto exceptions (retire-select)",
                 "tools/gate-37111-design.md": "Design note for the gate-37111 probe",
                 "tools/engine-exit-capture.sh": "Capture an engine's exit status and tail",
                 "tools/head-boot.sh": "Boot helper used by the head-node recipes",

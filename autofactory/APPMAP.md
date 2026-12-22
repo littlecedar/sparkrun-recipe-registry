@@ -506,6 +506,7 @@ repository root unless the docstring says otherwise.
 | `tools/recipe-updates.py` | Daily recipe-updates census: what about the shipped arms could move. |
 | `tools/refresh-sweep-accepted.json` | Recorded accepted refresh-sweep findings (test fixture) |
 | `tools/refresh-sweep.py` | Pin refresh sweep: which recipe pins have fallen behind, and by what. |
+| `tools/retire-accepted.json` | Recorded accepted retirement-veto exceptions (retire-select) |
 | `tools/retire-select.py` | Rank registry arms for retirement, and propose lane moves, from recorded evidence. |
 | `tools/run-arm.sh` | run-arm.sh <recipe-path> [node] — one arm end to end: boot, watch, measure, STOP, verify. |
 | `tools/run-log-state.py` | One verdict for a run's receipt: `quiet \| dead \| node_down \| unresolvable`. |
