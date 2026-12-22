@@ -1054,7 +1054,6 @@ is not gated on the dispatch pause (it deletes nothing live).
 | `scheduler.py` | 4 | Owner-policy priority weight calculation, dynamic pull-based multi-rank placement, gate enforcement, `unknown_exception` catch-all | Direct CLI/Web rendering |
 | `gc.py` | 5 | Board dismissal and receipt retention: card candidates with rule/basis/window, receipt candidates with citation and shipped-arm guards, append-only `attic/<lane>/RECEIPTS.md` digest via one isolated-clone PR, merged-digest byte verification before any row or dir is deleted, `gc.*` audit events, the `gc-sweep` scheduled handler | Merging its own digest PR, board rendering, cluster execution |
 | `api.py`, `webdjango/*`, `cli.py`, `logs.py`, `logdaemon.py`, `logwire.py`, `web/static/*` | 5 | `autofactoryd` daemon (Django ASGI on uvicorn), REST + SSE API, loopback logging daemon (channels, stdlib RFC 6455 WebSocket), board/admin pages, daemon log file + SSE tail, full-parity Terminal CLI (`autofactory/bin/autofactory`), zero-npm Web UI: work DAG (live blocker flow, card state/critical path and controls; Dagr `layout()` in `board-dagr.js` with the classic `graph.js` SVG as fallback), enqueue (track selector), lane form, and discovery log | Direct cluster SSH bypassing `fleet`/`executor` |
-| `legacy_import.py` | 6 | One-time read-only importer from `mad-science/queue.json` into SQLite (filtering out recursive `ask-permit-park-*` noise) | Mutating legacy files |
 
 ## Typed `omp` Stage Output Contracts
 

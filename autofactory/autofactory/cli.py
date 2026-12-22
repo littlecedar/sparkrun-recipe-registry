@@ -1031,12 +1031,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_ex.add_argument("--format", dest="fmt", choices=("json", "md"), default="md")
     p_ex.add_argument("--output", default=None, help="Optional local file path")
 
-    # import-legacy (wired to legacy_import.py)
-    p_imp = sub.add_parser("import-legacy", help="One-time read-only import from mad-science/queue.json")
-    p_imp.add_argument("--queue-json", default="mad-science/queue.json")
-    p_imp.add_argument("--db", required=True, help="Target SQLite factory.db path")
-    p_imp.add_argument("--dry-run", action="store_true")
-
     return parser
 
 
@@ -2204,17 +2198,6 @@ def main(argv: list[str] | None = None) -> int:
                 server.run()
             finally:
                 runtime.shutdown()
-            return 0
-
-        if args.cmd == "import-legacy":
-            from autofactory.legacy_import import import_legacy_queue
-
-            summary = import_legacy_queue(
-                Path(args.queue_json),
-                Path(args.db),
-                dry_run=args.dry_run,
-            )
-            _emit(summary, as_json=True)
             return 0
 
         if args.cmd == "status":

@@ -4,14 +4,15 @@
 > head's `sparkrun-campaign.service` is gone (unit not-found, no process, no leases), the live
 > production fence was re-applied into `autofactoryd` (`node-30`, `node-35`), and the legacy
 > `campaign/` tree was deleted. `tools/fleet-fence.py`, `tools/queue-drip.py`,
-> `tools/supply-watch.py` and the board's health chain read autofactoryd now. The steps below stay
-> as the record of how the cutover was made.
+> `tools/supply-watch.py` and the board's health chain read autofactoryd now. The one-time
+> `import-legacy` command has since been retired; see Step 4. The steps below stay as the record
+> of how the cutover was made.
 
 The legacy `sparkrun-campaign.service` on head `.30` polled a head-local copy of `mad-science/queue.json` and cannot see live updates. It may still act on that last copy, so it must be stopped rather than assumed harmless. Cutover also requires migrating active fences and backlog rows and validating the fully wired `autofactoryd` on a controlled item.
 
 ## Step 1: Stop and Remove Legacy Units and Editor Hooks (Urgent)
 
-Stop the competing git writers first (especially `sparkrun-board-tick`, which commits to `main` every minute while the legacy register audit is red), then delete the installed unit files so nothing can re-enable them. The tracked copies under `campaign/systemd/` and `tools/systemd/` stay as provenance.
+Stop the competing git writers first (especially `sparkrun-board-tick`, which commits to `main` every minute while the legacy register audit is red), then delete the installed unit files so nothing can re-enable them. No tracked copies of those units remain: the legacy `campaign/` and `tools/systemd/` trees were deleted with the cutover.
 
 ### On Workstation (`slopfarm`)
 ```bash
@@ -33,7 +34,7 @@ Verify no conflict copies (`*.sync-conflict-*`) remain at repo root or under `re
 ```bash
 uv run python -B -m unittest tests.test_no_sync_conflict_copies
 ```
-The guard does not walk `campaign/`; search it separately. Compare each copy against its original and `HEAD` before deleting it: merge any line that is newer and still true, and drop the copy otherwise.
+The legacy `campaign/` tree is gone; the guard walks the tracked tree. Compare each copy against its original and `HEAD` before deleting it: merge any line that is newer and still true, and drop the copy otherwise.
 
 ## Step 3: Reconcile & Migrate Active Production Fences
 
@@ -48,9 +49,13 @@ Re-apply every active production fence into `autofactoryd` so fenced nodes are p
   --reason "Migrated legacy production fence"
 ```
 
-## Step 4: One-Time Read-Only Backlog Import
+## Step 4: One-Time Read-Only Backlog Import (Completed; `import-legacy` retired)
 
-Dry-run first, then import open/backlogged rows and dependency edges from `mad-science/queue.json` (strictly read-only; skips closed rows and recursive `ask-permit-park-*` noise):
+The one-time importer and its `autofactory import-legacy` CLI command were removed after the
+cutover; the frozen receipt is `mad-science/import-legacy-20261206.json`. The historical invocation
+(dry-run first; imports open/backlogged rows and dependency edges from `mad-science/queue.json`,
+strictly read-only; skips closed rows and recursive `ask-permit-park-*` noise) is kept as the
+record:
 ```bash
 ./autofactory/bin/autofactory import-legacy \
   --queue-json mad-science/queue.json \
