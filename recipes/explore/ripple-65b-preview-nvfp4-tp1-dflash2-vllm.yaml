@@ -1,7 +1,7 @@
 recipe_version: "2"
 model: ricursiveAI/Ripple-65B-Preview-NVFP4
-model_revision: 99eea4477a001a41b86914e41feb4b2ed86105e5
-# Newer engine pin than the no-drafter twin (still 390a656b…): vLLM >= 0.33.0
+model_revision: b4b4e36de43b5401f95c8e467cb3d1a355fd1e9f
+# Newer engine pin than the no-drafter twin (ce30ed09…): vLLM >= 0.33.0
 # (nightly, cu130) is the only image that carries `ricursive`
 # (vllm-project/vllm#65745), the `dflash` speculative method and the `ripple`
 # parsers. Digest re-resolved 2026-12-13 from Docker Hub (manifest list,
@@ -11,7 +11,7 @@ runtime: vllm
 min_nodes: 1
 max_nodes: 1
 description: >-
-  TRIAL PROBE (zz-): the NVFP4 TP=1 arm plus the DFlash2 drafter
+  The NVFP4 TP=1 arm plus the DFlash2 drafter
   (4.04B BF16, 8.07 GB, `DFlash2DraftModel` with 5 draft layers, block size 16,
   a rank-256 selector and target hidden-state taps at layers 1/20/39/58/77).
   vLLM takes it natively as `speculative_config.method = "dflash"` with the
@@ -29,7 +29,7 @@ metadata:
   kv_dtype: bf16
   draft_model: ricursiveAI/Ripple-65B-Preview-DFlash2
   model_draft_dtype: bf16
-  tags: explore, reasoning, tools, large_context, agent
+  tags: explore, official, slow, reasoning, agent, tools
   # Not instrumented: this engine pin is absent from the fleet in the 2026-11-08
   # metrics rollout, so its flags are unverified for this digest; an unknown flag
   # is an argparse boot failure. Instrument only after a per-pin --help read.
