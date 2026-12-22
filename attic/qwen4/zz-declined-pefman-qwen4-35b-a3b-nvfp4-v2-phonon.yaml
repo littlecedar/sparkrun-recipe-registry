@@ -1,0 +1,63 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 3dfb731f5d8f for
+# pefman/qwen4-35b-a3b-nvfp4-v2-phonon. See recipes/qwen4/README.md
+# (Declined updates). The repo is public, Apache-2.0 and not gated, with
+# library_name: phonon and base_model nvidia/Qwen4-35B-A3B-NVFP4 (quantized;
+# observed HF snapshot sha 0de64a1b57d24e47a354ba63039bcf6b6aa242bf). Its main
+# tree carries one 33,576,530,432-byte `.phonon` container plus config.json and
+# tokenizer files, with no safetensors shards and none of the
+# processor/preprocessor files the shipped recipe's pre_exec hook syncs. The
+# model card states the `.phonon` container is Phonon-only and cannot be loaded
+# by transformers, llama.cpp or other inference engines; it needs the separate
+# pefman/phonon Rust/CUDA engine built from source (`phonon serve`), requires
+# Blackwell sm_120, and drops the vision tower. Sparkrun has no phonon runtime
+# or plugin, and the pinned lmsysorg/sglang:qwen4 image has no `.phonon`
+# loader, so repinning the SGLang NEXTN/vision arm would make it unservable and
+# orphan receipt rcpt-92a45334c2aa (stage run run-35a5723eec49). The finding
+# carries no resolved 40-character model_revision, so none is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: pefman/qwen4-35b-a3b-nvfp4-v2-phonon
+container: lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 3dfb731f5d8f:
+  pefman/qwen4-35b-a3b-nvfp4-v2-phonon. A Phonon-only `.phonon` repack with
+  library_name: phonon, one `.phonon` container and no safetensors shards or
+  processor/preprocessor files; its card says it cannot be loaded by
+  transformers, llama.cpp or other inference engines and requires the separate
+  Rust/CUDA Phonon engine built from source on Blackwell sm_120, text-only.
+  Sparkrun has no phonon runtime or plugin and the pinned SGLang image has no
+  `.phonon` loader. Repinning the shipped SGLang arm would make it unservable.
+  Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/pefman/qwen4-35b-a3b-nvfp4-v2-phonon
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "35B"
+  model_dtype: phonon
+  tags: declined, phonon, nvfp4, qwen4, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: pefman/qwen4-35b-a3b-nvfp4-v2-phonon
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.65
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp {tensor_parallel}
+  --host {host}
+  --port {port}
