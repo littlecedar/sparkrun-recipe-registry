@@ -39,7 +39,6 @@ EXEMPT = {
     "recipes/rag/mistral-multimodal-embed-1b-transformers.yaml": "transformers script",
     # Internal-parallelism serving engines: stages/replicas live inside one
     # launch, so a rank hint would misdescribe it.
-    "recipes/explore/zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml": "vllm-omni stage pipeline",
     "recipes/media/drama-3-35b-a3b-fp8-vllm-omni-tts.yaml": "vllm-omni stage pipeline",
     "recipes/media/qwen-image-2.1-turbo-7b-bf16-vllm-omni.yaml": "vllm-omni stage pipeline",
     "recipes/media/zz-minimax-h3-fl2va-t2va-sglang.yaml": "sglang diffusion stages",
