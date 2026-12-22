@@ -2,10 +2,10 @@
 
 Why.  The shared clone must never be branched by a worker again: that is what let
 42 other sessions' uncommitted paths sit on a feature branch for a day.  This test
-runs the tool end to end against a throwaway `git clone --no-hardlinks` of this
-repository and hashes the clone's `.git/config` and `.git/index` before and after
-a create/remove cycle -- if the tool ever opened the shared clone for write, those
-bytes would move and this fails.
+runs the tool end to end against a throwaway `git clone --no-hardlinks` of a tiny
+fixture repository and hashes the clone's `.git/config` and `.git/index` before
+and after a create/remove cycle -- if the tool ever opened the shared clone for
+write, those bytes would move and this fails.
 
 The fixture clone is forced onto `main` and given an unreachable `origin`, so the
 run is deterministic and offline: the mirror takes its network-fetch-failed
@@ -23,9 +23,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
-TOOL = REPO / "tools" / "agent-worktree.py"
-GUARD = REPO / "tools" / "shared-clone-guard.py"
+ROOT = Path(__file__).resolve().parent.parent
+TOOL = ROOT / "tools" / "agent-worktree.py"
+GUARD = ROOT / "tools" / "shared-clone-guard.py"
 
 
 def clean_env(**extra: str) -> dict[str, str]:
@@ -33,6 +33,27 @@ def clean_env(**extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(extra)
     return env
+
+
+def make_fixture_repo(path: Path, env: dict[str, str]) -> None:
+    """A minimal committed repo: the tools only need a clone with a tracked README.
+
+    Cloning this repository would copy ~125 MB of recipes and benchmark results
+    into every test's temp dir, exhausting a busy runner's /tmp for no coverage.
+    """
+    path.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(path)], check=True,
+                   capture_output=True, text=True, env=env)
+    subprocess.run(["git", "-C", str(path), "symbolic-ref", "HEAD", "refs/heads/main"],
+                   check=True, capture_output=True, text=True, env=env)
+    (path / "README.md").write_text("fixture\n", encoding="utf-8")
+    (path / "peer.py").write_text("print('fixture')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(path), "add", "README.md", "peer.py"], check=True,
+                   capture_output=True, text=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(path), "-c", "user.name=test",
+         "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "fixture"],
+        check=True, capture_output=True, text=True, env=env)
 
 
 class WorktreeCase(unittest.TestCase):
@@ -45,11 +66,13 @@ class WorktreeCase(unittest.TestCase):
         self.shared = self.tmp / "shared"
         self.cache = self.tmp / "cache"
         self.env = clean_env(XDG_CACHE_HOME=str(self.cache))
+        self.fixture = self.tmp / "fixture"
+        make_fixture_repo(self.fixture, self.env)
         clone = subprocess.run(
-            ["git", "clone", "--quiet", "--no-hardlinks", str(REPO), str(self.shared)],
+            ["git", "clone", "--quiet", "--no-hardlinks", str(self.fixture), str(self.shared)],
             capture_output=True, text=True, env=self.env)
         self.assertEqual(clone.returncode, 0, clone.stderr)
-        # Deterministic base: a local `main` at the cloned commit, whatever REPO's HEAD is.
+        # Deterministic base: a local `main` at the cloned commit, whatever the fixture's HEAD is.
         self.git(self.shared, "checkout", "-q", "-B", "main", "HEAD")
         self.git(self.shared, "remote", "set-url", "origin", str(self.tmp / "no-such-upstream"))
 
@@ -144,7 +167,7 @@ class SharedCloneGuard(WorktreeCase):
         """The bug: a guard pointed at a second path still said "shared clone"."""
         other = self.tmp / "other-clone"
         clone = subprocess.run(
-            ["git", "clone", "--quiet", "--no-hardlinks", str(REPO), str(other)],
+            ["git", "clone", "--quiet", "--no-hardlinks", str(self.fixture), str(other)],
             capture_output=True, text=True, env=self.env)
         self.assertEqual(clone.returncode, 0, clone.stderr)
         for repo in (self.shared, other):
