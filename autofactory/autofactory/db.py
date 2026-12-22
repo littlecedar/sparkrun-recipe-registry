@@ -97,7 +97,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 # A pull request's record state: the reconcile pass's last observation of it.
 # ``merged``/``closed`` are terminal and never regress to a live state.
 PR_STATES: frozenset[str] = frozenset({"open", "conflicted", "green", "merged", "closed"})
@@ -214,7 +214,8 @@ CREATE TABLE IF NOT EXISTS {table} (
     'performance_assessment','inclusion_assessment','asset_acquisition',
     'backlog','researching','authoring','verifying','done','retired')),
   status TEXT NOT NULL CHECK(status IN (
-    'queued','running','troubleshooting','awaiting_approval','blocked','parked','done','retired')),
+    'queued','running','troubleshooting','awaiting_approval','blocked','parked',
+    'awaiting_merge','done','retired')),
   retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count >= 0),
   last_error_sig TEXT NOT NULL DEFAULT '',
   next_retry_at REAL NOT NULL DEFAULT 0,
@@ -1416,6 +1417,13 @@ def _validate_stage_status_pair(stage: Stage, status: ItemStatus) -> None:
         raise InvalidTransitionError("stage 'retired' requires status 'retired'")
     if status is ItemStatus.RETIRED and stage is not Stage.RETIRED:
         raise InvalidTransitionError("status 'retired' requires stage 'retired'")
+    if status is ItemStatus.AWAITING_MERGE and stage not in {
+        Stage.INCLUSION_ASSESSMENT,
+        Stage.VERIFYING,
+    }:
+        raise InvalidTransitionError(
+            "status 'awaiting_merge' requires inclusion_assessment or verifying"
+        )
 
 
 def _pull_request_number(url: str) -> int | None:
@@ -1772,6 +1780,63 @@ class FactoryDB:
         finally:
             conn.execute("PRAGMA foreign_keys = ON")
 
+    def _needs_awaiting_merge_status(self, conn: sqlite3.Connection) -> bool:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'items'"
+        ).fetchone()
+        return row is not None and "awaiting_merge" not in str(row["sql"])
+
+    def _backup_before_v39(self, conn: sqlite3.Connection) -> Path | None:
+        """Write a consistent pre-migration copy beside the database file."""
+        if self._is_memory:
+            return None
+        backup = self.db_path.with_name(self.db_path.name + ".pre-v39.bak")
+        if backup.exists():
+            return backup
+        try:
+            dest = sqlite3.connect(str(backup))
+            try:
+                conn.backup(dest)
+            finally:
+                dest.close()
+        except sqlite3.Error:
+            # A backup that cannot be proven stops the migration; restore is
+            # the rollback path named in the change plan.
+            raise DatabaseError(
+                f"cannot write pre-v39 migration backup {backup}"
+            )
+        return backup
+
+    def _migrate_items_awaiting_merge_status(self, conn: sqlite3.Connection) -> None:
+        """Rebuild items to admit the ``awaiting_merge`` status (migration 39)."""
+        if not self._needs_awaiting_merge_status(conn):
+            return
+        old_columns = [
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()
+        ]
+        if not old_columns:
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.transaction() as c:
+                c.execute("DROP TRIGGER IF EXISTS trg_gates_no_id_collision_with_items")
+                c.execute(_ITEMS_TABLE_DDL.replace("{table}", "items_new"))
+                new_columns = [
+                    str(r["name"])
+                    for r in c.execute("PRAGMA table_info(items_new)").fetchall()
+                ]
+                c.execute(_items_copy_sql("items_new", old_columns, new_columns))
+                c.execute("DROP TABLE items")
+                c.execute("ALTER TABLE items_new RENAME TO items")
+                violations = c.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise DatabaseError(
+                        "items awaiting-merge status migration left "
+                        f"{len(violations)} foreign-key violation(s)"
+                    )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
     def _migrate_orphaned_intake_cards(self, conn: sqlite3.Connection) -> int:
         """Route every non-terminal card with no stage consumer (migration 36)."""
         rows = conn.execute(
@@ -1998,6 +2063,8 @@ class FactoryDB:
         # executescript commits any pending tx; run only outside an active transaction.
         if getattr(self._local, "tx_depth", 0) != 0:
             raise DatabaseError("initialize() cannot be called inside an open transaction")
+        if self._needs_awaiting_merge_status(conn):
+            self._backup_before_v39(conn)
         self._migrate_items_node_cost_domain(conn)
         self._migrate_items_tracks(conn)
         self._migrate_items_source_shipped(conn)
@@ -2005,6 +2072,7 @@ class FactoryDB:
         self._migrate_items_kind_merge_pr(conn)
         self._migrate_items_discovery_track(conn)
         self._migrate_items_asset_acquisition(conn)
+        self._migrate_items_awaiting_merge_status(conn)
         self._migrate_stage_runs_support_stages(conn)
         self._migrate_fence_audit_edits(conn)
         conn.executescript(_SCHEMA_SQL)
@@ -2487,6 +2555,17 @@ class FactoryDB:
                     38,
                     now_iso,
                     "add stage_runs.finalizing_at for watch finalization grace",
+                ),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    39,
+                    now_iso,
+                    "add awaiting_merge item status and landing truth",
                 ),
             )
 
@@ -4814,6 +4893,7 @@ class FactoryDB:
             for key, value in merge.items()
             if not key.startswith("batch_") and not key.startswith("queue_")
         }
+        now = utc_now_iso()
         merge.update(
             {
                 "state": "queued",
@@ -4824,10 +4904,16 @@ class FactoryDB:
                 "blocked_reason": "",
                 "prior_blocked_reason": prior_reason,
                 "requester": requester[:80],
-                "conflict_verdict": False,
+                "escalated": False,
+                "escalation_gate_id": "",
+                "wait_started_at": now,
+                "wait_alerted_at": "",
+                "blocked_at": "",
+                "last_retry_at": now,
             }
         )
         merge.pop("conflict_verdict", None)
+        merge.pop("verified_conflict", None)
         with self.transaction() as conn:
             self._insert_event(
                 conn,
@@ -5500,7 +5586,10 @@ class FactoryDB:
             if target_stage is Stage.DONE and current.stage is not Stage.DONE:
                 assignments.append("shipped_at = ?")
                 params.append(now)
-            elif target_stage is not Stage.DONE and current.stage is Stage.DONE:
+            elif (
+                target_stage is not Stage.DONE
+                or target_status is ItemStatus.AWAITING_MERGE
+            ) and (current.stage is Stage.DONE or current.shipped_at):
                 assignments.append("shipped_at = ''")
             if updates:
                 extra_assign, extra_params = self._prepare_item_updates(current, updates)

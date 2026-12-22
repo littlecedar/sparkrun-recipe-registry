@@ -924,6 +924,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="Queue, repair, close and reconcile (default: read-only dry run)",
     )
 
+    # merge-recovery
+    p_mr = sub.add_parser(
+        "merge-recovery",
+        help="Audit or explicitly recover PRs closed by a merge-wait clock",
+    )
+    mr_sub = p_mr.add_subparsers(dest="mr_cmd", required=True)
+    p_mra = mr_sub.add_parser("audit", help="Read-only audit of clock conflict-verdict closures")
+    p_mra.add_argument("--config-dir", default=None, help="Override config directory")
+    p_mra.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        default=argparse.SUPPRESS,
+        help="Emit raw JSON output",
+    )
+    p_mrr = mr_sub.add_parser(
+        "recover",
+        help="Recover one explicitly named closed PR (never a bulk reopen)",
+    )
+    p_mrr.add_argument("--pr", type=int, required=True, help="Closed PR number to recover")
+    p_mrr.add_argument("--config-dir", default=None, help="Override config directory")
+    p_mrr.add_argument("--dry-run", action="store_true", help="Report the recovery audit only")
+    p_mrr.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        default=argparse.SUPPRESS,
+        help="Emit raw JSON output",
+    )
+
     # deploy
     p_dep = sub.add_parser("deploy", help="Deploy-pending fence operations")
     dep_sub = p_dep.add_subparsers(dest="dep_cmd", required=True)
@@ -1921,6 +1951,96 @@ def _run_deploy_update(args: Any) -> int:
     return subprocess.run([str(script), "--apply"]).returncode
 
 
+def _run_merge_recovery(args: Any) -> int:
+    """Local-DB merge-recovery audit / explicit per-PR recovery."""
+    from autofactory.config import default_config_dir, load_app_config
+    from autofactory.db import FactoryDB
+    from autofactory.recovery import audit_closed_merges, recover_closed_pr
+    from autofactory.scheduler import reconcile_landing_state
+
+    config_dir = Path(args.config_dir) if args.config_dir else default_config_dir()
+    config_path = config_dir / "config.toml"
+    try:
+        app = load_app_config(config_path, require_repo_exists=False)
+    except Exception as exc:  # noqa: BLE001
+        raise CLIError(f"cannot read {config_path}: {exc}") from exc
+    db_path = app.paths.db_path
+    if not Path(db_path).exists():
+        raise CLIError(f"factory database not found: {db_path}")
+    db = FactoryDB(db_path)
+    try:
+        if args.mr_cmd == "audit":
+            audit = audit_closed_merges(
+                db,
+                state_dir=app.paths.state_dir,
+                repo_dir=app.paths.repo_dir,
+            )
+            try:
+                audit["landing_dry_run"] = reconcile_landing_state(db, dry_run=True)
+            except Exception as exc:  # noqa: BLE001 - audit still useful
+                audit["landing_dry_run"] = {"errors": [f"{type(exc).__name__}: {exc}"]}
+            if args.as_json:
+                _emit(audit, as_json=True)
+            else:
+                print(
+                    f"closed clock/verdict records: {audit['count']}; "
+                    f"needs recovery: {audit['needs_recovery']}; "
+                    f"recoverable: {audit['recoverable']}"
+                )
+                for row in audit["records"]:
+                    print(
+                        f"  PR #{row['pr_number']}: {row['blocker_class']} "
+                        f"record={row['record_state']} landed={row['landed_state']} "
+                        f"ref={'yes' if row['ref_available'] else 'no'} "
+                        f"bundle={'yes' if row['bundle_path'] else 'no'}"
+                    )
+            return 0
+        if args.mr_cmd == "recover":
+            if args.dry_run:
+                audit = audit_closed_merges(
+                    db,
+                    state_dir=app.paths.state_dir,
+                    repo_dir=app.paths.repo_dir,
+                )
+                target = next(
+                    (
+                        row
+                        for row in audit["records"]
+                        if int(row["pr_number"]) == int(args.pr)
+                    ),
+                    None,
+                )
+                _emit(
+                    {
+                        "dry_run": True,
+                        "pr_number": int(args.pr),
+                        "audit": target,
+                    },
+                    as_json=args.as_json,
+                )
+                return 0 if target is not None else 1
+            import os
+
+            github = getattr(app, "github", None)
+            gh_bin = str(
+                getattr(github, "gh_binary", "")
+                or os.environ.get("AUTOFACTORY_GH_BIN", "gh")
+            )
+            result = recover_closed_pr(
+                db,
+                int(args.pr),
+                repo_dir=Path(app.paths.repo_dir),
+                state_dir=Path(app.paths.state_dir),
+                gh_bin=gh_bin,
+                actor="operator",
+            )
+            _emit(result, as_json=args.as_json)
+            return 0 if result.get("ok") else 1
+        raise CLIError(f"unknown merge-recovery subcommand: {args.mr_cmd}")
+    finally:
+        db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1971,6 +2091,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "watch":
         return _watch_cli(args)
+
+    if args.cmd == "merge-recovery":
+        return _run_merge_recovery(args)
 
     if args.cmd == "deploy":
         if args.dep_cmd == "update":

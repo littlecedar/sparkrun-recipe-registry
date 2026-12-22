@@ -951,10 +951,11 @@ class MergePrTests(unittest.TestCase):
         merge = item.spec["merge"]
         self.assertEqual(merge["state"], "blocked")
         self.assertIn("conflict", merge["blocked_reason"])
-        self.assertEqual(merge["fix_item_id"], "item-merge-fix-pr-1")
+        self.assertEqual(merge["fix_item_id"], "item-merge-fix-pr-1-b1")
         fixes = self._maintenance()
         self.assertEqual(len(fixes), 1)
-        self.assertEqual(fixes[0].title, "Rebase PR #1")
+        self.assertIn("Rebase PR #1", fixes[0].title)
+        self.assertIn("never hand-merge generated ledgers", fixes[0].title)
         self.assertEqual(fixes[0].spec["merge_fix"]["paths"], ["README.md"])
         self.assertTrue(fixes[0].spec["merge_fix"]["output"])
         # The repair lands on the PR's own branch: no second PR to merge.
@@ -1523,8 +1524,9 @@ class MergePrTests(unittest.TestCase):
             "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
         ):
             run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+            first_fix_id = self._item().spec["merge"]["fix_item_id"]
             self.db.transition_item(
-                "item-merge-fix-pr-1",
+                first_fix_id,
                 to_stage=Stage.RETIRED,
                 to_status=ItemStatus.RETIRED,
                 expected_status=ItemStatus.QUEUED,
@@ -1545,17 +1547,15 @@ class MergePrTests(unittest.TestCase):
         merge = self._item().spec["merge"]
         self.assertEqual(merge["state"], "blocked")
         fresh_id = merge["fix_item_id"]
-        self.assertNotEqual(fresh_id, "item-merge-fix-pr-1")
-        self.assertTrue(fresh_id.startswith("item-merge-fix-pr-1-r"))
+        self.assertNotEqual(fresh_id, first_fix_id)
+        self.assertTrue(fresh_id.startswith("item-merge-fix-pr-1-b2"))
         fresh = self.db.get_item(fresh_id)
         self.assertIsNotNone(fresh)
         self.assertIs(fresh.stage, Stage.BACKLOG)
         self.assertIs(fresh.status, ItemStatus.QUEUED)
         self.assertEqual(fresh.spec["merge_fix"]["head_branch"], "autofactory/item-1")
         # The retired card stays retired: the repair is not silently re-run there.
-        self.assertIs(
-            self.db.get_item("item-merge-fix-pr-1").stage, Stage.RETIRED
-        )
+        self.assertIs(self.db.get_item(first_fix_id).stage, Stage.RETIRED)
 
     def test_merge_defers_while_a_repair_card_is_active(self) -> None:
         self.db.create_item(
