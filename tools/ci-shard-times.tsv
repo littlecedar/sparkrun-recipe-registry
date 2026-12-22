@@ -127,6 +127,7 @@ ms	tests	kind	unit
 8779	1	class	tests.test_qwen3_vl_embeddings.TestSparkrunValidation
 110	4	class	tests.test_qwen3_vl_embeddings.TestSymmetryCheck
 113	10	class	tests.test_qwen3_vl_embeddings.TestSyntheticImageSalting
+1442	43	module	tests.test_qwen4_ple_local_mod
 47	15	module	tests.test_qwen4_recipes
 82	12	module	tests.test_qwen4_vllm_ple_mod
 606	7	module	tests.test_qwen_image_launcher_http

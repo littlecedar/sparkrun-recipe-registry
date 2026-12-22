@@ -6,6 +6,7 @@ runtime: vllm
 container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:ed000ba638169f27676fdfe22860a2b1630d2d2c8f13cf867cafd48318b5542c
 min_nodes: 1
 max_nodes: 1
+runtime_cache: true
 
 description: >-
   [probe, not shippable] TP=1 engine-bump A/B arm: the shipped solo
@@ -14,7 +15,9 @@ description: >-
   build to the 2026-11-02 `ed000ba6…` rebuild (nightly-20261102; same vLLM commit
   g8244d1c44, newer base packages). Seven b12x single-node arms passed on this image
   on 2026-12-02, but the TP=2 pair died at rank-1 FlashInfer sampling JIT; this TP=1
-  arm isolates the image from the TP=2 path before the nine shipped pins move.
+  arm isolates the image from the TP=2 path before the nine shipped pins move. PLE
+  table shards are staged node-local by the same stage-qwen38-ple-local mod, so disk
+  mode reads the staged tree rather than BeeGFS.
 metadata:
   model_url: https://huggingface.co/local-inference-lab/Qwen3.8-Flash-Next-NVFP4
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
@@ -26,6 +29,9 @@ metadata:
     Candidate engine, not a shipped pin. Never copy this container line into the nine
     shipped b12x arms on the strength of the 2026-12-02 seven-arm probe alone — the
     TP=2 pair failed on this image and the pin move is gated on this arm's A/B receipt.
+
+mods:
+  - mods/stage-qwen38-ple-local
 
 defaults:
   port: 8000
@@ -40,10 +46,15 @@ defaults:
   max_num_batched_tokens: 4096
   num_speculative_tokens: 4
   gpu_memory_utilization: 0.8
+  served_model_dir: /cache/runtime/qwen38-ple-local
+  # Never {model}: sparkrun rebinds it to the prepared snapshot path (BeeGFS), so the served id
+  # would be that path. This literal + --revision {model_revision} are the identity tokens.
+  served_model_name: local-inference-lab/Qwen3.8-Flash-Next-NVFP4
 
 env:
-  # Load-bearing for TP=1: VLLM_PLE_TABLE_MEMORY=disk keeps the ~47.7 GiB FP8 PLE n-gram table off
-  # the device (mmap/pread per step); the rest of the server config is the TP=2 shape at --tp 1.
+  # Load-bearing for TP=1: VLLM_PLE_TABLE_MEMORY=disk keeps the 28.8 GB PLE n-gram table
+  # off the device (mmap/pread per step from the mod-staged node-local tree, not the
+  # BeeGFS snapshot); the rest of the server config is the TP=2 shape at --tp 1.
   VLLM_PLE_TABLE_MEMORY: "disk"
   SAFETENSORS_FAST_GPU: "1"
   VLLM_WORKER_MULTIPROC_METHOD: "spawn"
@@ -56,7 +67,9 @@ env:
   VLLM_B12X_MOE_FP4_LAYER_MAX_INPUT_SCALE: "w13"
 
 command: >
-  vllm serve {model}
+  vllm serve {served_model_dir}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
   --host {host}
   --port {port}
   --tensor-parallel-size {tensor_parallel}

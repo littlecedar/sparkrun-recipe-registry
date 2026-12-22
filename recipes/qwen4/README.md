@@ -173,10 +173,12 @@ balanced base (pool 112 / cap 24).
 
 | | |
 |:--|:--|
-| Recipe | `qwen3.8-flash-next-nvfp4-solo-vllm-b12x.yaml` |
+| Recipe | `qwen3.8-flash-next-nvfp4-solo-vllm-b12x.yaml` (probe sibling `zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml` carries the same mod, defaults, env and command) |
 | Engine | vLLM — `ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a53…` (**digest-pinned 2026-10-16**; the earlier note here said the b12x build published no digest-pinnable alias — that was wrong: the tag is a single-platform manifest whose digest resolves, verified by `docker manifest inspect <ref>@<digest>` and by matching the manifest's config digest to the container's image ID. The relay-imported image carries no `RepoDigests`, which is why `docker images --digests` showed `<none>` and the digest had to come from `docker buildx imagetools inspect`) |
 | Model | [`local-inference-lab/Qwen3.8-Flash-Next-NVFP4`](https://huggingface.co/local-inference-lab/Qwen3.8-Flash-Next-NVFP4) — same checkpoint as the TP=2 recipe |
-| Checkpoint pin | `model_revision: 6c01ac378d22f6652c9f392c87700496eca8e5dc` — the `main` SHA on 2026-10-18, uploaded 2026-10-06, i.e. the step-5500 QAD hybrid export. Sparkrun downloads by SHA and rebinds `{model}` to `…/snapshots/6c01ac37…` (the launch's `_prepared_model_path`), so nothing resolves through `refs/`; `command:` still passes no `--revision` |
+| Checkpoint pin | `model_revision: 6c01ac378d22f6652c9f392c87700496eca8e5dc` — the `main` SHA on 2026-10-18, uploaded 2026-10-06, i.e. the step-5500 QAD hybrid export. Sparkrun downloads by SHA and rebinds `{model}` to `…/snapshots/6c01ac37…` (the launch's `_prepared_model_path`), so nothing resolves through `refs/`; `command:` serves `{served_model_dir}` with `--served-model-name {served_model_name}` and `--revision {model_revision}` |
+| Mods | `mods/stage-qwen38-ple-local` + `runtime_cache: true` — stages the 16 PLE table shards (28.80 GB / 26.82 GiB) into the node-local `/cache/runtime/qwen38-ple-local` symlink farm, with real files only for those shards; fails closed on overlay/network cache, incomplete snapshot coverage, short copy, size mismatch or insufficient space |
+| Command shape | `vllm serve {served_model_dir} --served-model-name {served_model_name} --revision {model_revision}` — never `{model}`, which sparkrun rebinds to the prepared BeeGFS snapshot path |
 | Nodes | 1 (TP=1, `max_nodes: 1`) |
 | Context | 262,144 tokens (`max_model_len`) |
 | Spec decode | MTP — `num_speculative_tokens: 4` |
@@ -184,14 +186,38 @@ balanced base (pool 112 / cap 24).
 | Tags / vision | `lcg_favorite` — no `vision` tag; metadata describes the text TP=1 route |
 | Decode ladder (2026-10-18) | **C1 34.04 ± 2.84 · C2 55.49 ± 1.88 · C5 64.61 ± 1.92 · C10 62.04 ± 1.00 t/s** @ d0, pp 2048, tg 128, n=5, decode rows read from the `--output` file — `bench_6b35f675861a`, receipt `~/benchmarks/ladders-solo-20261018/qwen4-solo-ladder.yaml` |
 | Decode ladder (2026-11-03) | **C1 8.98 ± 1.58 · C2 8.34 ± 0.80 · C5 3.66 ± 0.09 · C10 2.41 ± 0.05 t/s** @ d0, pp 2048, tg 128, n=5 — campaign re-measure (tp12). The fall is a **prefill regression, not a batching curve**: the same 2048-token prefill reads **pp 34.0 / 32.2 / 35.8 / 30.5 t/s** and **ttfr 60.5 / 127.0 / 262.3 / 442.2 s** against **pp 1864.9 / 1896.0 / 2059.1 / 1150.6 t/s** and **ttfr 1.1 / 2.1 / 4.4 / 8.5 s** in the 2026-10-18 ladder above — same image digest `cf5a2a53…`, same checkpoint `6c01ac37…`, same rung shape (`runs/000_d0_c1.json` … `003_d0_c10.json` vs `~/benchmarks/ladders-solo-20261018/qwen4-solo-ladder.json`). The prefill step is blocked in the **PLE disk-table read**: `serve-solo.log` carries 40 `spent 62 s in one engine step without finishing; the engine is blocked, not idle` warnings, 36 of them stacked `b12x_ple.prepare_disk` → `_disk.py:78` → `disk_table.py:361 _read_staged` → `ple_reader_run`, **2,494 s of the 6,499 s ladder** — so a queued stream waits 36–66 s for its first token (ttfr 60.5 → 442.2 s across c1 → c10) and per-prompt wall is flat (94 / 79 / 69 / 70 s, rung wall 470.7 / 789.0 / 1720.1 / 3519.4 s ÷ 5 runs ÷ concurrency, `ladder.log`): no batching gain. The **backing store is what changed**: on 2026-10-18 the launch distributed the model to the node (`Distributing model … to 1 host(s)`, `qwen4-solo-bench.log:61`), whereas `WOPR` now runs `distribution.model.enabled: false` + `skip_fan_out: true` (no model line in tonight's `launch.log`) and the host path behind `/cache/huggingface` became a BeeGFS mount on 2026-10-24. Measured on `.30`, O_DIRECT 4 KiB random reads: **851 reads/s at depth 1 and 18,512 at depth 64 on the pool vs 4,559 / 74,986 on node-local ext4** — a 4–5× per-op penalty, which alone would cost single-digit seconds, so the 55× collapse also requires the reader to lose its `queue_depth: 64` on BeeGFS: a ~60k-read prefill (≈30 per token) would take ~71 s at the measured depth-1 rate and ~0.8 s at the local depth-64 rate, matching both receipts. Ruled out: recipe drift (no `defaults:`/`env:`/`command:` change since `b54eab9`, 2026-10-10), PLE mode (`VLLM_PLE_TABLE_MEMORY=disk` translates to `io_uring`, which is also the bf16 default, and the image's `disk_table.py` stages via **O_DIRECT**, so page-cache warming cannot help), the queue (`Running: 8 / Waiting: 7` only at the c10 peak while KV peaked 48.9 % of its 799,473-token pool ≈ 2× spare — vLLM's `3.05x` line is capacity over the 262,144 max context, a different predicate; c2 falls with `Waiting: 0`), and `kho=off` (fleet-wide 2026-10-24, but it only changes CMA pageblock composition for CUDA host allocations and NCCL registration, not block-layer read latency). Fix is a decision: a node-local table copy restores the 2026-10-18 rate by arithmetic (~0.8 s prefill at the measured local depth-64 rate); a cached PLE mode (`ram`/`shared`) removes the I/O but its 26.8 GiB of `ple_embedding.ngram_embedding.shard_*.weight` (17 shards, checkpoint index + safetensors headers) does not fit the ~24 GiB left beside 83.8 GiB weights and 13.5 GiB KV. Open measurement: the reader's effective io_uring depth on BeeGFS is inferred from that arithmetic, not instrumented — an `io_uring` iodepth sweep on the table file (`fio` absent on the node) or a node-local control boot settles it. Standard suite 100/100 (15/15, TEB 2.6.0; deployability 72, responsiveness 8); receipt `~/benchmarks/tp12-20261103/qwen3.8-flash-next-nvfp4-solo-vllm-b12x/` (`ladder.json`, `house.json`) |
+| Decode ladder (post-staging) | **Update this row after the node-local PLE staging verification lands (recipe changed 2026-12-21); no post-staging measurement exists yet.** Bar: recover the 2026-10-18 node-local control (`pp 1864.9 / 1896.0 / 2059.1 / 1150.6 t/s`, `ttfr 1.1 / 2.1 / 4.4 / 8.5 s`) and clear the 2026-11-03 BeeGFS collapse (`pp 34.0 / 32.2 / 35.8 / 30.5 t/s`, `ttfr 60.5 / 127.0 / 262.3 / 442.2 s`) with zero engine-step stall warnings |
 | Suite (same boot) | eval-suite `ok`: contract ok (`max_model_len=262144`, ready, `finish=stop`) · house 19/19 + 18/18 · needle 3/3 at 32k, 128k, 262k · hard ARC 95.5 % (n=200) / GSM8K 94.5 % (n=200) — `qwen4-solo-suite/` in the same receipt |
 | License | Qwen Community License 1.0 (`qwen-community-1.0`) |
 
-**The PLE knob.** The ~47.7 GiB FP8 PLE n-gram table — not weights + KV — is the component that does
-not fit one Spark's unified pool, so this recipe keeps it **off the device** with
-`env: VLLM_PLE_TABLE_MEMORY=disk` (mmap/pread per step); the rest of the server config is the TP=2
-shape at `--tp 1`. SGLang's equivalent route (`--ple-offload-embedding --ple-offload-backend file`)
-is archived.
+**The PLE knob.** The PLE n-gram table is 16 NVFP4 table shards — 128 PLE shards = 256 index keys
+(128 `shard_<0..127>.weight` + 128 `weight_scale`), **28.80 GB = 26.82 GiB** on disk —
+`model-00026-of-00041.safetensors` through `model-00041-of-00041.safetensors`; `model-00026` also
+carries three small PLE header tensors. (The `47.7 GiB` figure in earlier prose is the dense FP8
+equivalent for an FP8 PLE export, not this checkpoint's mapped-host allocation.) The table — not
+weights + KV — is the component that does not fit one Spark's unified pool, so this recipe keeps it
+**off the device** with `env: VLLM_PLE_TABLE_MEMORY=disk` (io_uring / O_DIRECT random reads per
+engine step) and the rest of the server config is the TP=2 shape at `--tp 1`. SGLang's equivalent
+route (`--ple-offload-embedding --ple-offload-backend file`) is archived.
+
+**Node-local PLE staging (2026-12-21).** `mods/stage-qwen38-ple-local` copies only those 16 table
+shards into `/cache/runtime/qwen38-ple-local` (**28.80 GB cache footprint per serving node**) and
+symlinks every other snapshot file (config, tokenizer, index, the 25 dense weight shards) from the
+read-only HF cache; `command:` serves `vllm serve {served_model_dir} --served-model-name
+{served_model_name} --revision {model_revision}`. The mod fails closed unless `/cache/runtime` is
+sparkrun's runtime-cache bind mount on a local filesystem and the snapshot/index passes the full
+128-shard coverage gate; copies are `<file>.partial` + size check + atomic rename, stamped outside
+the tree, with a total + 10 % free-space check before copying. This removes BeeGFS from the per-step
+read path — the only changed variable between the 2026-10-18 local control and the 2026-11-03
+ladder below. Measured in `~/benchmarks/ple-depth-20261107/RESULTS.md` (pinned image, same io_uring
+ring shape, 4 KiB O_DIRECT random reads): BeeGFS 696–986 reads/s at depth 1 and 103,071–110,863/s
+(403–433 MiB/s) at depth 64; local NVMe 4,561/s at depth 1 and 839,609/s (3,280 MiB/s) at depth 64.
+The engine's observed ~1k reads/s behaves like depth-1 serialisation even though `queue_depth=64`;
+the open suspicion is the Python transaction/RLock plus `_ids_ready.synchronize()` before each
+`ple_reader_run`, not raw pool depth. If node-local staging still misses the prefill bar, instrument
+`DiskRowCache.stats()` and patch/bump the b12x reader while keeping TP=1 + 262k — the chosen
+fallback, not `ram`/`shared` at reduced context. The same mod and command shape apply to the probe
+sibling `zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml`.
 
 **Couplings.** `max_num_seqs` stays at 8 because with MTP k=4 the GDN mamba state pool binds
 concurrency (the eugr solo cell ships 8 too). `CUTE_DSL_ARCH` is omitted — the platform tier already
@@ -201,6 +227,14 @@ publishes `sm_121a` for vLLM on DGX Spark.
 serve log shows `Running: 8 reqs, Waiting: 2 reqs` — not because the pool is short: the engine
 granted `14.48 GiB` of KV = `770,455` tokens = `2.94x` at 262,144. The boot was cold, TTR 784.6 s
 port-open (`init engine … 689.80 s` under b12x autotune).
+
+**Memory and the disk-mode choice (run `run-74f072b29150`).** Serve log: `Model loading took
+73.75 GiB`; `Available KV cache memory: 14.38 GiB` = 765,075 tokens (2.92× at 262,144); startup
+device free 113.98/121.69 GiB; consumed 80.21 GiB; activation 1.99 GiB + graph 0.36 GiB. The ~24 GiB
+free does not leave room for the extra 26.82 GiB mapped-host `ram`/`shared` table plus safe headroom,
+so TP=1 + 262k stays on `VLLM_PLE_TABLE_MEMORY=disk` with the node-local staged tree; the 2026-10-18
+ladder row above is the node-local control on the same image and checkpoint, and the post-staging
+row stays marked for update after hardware verification.
 
 ## TP=1 — llama.cpp GGUF viability arm (1 node)
 
