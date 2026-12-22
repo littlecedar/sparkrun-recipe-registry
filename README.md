@@ -77,7 +77,7 @@ Flags live in `metadata.tags:`.
 Lane doc: [`recipes/ds4/README.md`](recipes/ds4/README.md).
 
 Aneda recipes need the registry's runtime plugin: [install and enable it](recipes/ds4/ANEDA-PLUGIN-INSTALL.md).
-The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [install and enable it](recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md). Architecture, compatibility patches, and provenance: [LITTLECEDAR-HYPERFLARE-GLP.md](recipes/ds4/LITTLECEDAR-HYPERFLARE-GLP.md).
+The Flare weightless recipes need the registry's `flare-glp` runtime plugin: [install and enable it](recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md). Architecture, compatibility patches, and provenance: [LITTLECEDAR-HYPERFLARE-GLP.md](recipes/ds4/LITTLECEDAR-HYPERFLARE-GLP.md).
 
 | Recipe                                       | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |  Size |  Mem% | TP | Model Cards                                                      |
 |:---------------------------------------------|:------|-------:|-------:|-------:|--------:|------:|------:|---:|:-----------------------------------------------------------------|
@@ -92,6 +92,18 @@ The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [in
 * _Ladder cells are d0 / pp 2048 / tg 128, n=5. `*`: the picom, aneda and Flare Size is the served footprint per rank (weights + Engram cache), not the checkpoint; their `Mem%` is `—` because the engine reports no budget, and the tensorfold `84%*` is the engine's allocator ceiling, not a util._
 * _Aneda and OEA cells are the 2026-11-23/24 5-run ladders; the measured builds and runs are in [`recipes/ds4/README.md`](recipes/ds4/README.md). The picom endpoint is keyless by default (`PICOM_AUTH=0`), and `PICOM_MAX_TOKENS=262144` is a reply's default and hard ceiling._
 * _The Flare weightless row's ladder is the 2026-12-19 t28 warm/preheated 1 GiB-cache c10 screen on the unsteered name; the default `-weightless` recipe sets 16 GiB row cache, `kv_cache_limit: 8388608` and `max_num_seqs: 16` for desktop-full hosts, while `-debloat-safe` keeps 20 GiB and `kv_cache_limit: 10485760`; neither has a decode ladder yet. The Size cells are the ~78.7 GiB loaded weights plus the Engram row cache shown in each row; the deterministic profiling evidence is in [`recipes/ds4/FLARE-ENGRAM-CACHE-PROFILE.md`](recipes/ds4/FLARE-ENGRAM-CACHE-PROFILE.md)._
+
+## Mistral 5
+
+Lane doc: [`recipes/mistral/README.md`](recipes/mistral/README.md).
+
+The Flare weightless recipes need the registry's `flare-glp` runtime plugin: [install and enable it](recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md).
+
+| Recipe                                        | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                  Size | Mem% | TP | Model Cards                                          |
+|:----------------------------------------------|:------|-------:|-------:|-------:|--------:|----------------------:|-----:|---:|:-----------------------------------------------------|
+| nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless | 🚚👀🧠🦾🔧📜 | — | — | — | — | 61.3GiB + 43.2GiB KV\* | —\* | 1 | [Model][mistralai/NemoChonk-Nano-95B-A7B-Preview] |
+
+* _The Mistral 5 arm is the 2026-12-22 local GB10 boot + protocol smoke on one node: TTR 14.8 s, both served names healthy, `steering_scale` range `[0.0, 1.0]`, and the lane verifier 6/6 (chat, SSE, responses, WebSocket). No decode ladder has been run yet. The Size cell is Flare's reported 61.25 GiB loaded footprint plus the 43.26 GiB KV cache budget planned under `memory_limit: "-12GiB"` (112,000 KV pages / 7,168,000 tokens, 10.1 GiB MemAvailable after allocation). `📜` marks the Mistral 5 Ecosystem Open-Weight License and the gated GLP vector repository._
 
 ## Ornith 1.5
 
@@ -355,6 +367,7 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [Myric/Kolibri-1-APEX-GGUF]: https://huggingface.co/Myric/Kolibri-1-APEX-GGUF
 [deepseek-ai/DeepSeek-V4.1-Flash-1017]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017
 [deepseek-ai/DeepSeek-V4.1-Flash-1214]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214
+[mistralai/NemoChonk-Nano-95B-A7B-Preview]: https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview
 [orcarouter/Qwen3.8-27B-Uncensored-NVFP4]: https://huggingface.co/orcarouter/Qwen3.8-27B-Uncensored-NVFP4
 [orcarouter/OrcaCyber-Nano-1.0]: https://huggingface.co/orcarouter/OrcaCyber-Nano-1.0
 [poolside/Laguna-XS-2.1-NVFP4]: https://huggingface.co/poolside/Laguna-XS-2.1-NVFP4

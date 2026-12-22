@@ -49,6 +49,10 @@
     "attic": 5,
     "shipped": 19
    },
+   "mistral": {
+    "attic": 0,
+    "shipped": 1
+   },
    "ornith": {
     "attic": 14,
     "shipped": 4
@@ -68,12 +72,12 @@
   },
   "by_status": {
    "attic": 198,
-   "shipped": 103
+   "shipped": 104
   }
  },
  "counts": {
-  "families": 151,
-  "recipes": 301
+  "families": 152,
+  "recipes": 302
  },
  "families": [
   {
@@ -1604,6 +1608,21 @@
    "shipped_path": "recipes/explore/muse-glimmer-30b-q4km-thinking-tools-llamacpp.yaml",
    "sizes": [
     "29.78B"
+   ]
+  },
+  {
+   "attic": 0,
+   "family": "nemochonk-nano-preview",
+   "quants": [
+    "mxfp4"
+   ],
+   "runtimes": [
+    "flare-glp"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/mistral/nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless.yaml",
+   "sizes": [
+    "95.2B"
    ]
   },
   {
@@ -4628,6 +4647,36 @@
     "denoising",
     "streaming",
     "draft"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:7ff328486464e04cc204b8f432c9a67d73dc6091c927eb29fbf6bd1493d98342",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "nemochonk-nano-preview",
+   "kv_dtype": "fp8",
+   "lane": "mistral",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+   "model_dtype": "mxfp4",
+   "model_params": "95.2B",
+   "model_revision": "734979ee6f2e51b194a223139ce58b00f7a6dde2",
+   "path": "recipes/mistral/nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless.yaml",
+   "quant": "mxfp4",
+   "runtime": "flare-glp",
+   "served": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+   "status": "shipped",
+   "tags": [
+    "mistral",
+    "reasoning",
+    "agent",
+    "vision",
+    "tools",
+    "large_context",
+    "license"
    ]
   },
   {
@@ -10352,6 +10401,6 @@
    ]
   }
  ],
- "source_commit": "5fd021c1eb0ade1241a245fbb1f6afd40bb9c20f",
+ "source_commit": "13a018065c446e9b2bb051a65b725d5834f93c9f",
  "version": 1
 }

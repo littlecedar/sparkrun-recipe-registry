@@ -1,0 +1,82 @@
+recipe_version: "2"
+model: mistralai/NemoChonk-Nano-95B-A7B-Preview
+model_revision: 734979ee6f2e51b194a223139ce58b00f7a6dde2
+flare_glp:
+  source:
+    repository: littlecedar/NemoChonk-Nano-95B-A7B-Preview-FLARE-Weightless
+    revision: 4644d25c275a354b6a62c058da2d8fe4d4676fa2
+    publisher_namespace: littlecedar
+    publisher_public_key: cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce
+    publisher_name: Little Cedar Group
+runtime: flare-glp
+executor: flare-glp-docker
+container: ghcr.io/littlecedar/littlecedar-flare@sha256:7ff328486464e04cc204b8f432c9a67d73dc6091c927eb29fbf6bd1493d98342
+distribution_config:
+  models:
+    entries:
+      # Published TP=1 GLP core and steering vector; the top-level model is
+      # the runtime-cache leaf, not the served weights.
+      - name: littlecedar/NemoChonk-Nano-95B-A7B-Preview-FLARE-Weightless
+        revision: 4644d25c275a354b6a62c058da2d8fe4d4676fa2
+      - name: msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP
+        revision: d4f290d2675b34bb43628e1ca04dcb85c96e5ba3
+min_nodes: 1
+max_nodes: 1
+description: >-
+  NemoChonk-Nano-95B-A7B-Preview on one DGX Spark (GB10, SM121) served by the
+  registry's `flare-glp` runtime plugin (stock Hyperflare `flare` behind the
+  Rust `flare-glp-proxy` model-alias proxy), exposing stock
+  `mistralai/NemoChonk-Nano-95B-A7B-Preview` (`steering_scale=0.0`) and
+  GLP-steered `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless`
+  (`steering_scale=1.0`, GLP v3 learned-read vector, layers 10-36) from one
+  loaded TP=1 runtime core with automatic PrefixHistory cache isolation.
+metadata:
+  model_url: https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "95.2B"
+  model_dtype: mxfp4
+  model_mtp_dtype: mxfp4
+  model_vram: 65.8
+  kv_dtype: fp8
+  tags: mistral, reasoning, agent, vision, tools, large_context, license
+mods:
+  - "mods/flare-glp-launcher"
+  - "mods/glp-vector-stage"
+executor_config:
+  entrypoint: ""
+  network: host
+  cap_add:
+    - IPC_LOCK
+  ulimit:
+    - memlock=-1:-1
+    - nofile=65535:65535
+env:
+  FLARE_NODE_RANK: "{launch.node_rank}"
+  FLARE_NODE_HOST: "{launch.node_host}"
+  FLARE_AUTH: "0"
+  GLP_REPO: msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP
+  GLP_REVISION: d4f290d2675b34bb43628e1ca04dcb85c96e5ba3
+  GLP_FILE: nemochonk-read-rank3-v3.gguf
+  GLP_SHA256: 0eb2f33e75ccbcf72ab8db7cb96794217598edbb7c18748ceadf2e31b9e03337
+defaults:
+  tensor_parallel: 1
+  max_model_len: 1048576
+  port: 8000
+  host: 0.0.0.0
+  internal_host: 127.0.0.1
+  internal_port: 18000
+  offline: true
+  no_advertise: true
+  max_num_seqs: 8
+  memory_limit: "-12GiB"
+  served_model_name: mistralai/NemoChonk-Nano-95B-A7B-Preview
+  steered_model_name: mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless
+  steered_alpha: 1.0
+  steering_param: steering_scale
+  allow_alpha_override: true
+  max_body_bytes: 134217728
+  proxy_startup_timeout: 180s
+readiness:
+  inference: false
+  port_timeout_s: 600
+  health_timeout_s: 300

@@ -1,14 +1,18 @@
 # glp-vector-stage
 
-Pre-exec staging for the GLP-steered ("weightless") arms: the 1017 Aneda pair
-([`deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml`](../../deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml),
-[`deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml`](../../deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml)),
+Shared pre-exec staging for the GLP-steered ("weightless") arms in the ds4 and
+mistral lanes: the 1017 Aneda pair
+([`deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml`](../../recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml),
+[`deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml`](../../recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml)),
 the archived 1017 vLLM weightless recipe
-([`attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml`](../../../../attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml)),
-the 1214 Flare weightless recipe
-([`deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](../../deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml)),
-and the archived 1214 SGLang weightless arm
-([`attic/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`](../../../../attic/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml)).
+([`attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml`](../../attic/ds4/zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml)),
+the 1214 Flare weightless recipes
+([`deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`](../../recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml),
+[`deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe.yaml`](../../recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe.yaml)),
+the archived 1214 SGLang weightless arm
+([`attic/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`](../../attic/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml)),
+and the Mistral 5 NemoChonk Nano TP=1 arm
+([`nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless.yaml`](../../recipes/mistral/nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless.yaml)).
 
 The steering artifact is a GLP (GGUF Layer Projection) control vector: per-layer unit
 directions, fp32, no weights. The engine projects it out of a request's residual stream
@@ -18,7 +22,10 @@ defaults are the shipped 1017 vector
 [msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5][vector]
 (MIT, access-gated) at `b16335ab`, sha256 `24e97d41…442e`, 27 layers, α 3.5. The 1214
 recipes pin [msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40][vector-1214] at
-`6f87d6a0`, sha256 `8361f1d18…`, α 1.0 over layers 1–30.
+`6f87d6a0`, sha256 `8361f1d18…`, α 1.0 over layers 1–30. The Mistral 5 recipe pins
+[msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP][vector-mistral] at
+`d4f290d2`, sha256 `0eb2f33e…`, rank-3 orthonormal directions over layers 10–36 of 40
+fused blocks, α 1.0.
 
 ## What it does
 
@@ -64,3 +71,4 @@ entry are the same staging path.
 
 [vector]: https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5
 [vector-1214]: https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
+[vector-mistral]: https://huggingface.co/msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP

@@ -3051,7 +3051,7 @@ declarations and lane docs. The standing rule is in `AGENTS.md` §Recipes and
 no dual-name evidence exists yet.
 
 **The gated vector.** The file rides the checkpoint's distribution path as a second
-`distribution_config.models.entries` entry, and the lane mod `mods/glp-vector-stage` resolves
+`distribution_config.models.entries` entry, and the shared mod `mods/glp-vector-stage` resolves
 it in each node's hub cache, checks its sha256 and stages it at `/cache/runtime/glp/vector.gguf`
 — a missing file or a wrong digest fails the launch before the weights load, rather than
 serving the stock model under the steered name. The repository is access-gated; the gate was
