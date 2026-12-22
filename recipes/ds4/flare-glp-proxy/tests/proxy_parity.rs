@@ -2239,7 +2239,10 @@ async fn test_request_log_no_body_query_or_sensitive_header_leakage() {
         "COOKIE_SECRET",
         "CUSTOM_SECRET",
     ] {
-        assert!(!logs.contains(secret), "leaked {secret}: {logs}");
+        assert!(
+            !logs.contains(secret),
+            "a sensitive value leaked into the request log"
+        );
     }
     for header in ["authorization", "x-api-key", "cookie", "x-custom"] {
         assert!(!logs.contains(header), "leaked header {header}: {logs}");
