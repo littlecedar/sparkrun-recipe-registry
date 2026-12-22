@@ -9,7 +9,9 @@ syntax.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -21,6 +23,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_PATH = REPO_ROOT / "plugins" / "flare_glp_runtime.py"
@@ -258,6 +261,7 @@ class RuntimeDeclarationTests(unittest.TestCase):
             "prestaged",
             "internal_port",
             "max_model_len",
+            "request_log",
         ):
             self.assertIn(key, keys)
 
@@ -505,6 +509,163 @@ class GlpCommandTests(unittest.TestCase):
         self.assertEqual(flag_value(proxy, "--max-body-bytes"), "1024")
         self.assertEqual(flag_value(proxy, "--startup-timeout"), "30s")
         self.assertEqual(flag_value(proxy, "--param-name"), "custom_scale")
+
+
+class RequestLogProxyFlagTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = PLUGIN.FlareGlpRuntime()
+
+    def test_request_log_default_true_and_false_opt_out(self):
+        with mock.patch.object(PLUGIN, "_sparkrun_proxy_trusted_ips", return_value=[]):
+            recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
+            _, _, glp = self.runtime._validated_config(recipe)
+            self.assertTrue(glp["request_log"])
+            _, _, _, proxy = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertNotIn("--no-request-log", proxy)
+            self.assertNotIn("--trusted-proxies", proxy)
+
+            explicit = FakeRecipe(defaults=glp_defaults(request_log=True), mode="cluster")
+            _, _, _, proxy = parsed_supervisor(
+                self.runtime.generate_node_command(explicit, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertNotIn("--no-request-log", proxy)
+
+            disabled = FakeRecipe(defaults=glp_defaults(request_log=False), mode="cluster")
+            _, _, glp = self.runtime._validated_config(disabled)
+            self.assertFalse(glp["request_log"])
+            _, _, _, proxy = parsed_supervisor(
+                self.runtime.generate_node_command(disabled, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertIn("--no-request-log", proxy)
+
+        for bad in ("false", 0, 1, []):
+            recipe = FakeRecipe(defaults=glp_defaults(request_log=bad), mode="cluster")
+            with self.assertRaisesRegex(ValueError, "request_log must be a boolean"):
+                self.runtime._validated_config(recipe)
+        defaults = glp_defaults(request_log=False)
+        defaults.pop("steered_model_name")
+        with self.assertRaisesRegex(ValueError, "steered_model_name is required"):
+            self.runtime._validated_config(FakeRecipe(defaults=defaults, mode="cluster"))
+
+    def test_trusted_proxies_auto_detected_only_when_proxy_runs(self):
+        recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
+        hosts = ["192.0.2.31", "192.0.2.32", "192.0.2.33", "192.0.2.34"]
+        with (
+            mock.patch.object(PLUGIN, "_sparkrun_proxy_running", return_value=True),
+            mock.patch.object(PLUGIN, "_local_ip_for", return_value="192.0.2.10") as local_ip,
+        ):
+            _, _, _, proxy = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0, hosts=hosts)
+            )
+            self.assertEqual(flag_value(proxy, "--trusted-proxies"), "192.0.2.10")
+            local_ip.assert_called_with("192.0.2.31")
+
+            local_ip.reset_mock()
+            _, _, _, worker_proxy = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 1, hosts=hosts)
+            )
+            self.assertEqual(worker_proxy, [])
+            local_ip.assert_not_called()
+
+            local_ip.reset_mock()
+            _, _, _, head_ip_proxy = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertEqual(flag_value(head_ip_proxy, "--trusted-proxies"), "192.0.2.10")
+            local_ip.assert_called_with("192.0.2.1")
+
+            runtime = PLUGIN.FlareGlpRuntime()
+            solo_recipe = FakeRecipe(
+                defaults=glp_defaults(tensor_parallel=1, roce_switch_only=False),
+                mode="solo",
+            )
+            runtime.prepare(solo_recipe, ["192.0.2.40"])
+            local_ip.reset_mock()
+            _, _, _, solo_proxy = parsed_supervisor(runtime.generate_command(solo_recipe, {}, False))
+            self.assertEqual(flag_value(solo_proxy, "--trusted-proxies"), "192.0.2.10")
+            local_ip.assert_called_with("192.0.2.40")
+
+        with mock.patch.object(PLUGIN, "_sparkrun_proxy_running", return_value=False):
+            _, _, _, proxy = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertNotIn("--trusted-proxies", proxy)
+            self.assertEqual(PLUGIN._sparkrun_proxy_trusted_ips("192.0.2.31"), [])
+
+    def test_trusted_proxies_fallback_to_local_ips_and_warning(self):
+        with (
+            mock.patch.object(PLUGIN, "_sparkrun_proxy_running", return_value=True),
+            mock.patch.object(PLUGIN, "_local_ip_for", return_value=None),
+            mock.patch.object(PLUGIN, "_get_local_ips", return_value=["192.0.2.10", "192.0.2.11"]),
+        ):
+            self.assertEqual(
+                PLUGIN._sparkrun_proxy_trusted_ips("192.0.2.31"),
+                ["192.0.2.10", "192.0.2.11"],
+            )
+            self.assertEqual(PLUGIN._sparkrun_proxy_trusted_ips(None), ["192.0.2.10", "192.0.2.11"])
+        with (
+            mock.patch.object(PLUGIN, "_sparkrun_proxy_running", return_value=True),
+            mock.patch.object(PLUGIN, "_local_ip_for", return_value=None),
+            mock.patch.object(PLUGIN, "_get_local_ips", return_value=[]),
+        ):
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.assertEqual(PLUGIN._sparkrun_proxy_trusted_ips(None), [])
+            self.assertIn("omitting --trusted-proxies", stderr.getvalue())
+        self.assertEqual(PLUGIN._normalize_ip("::ffff:192.0.2.10"), "192.0.2.10")
+        self.assertEqual(PLUGIN._normalize_ip("fe80::1%eth0"), "fe80::1")
+        self.assertIsNone(PLUGIN._normalize_ip("not-an-ip"))
+
+    def test_proxy_state_fallback_checks_profile_pid_and_identity(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertFalse(PLUGIN._proxy_state_running(td, "sparkrun"))
+            state_dir = Path(td) / "proxy"
+            state_dir.mkdir()
+            state = state_dir / "state.yaml"
+            state.write_text("pid: 999999999\ndistribution: sparkrun\n", encoding="utf-8")
+            self.assertFalse(PLUGIN._proxy_state_running(td, "sparkrun"))
+            state.write_text(f"pid: {os.getpid()}\ndistribution: other-app\n", encoding="utf-8")
+            self.assertFalse(PLUGIN._proxy_state_running(td, "sparkrun"))
+            state.write_text(f"pid: {os.getpid()}\ndistribution: sparkrun\n", encoding="utf-8")
+            self.assertTrue(PLUGIN._proxy_state_running(td, "sparkrun"))
+            state.write_text(
+                f"pid: {os.getpid()}\ndistribution: sparkrun\nprocess:\n  pid: {os.getpid() + 1}\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(PLUGIN._proxy_state_running(td, "sparkrun"))
+            if Path(f"/proc/{os.getpid()}/stat").exists():
+                fields = Path(f"/proc/{os.getpid()}/stat").read_text().rsplit(")", 1)[1].split()
+                state.write_text(
+                    f"pid: {os.getpid()}\ndistribution: sparkrun\nprocess:\n"
+                    f"  pid: {os.getpid()}\n  created: 1\n  boot: {Path('/proc/sys/kernel/random/boot_id').read_text().strip()}\n",
+                    encoding="utf-8",
+                )
+                self.assertFalse(PLUGIN._proxy_state_running(td, "sparkrun"))
+                state.write_text(
+                    f"pid: {os.getpid()}\ndistribution: sparkrun\nprocess:\n"
+                    f"  pid: {os.getpid()}\n  created: {fields[19]}\n  boot: {Path('/proc/sys/kernel/random/boot_id').read_text().strip()}\n",
+                    encoding="utf-8",
+                )
+                self.assertTrue(PLUGIN._proxy_state_running(td, "sparkrun"))
+
+    def test_sparkrun_proxy_running_uses_supervisor_then_state_fallback(self):
+        with mock.patch.object(PLUGIN, "_gateway_supervisor_running", return_value=True) as supervisor:
+            self.assertTrue(PLUGIN._sparkrun_proxy_running())
+            supervisor.assert_called_once_with()
+        with (
+            mock.patch.object(PLUGIN, "_gateway_supervisor_running", side_effect=RuntimeError("no plugin")),
+            mock.patch.object(PLUGIN, "_resolve_proxy_cache_dir", return_value=Path("/tmp/nonexistent-sparkrun")),
+            mock.patch.object(PLUGIN, "_proxy_state_running", return_value=True) as state,
+        ):
+            self.assertTrue(PLUGIN._sparkrun_proxy_running())
+            state.assert_called_once()
+        with (
+            mock.patch.object(PLUGIN, "_gateway_supervisor_running", side_effect=RuntimeError("no plugin")),
+            mock.patch.object(PLUGIN, "_resolve_proxy_cache_dir", side_effect=RuntimeError("no cache")),
+        ):
+            self.assertFalse(PLUGIN._sparkrun_proxy_running())
 
 
 class ConfigValidationTests(unittest.TestCase):
