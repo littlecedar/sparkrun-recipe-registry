@@ -1,6 +1,8 @@
 recipe_version: "2"
-# CONTROL ARM, `zz-` and AUTHORED 2026-11-07, not booted. It is the fine-tune baseline for this
-# lane's LFM3 instruct pair: same tokenizer, same conv+attention body, no instruction training.
+# CONTROL ARM, `zz-`, AUTHORED 2026-11-07. It is the fine-tune baseline for this lane's LFM3
+# instruct pair: same tokenizer, same conv+attention body, no instruction training. The 2026-11-07
+# cells came from an earlier local conversion; the pinned public mirror's confirming second boot is
+# the verification gate for this arm.
 # Base weights have no first-party chat template, and the public mirror's embedded template (if any)
 # is never exposed: the arm serves RAW COMPLETIONS ONLY (/v1/completions): no `--jinja`, no chat
 # template, no house battery and no tool suite — those instruments address /v1/chat/completions and
