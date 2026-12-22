@@ -803,3 +803,27 @@ the first forward, 5.17.0 fails at config load).
 **Pin moved 2026-12-12 (Omni recipe).** The `upstream-b80ec40-20261210` build (`sha256:c6eddf71…`) replaced `upstream-b80ec40-20261208` (`sha256:54a20333…`), same `LiquidAI/d1-Omni-2B-GGUF` revision `36707287…`. One instrumented ABBA digest pair (`rcpt-dce570310900` baseline vs `rcpt-ebb6af895eed` candidate) ran four healthy legs on one DGX Spark, OOM `clean`, 5% tolerance, on smoke cells (1 request per leg at C1, 4 per leg at C4): C1 **36.71 → 39.13 req/s (+6.6%)**, C4 **51.55 → 50.93 req/s (−1.2%)**, aggregate **+2.0%**, TTR **13.3 s**; a solo C1/C4 run measured **43.72/52.51 req/s** at 12.1 s TTR. These are smoke cells, not the lane's C1/C2/C5/C10 100-request ladder, so the row's ladder cells stay `—`. The digest move is performance-equivalent on the text path; the arm's only differentiator, the audio `input_audio` path, is still unmeasured on `sha256:c6eddf71…` — the 2026-11-07 probe failed on the previous digest (WAV tokenized as text, 364,286 tokens, HTTP 500) — so `tools/omni-audio-probe.py` must run against this ref before ship or retire. The item's license status is unresolved; the row carries 📜 to match the gated d1-2B sibling until confirmed.
 
 **LFM3-1.7B Q4_K_M fleet-smoke engine digest re-resolution (2026-12-13).** Before consolidation, the `upstream-b80ec40` tag resolved to a newer digest (`sha256:54a20333…` → `sha256:e0eb69dc…`) with the same upstream build and model revision (`cd0c74c5…`), so this is an engine digest re-pin, not a new arm. The two builds now live in `ghcr.io/littlecedar/littlecedar-llamacpp` as `upstream-b80ec40-20261208` (`54a20333…`) and `upstream-b80ec40-20261209` (`e0eb69dc…`). The `zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp` recipe is the standing boot vehicle and mirrors the shipped `liquidai-lfm3-1.7b-q4km-llamacpp` arm's launch shape; that row's cells are unchanged. ABBA pair on one node (a1/b1/b2/a2, two legs per side, 10 samples per rung, d0 pp2048/tg128): the candidate measured C1 **137.72** / C2 **271.63** / C5 **415.50** / C10 **421.81** t/s against the baseline's 140.07 / 255.99 / 413.23 / 424.92 — C1 −1.7 %, C5 +0.5 % and C10 −0.7 % inside the 5 % band, C2 +6.1 % outside it but favorable — and identical quality on the paired instrument (contract 2/2, BFCL 2/2, hard 2/2, needle 2/2 at 2,048 and 8,192, house 2/4 with the same `house_easy_capital` miss and `house_hard_reverse` truncation on both sides), both boots healthy and `oom_verdict: clean`. Candidate TTR **12.3 s** (baseline TTR not captured). Receipts `rcpt-f5a5f9b1d000` (baseline) and `rcpt-862a1615687c` (paired candidate).
+
+## Declined updates
+
+### Update finding `4ec0b557fdb3` — `superiilab/Sii-LFM3-1.7B-Peymandc-Heretic-Q4_K_M` (declined 2026-12-22)
+
+The `D:newer-quantisation` finding proposes swapping the pinned model on
+`liquidai-lfm3-1.7b-q4km-llamacpp.yaml` for
+`superiilab/Sii-LFM3-1.7B-Peymandc-Heretic-Q4_K_M`. It is **not adopted** — the candidate is a
+Super ii signed `.siic` capsule distribution, not a GGUF quantisation:
+
+| item | evidence |
+|---|---|
+| checkpoint format | siblings are only `.gitattributes`, `LFM3-1.7B-Peymandc-Heretic-Q4_K_M.siic`, `LICENSE`, `README.md` and `assets/capsule-banner.png`; no `.gguf` blob exists for `llama-server -hf {model}` to download. The card requires Sii Unfold v0.5.1 on macOS Apple Silicon to restore the weights. |
+| provenance | `Peymandc/LFM3-1.7B-Heretic-Uncensored-GGUF@492a6ce317cdc225aef9613fa248028238e31286`, a third-party abliterated/uncensored derivative (card tags `heretic`/`uncensored`/`abliterated`/`decensored`, and it already declares `new_version` `Peymandc/LFM3-1.7B-Uncensored-Peymandc-V2-GGUF`), not a newer quantisation of the vendor weights. |
+| revision pin | observed HF head sha `6e0f69fe350ea2a36061b1b7f7abdad4de3bdcc3` (re-fetched 2026-12-22; lastModified 2026-12-22T11:53:15Z, createdAt 2026-12-22T11:52:38Z, usedStorage 27.3 MB). |
+| license | `other` / LFM Open License v1.0 — the same class already shipped by this lane, not a blocker. |
+
+`recipes/liquidai/liquidai-lfm3-1.7b-q4km-llamacpp.yaml` is unchanged and still pins
+`LiquidAI/LFM3-1.7B-GGUF:Q4_K_M@cd0c74c575b5c416f3011b5b4c298077f26ca8c2` with container
+`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71`.
+An archival tombstone at
+[`attic/liquidai/zz-declined-superiilab-sii-lfm3-1.7b-peymandc-heretic-q4km.yaml`](../../attic/liquidai/zz-declined-superiilab-sii-lfm3-1.7b-peymandc-heretic-q4km.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.

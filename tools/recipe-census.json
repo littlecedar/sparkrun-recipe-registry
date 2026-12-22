@@ -42,7 +42,7 @@
     "shipped": 2
    },
    "liquidai": {
-    "attic": 1,
+    "attic": 2,
     "shipped": 8
    },
    "media": {
@@ -75,13 +75,13 @@
    }
   },
   "by_status": {
-   "attic": 211,
+   "attic": 212,
    "shipped": 98
   }
  },
  "counts": {
-  "families": 156,
-  "recipes": 309
+  "families": 157,
+  "recipes": 310
  },
  "families": [
   {
@@ -2228,6 +2228,21 @@
    "shipped_path": "",
    "sizes": [
     "9.66B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "sii-lfm3-peymandc-heretic-k-m",
+   "quants": [
+    "q4_k_m"
+   ],
+   "runtimes": [
+    "llama-cpp"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "1.7B"
    ]
   },
   {
@@ -8912,6 +8927,36 @@
    "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
+   "family": "sii-lfm3-peymandc-heretic-k-m",
+   "kv_dtype": "",
+   "lane": "liquidai",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "superiilab/Sii-LFM3-1.7B-Peymandc-Heretic-Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "1.7B",
+   "model_revision": "6e0f69fe350ea2a36061b1b7f7abdad4de3bdcc3",
+   "path": "attic/liquidai/zz-declined-superiilab-sii-lfm3-1.7b-peymandc-heretic-q4km.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "sii-capsule",
+    "no-weights",
+    "abliterated",
+    "uncensored",
+    "liquidai",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "draft_model": "",
+   "eval_only": false,
    "family": "sii-lfm3-vortecks-abliterated-0",
    "kv_dtype": "",
    "lane": "liquidai",
@@ -10669,6 +10714,6 @@
    ]
   }
  ],
- "source_commit": "d7e97b0d3c2e6e5fd376a9942898094aa7c7bae5",
+ "source_commit": "6a40a9507708de094e105b9fca6529c190fc3d97",
  "version": 1
 }
