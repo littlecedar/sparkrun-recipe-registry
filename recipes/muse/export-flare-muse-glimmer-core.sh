@@ -8,8 +8,8 @@
 # Spark (GB10, SM121), verify the exported core offline with `flare inspect`,
 # and write latest-export.env for publish-flare-muse-glimmer-hf.sh.
 #
-# Run directly on the target build node (for example red@10.0.4.30:
-# /home/red/src/sparkrun-recipe-registry). Local staging is optional and only
+# Run directly on the target build node (the Spark node holding the configured
+# HF cache and GPU). Local staging is optional and only
 # for development; published-source serving resolves the published HF snapshot
 # through flare_glp.source and materializes a hardlinked core tree in the
 # configured HF cache. Pass --no-stage for published-source serving.
@@ -205,7 +205,7 @@ EOF
 fi
 
 is_local_host "${HOST}" \
-  || die "--host ${HOST} is not this machine; run this script on the target Spark node (for example red@10.0.4.30)"
+  || die "--host ${HOST} is not this machine; run this script on the target Spark node"
 
 arch="$(uname -m)"
 [[ "${arch}" == "aarch64" ]] || die "expected aarch64 (DGX Spark), got ${arch}"
