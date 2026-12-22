@@ -529,12 +529,15 @@ class IsolatedWorkspace:
             return False
         return True
 
-    def _sync_base(self) -> bool:
+    def sync_base(self) -> bool:
         """Rebase HEAD onto the fetched base; False when the fetch failed.
 
         A no-op when the base is already an ancestor. A conflict aborts the
         rebase and raises ``base_sync_conflict: <paths>`` so the stage fails
         with a signature instead of opening a PR that is born conflicted.
+        Public for stages that reuse a retained checkout: a pre-production
+        workspace frozen at an older base must pick up fixes landed on main
+        (shared profile/recipe changes) while keeping its own branch commits.
         """
         if not self._fetch_base():
             self.base_sync = "skipped"
@@ -924,9 +927,9 @@ class IsolatedWorkspace:
                 # a recipe an earlier run already landed): nothing to commit is
                 # success, and HEAD is the commit to build on. A clean tree may
                 # still carry commits the agent made itself (a merge-fix
-                # resolution), and _sync_base may have rebased them onto a moved
+                # resolution), and sync_base may have rebased them onto a moved
                 # base; publish that head, but never an empty branch.
-                self._sync_base()
+                self.sync_base()
                 sha = self._run_git(["rev-parse", "HEAD"]).stdout.strip()
                 base = self._run_git(
                     ["rev-parse", "--verify", "--quiet", self._base_ref()], check=False
@@ -955,7 +958,7 @@ class IsolatedWorkspace:
         # Rebase onto the live base before publishing: a no-op when the base is
         # an ancestor, a refusal (``base_sync_conflict``) when the base touched
         # the same lines, and a fallback push when the fetch itself failed.
-        self._sync_base()
+        self.sync_base()
         sha = self._run_git(["rev-parse", "HEAD"]).stdout.strip()
         if push:
             self._push_branch_with_lease()

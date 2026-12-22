@@ -19,7 +19,9 @@ from autofactory.executor import ExecutionResult
 from autofactory.models import GateType, ItemKind, ItemStatus, Stage
 from autofactory.pipeline.perf import infer_lane_kind, run_perf_stage
 from autofactory.ssh import SSHResult
+from autofactory.workspace import IsolatedWorkspace
 from tests.support import FakeSSHTransport, make_test_fleet_config, with_working_conditions
+from tests.test_workspace import _git, _init_bare_and_source
 
 RECIPE = "recipes/qwen4/arm.yaml"
 
@@ -215,6 +217,101 @@ class PerfStorageGateTests(unittest.TestCase):
         self.assertNotEqual(res.exec_status, "storage_refused")
         self.assertEqual(len(self.executor.requests), 1)
         self.lease_manager.acquire_for_shape.assert_called_once()
+
+    def test_retained_workspace_rebases_onto_current_base_before_staging(self) -> None:
+        """A frozen pre-production clone must pick up recipe/profile fixes landed on main."""
+        self._policy()
+        self.transport.pool_used_bytes = 100
+        git_root = self.root / "git"
+        git_root.mkdir()
+        bare, src = _init_bare_and_source(git_root)
+        rel = "recipes/qwen4/stale-arm.yaml"
+        profile = "benchmarking/concurrency-ladder.yaml"
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_text(
+            "model: org/stale-arm\nruntime: vllm\ncommand: >\n  vllm serve {model}\n",
+            encoding="utf-8",
+        )
+        (src / profile).parent.mkdir(parents=True, exist_ok=True)
+        (src / profile).write_text("framework: llama-benchy\nargs:\n  tg: [ 128 ]\n", encoding="utf-8")
+        _git(src, "add", rel, profile)
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "seed arm")
+        _git(src, "push", "origin", "main")
+
+        ws = IsolatedWorkspace(
+            source_repo=src,
+            workspaces_root=self.root / "workspaces",
+            item_id="item-stale-workspace",
+            run_id="r-stale",
+        )
+        ws.clone()
+        # Land both fixes on main after the item's clone was created.
+        other = git_root / "other"
+        _git(git_root, "clone", str(bare), str(other))
+        (other / rel).write_text(
+            "model: org/stale-arm\nruntime: vllm\ncommand: >\n"
+            "  vllm serve {model}\n"
+            "  --enable-auto-tool-choice\n"
+            "  --tool-call-parser llama3_json\n",
+            encoding="utf-8",
+        )
+        (other / profile).write_text(
+            "framework: llama-benchy\nargs:\n  exact_tg: true\n  tg: [ 128 ]\n",
+            encoding="utf-8",
+        )
+        _git(other, "add", rel, profile)
+        _git(
+            other,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@local",
+            "commit",
+            "-m",
+            "fix arm and profile",
+        )
+        _git(other, "push", "origin", "main")
+
+        seen: dict[str, str] = {}
+
+        class _CaptureExecutor(_RecordingExecutor):
+            def execute(self, request):
+                seen["recipe"] = (Path(request.repo_dir) / request.recipe_rel_path).read_text(
+                    encoding="utf-8"
+                )
+                seen["profile"] = (Path(request.repo_dir) / request.profile_rel_path).read_text(
+                    encoding="utf-8"
+                )
+                return super().execute(request)
+
+        self.executor = _CaptureExecutor()
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="perf stale workspace item",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            recipe_path=rel,
+            spec={"workspace_path": str(ws.path)},
+        )
+        item = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        res = run_perf_stage(
+            self.db,
+            self.fleet,
+            self.lease_manager,
+            self.executor,  # type: ignore[arg-type]
+            self.transport,
+            item,
+            repo_dir=self.root,
+            receipts_root=self.root / "receipts",
+            benchmark_runner=mock.Mock(side_effect=AssertionError("benchmark must not run")),
+            port_prober=lambda _nodes, _port: [],
+        )
+        self.assertNotEqual(res.exec_status, "storage_refused")
+        self.assertIn("--enable-auto-tool-choice", seen["recipe"])
+        self.assertIn("--tool-call-parser llama3_json", seen["recipe"])
+        self.assertIn("exact_tg: true", seen["profile"])
 
     def test_a_long_leg_heartbeats_the_lease_before_releasing_it(self) -> None:
         self._policy()

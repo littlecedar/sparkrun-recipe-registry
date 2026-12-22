@@ -86,6 +86,7 @@ from autofactory.models import (
     Stage,
 )
 from autofactory.ssh import SSHTransport, cleanup_confirmed
+from autofactory.workspace import IsolatedWorkspace, WorkspaceError
 
 
 LOGGER = logging.getLogger(__name__)
@@ -727,6 +728,30 @@ def run_perf_stage(
         )
 
     effective_repo = Path(str(item.spec.get("workspace_path") or repo_dir))
+    if (effective_repo / ".git").exists():
+        # A retained pre-production clone is frozen at the base it was cloned
+        # from. Rebase it onto the current base before staging so recipe and
+        # shared benchmark/profile fixes landed on main since that clone (for
+        # example a resolver patch applied while the item was queued) reach the
+        # next boot instead of every retry replaying the stale checkout.
+        try:
+            synced = IsolatedWorkspace(
+                source_repo=repo_dir,
+                workspaces_root=effective_repo.parent,
+                item_id=item.id,
+                run_id="perf",
+                path=effective_repo,
+            ).sync_base()
+            if not synced:
+                LOGGER.warning(
+                    "perf: base fetch failed for retained workspace %s; using it as-is",
+                    effective_repo,
+                )
+        except WorkspaceError as exc:
+            LOGGER.warning(
+                "perf: could not rebase retained workspace %s: %s", effective_repo, exc
+            )
+
     recipe_file = effective_repo / item.recipe_path
     if not recipe_file.is_file():
         effective_repo = repo_dir
