@@ -320,7 +320,6 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `explore/flint-40b-a2.5b-ud-q3k-xl-llamacpp.yaml` | `recipe-metadata` |
   | `explore/kolibri-1.1-fp8-vllm.yaml` | `recipe-metadata` |
   | `ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml` | `recipe-metadata` |
-  | `explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml` | `recipe-metadata` |
   | `explore/poolside-laguna-xs-2.1-nvfp4-dflash-vllm.yaml` | `restated-managed-path` |
   | `explore/ternary-bonsai-2-9b-q2_0-llamacpp.yaml` | `recipe-metadata`, `restated-managed-path` |
   | `explore/zz-edge0-145b-nvfp4-latentmoe-strata.yaml` | `recipe-metadata` |

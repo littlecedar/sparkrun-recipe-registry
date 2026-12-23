@@ -123,7 +123,7 @@ Four live mods in this registry are mounted by **no shipped recipe**, plus archi
   stream as closed with anchors re-verified).
 
 - **`vllm-mimo-diffkv-forward-diag`** (`recipes/explore/mods/vllm-mimo-diffkv-forward-diag`). Read-only
-  instrumentation for the open zero-attention defect on `recipes/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml`:
+  instrumentation for the open zero-attention defect on the archived `attic/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml`:
   patches `TritonAttentionDiffKVImpl.forward` to log bounded activation evidence and changes no kernel
   arithmetic; drop it once the cause is fixed. Source:
   `recipes/explore/mods/vllm-mimo-diffkv-forward-diag/README.md`.

@@ -102,8 +102,9 @@ The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [in
 | Recipe                                          | Flags  | C1 t/s | C2 t/s | C5 t/s | C10 t/s | Size | Mem% | TP | Model Cards                                     |
 |:------------------------------------------------|:-------|-------:|-------:|-------:|--------:|------|-----:|---:|:------------------------------------------------|
 | muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless | 🚚👀🧠🦾🔧📜 |      — |      — |      — |       — |    — |    — | 1  | [Model][meta-models/Muse-Glimmer-1.5-30B-NVFP4] |
+| muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless-debloat-safe | 🚚👀🧠🦾🔧📜 | — | — | — | — | — | — | 1 | [Model][meta-models/Muse-Glimmer-1.5-30B-NVFP4] |
 
-* _The Muse Glimmer arm publishes the signed TP=1 GLP core and digest-pinned serving image; a GB10 dual-name boot, protocol checks, and decode/quality measurements have not been run yet. The speed, size, and memory cells are therefore `—`. `📜` marks the gated GLP vector repository and private core access._
+* _The two Muse Glimmer arms publish the same signed TP=1 GLP core and digest-pinned serving image: `-weightless` is the desktop-full host arm (`kv_cache_limit: 8388608`), and `-debloat-safe` is the debloated production sibling (`kv_cache_limit: 10485760`); both use `memory_limit: "-7.9GiB"` and `max_num_seqs: 4`, and have no Engram embedding-table cache because the TP=1 core has `engram_tables: 0`. A GB10 dual-name boot, protocol checks, and decode/quality measurements have not been run yet, so the speed, size, and memory cells are `—`. `📜` marks the gated GLP vector repository and private core access._
 
 ## Ornith 1.5
 
@@ -234,7 +235,6 @@ Lane doc: [`recipes/explore/README.md`](recipes/explore/README.md).
 
 | Recipe                                        | Flags |      C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size |  Mem% |                  API | TP | Model Cards                                                                                                                                                                                                                                                              |
 |:----------------------------------------------|:------|------------:|-------:|-------:|--------:|---------------------:|------:|---------------------:|---:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| kolibri-1-apex-24bpw-llamacpp                 | 🚀🧠🔧   |       63.24 |  113.4 |   98.3 |    78.6 |               22.7GB |     — | /v1/chat/completions |  1 | [Model][Myric/Kolibri-1-APEX-GGUF]                                                                                                                                                                                                                                       |
 | poolside-laguna-xs-2.1-nvfp4-dflash-vllm      | ✨🚀🧠🔧   |        55.3 |   83.1 |  133.7 |   141.3 | 21.6GB + 0.9GB draft |   55% | /v1/chat/completions |  1 | [Model][poolside/Laguna-XS-2.1-NVFP4] [Draft][poolside/Laguna-XS-2.1-DFlash]                                                                                                                                                                                             |
 | poolside-laguna-m1-nvfp4-vllm-tp2            | ✨🧠🔧   |       12.85 |  21.85 |  34.15 |   34.64 |              139.3GB |   85% | /v1/chat/completions |  2 | [Model][poolside/Laguna-M.1-NVFP4] |
 | nemotron-3.5-lightning-30b-a3b-nvfp4-vllm      | ✨🚀🧠🔧   |       63.27 |   90.8 |  122.3 |   144.2 |               20.1GB |   85% | /v1/chat/completions |  1 | [Model][nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4] |
@@ -364,7 +364,6 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [inclusionAI/Ling-3.0-flash-dspark]: https://huggingface.co/inclusionAI/Ling-3.0-flash-dspark
 [inclusionAI/LingSante-3.1-flash-MXFP4]: https://huggingface.co/inclusionAI/LingSante-3.1-flash-MXFP4
 [vllm-sr/Decision-2.0-Sol-2B-GGUF]: https://huggingface.co/vllm-sr/Decision-2.0-Sol-2B-GGUF
-[Myric/Kolibri-1-APEX-GGUF]: https://huggingface.co/Myric/Kolibri-1-APEX-GGUF
 [deepseek-ai/DeepSeek-V4.1-Flash-1017]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017
 [deepseek-ai/DeepSeek-V4.1-Flash-1214]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214
 [orcarouter/Qwen3.8-27B-Uncensored-NVFP4]: https://huggingface.co/orcarouter/Qwen3.8-27B-Uncensored-NVFP4

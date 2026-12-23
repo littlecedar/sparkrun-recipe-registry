@@ -25,9 +25,9 @@ distribution_config:
 min_nodes: 1
 max_nodes: 1
 description: >-
-  Muse-Glimmer 1.5 30B NVFP4 on one DGX Spark (GB10, SM121) served by the
-  registry's `flare-glp` runtime plugin (stock Hyperflare `flare` behind the
-  Rust `flare-glp-proxy` model-alias proxy), exposing stock
+  Shipped production arm: Muse-Glimmer 1.5 30B NVFP4 on one DGX Spark (GB10,
+  SM121) served by the registry's `flare-glp` runtime plugin (stock Hyperflare
+  `flare` behind the Rust `flare-glp-proxy` model-alias proxy), exposing stock
   `Muse-Glimmer-1.5-30B-NVFP4` (`steering_scale=0.0`) and GLP-steered
   `Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless` (`steering_scale=0.9`, GLP v3
   residual-stream post-layer vector, layers 4-51) from one loaded TP=1 runtime
@@ -79,9 +79,16 @@ defaults:
   internal_port: 18000
   offline: true
   no_advertise: true
+  # Flare's prepared TP=1 core reports max_active=4 and zero Engram tables;
+  # keep the scheduler cap at the published core's concurrency.
   max_num_seqs: 4
-  memory_limit: "96G"
-  kv_cache_limit: 4194304
+  # Negative value is Flare's host RAM reserve; the implicit reserve is larger
+  # and leaves KV admission short of the cap.
+  memory_limit: "-7.9GiB"
+  # 8,388,608 tokens = 65,536 KV pages at the core's 128 tokens/page; the
+  # desktop-full host safe default mirrors the DS4 -weightless pair.
+  # The debloat-safe production arm keeps 10,485,760 tokens.
+  kv_cache_limit: 8388608
   prefix_cache_memory: "0G"
   prefix_cache_disk: /cache/runtime/glimmer-tp1
   prefix_cache_disk_limit: "4G"

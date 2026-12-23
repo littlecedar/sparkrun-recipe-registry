@@ -182,3 +182,20 @@ It is the #1-ranked `explore` arm on that list (score 48.6).
 ## Operator drain for retired zz probes (2026-12-22)
 
 - `recipes/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml` — boot-verified 2026-11-20 on `.30` on the reference transformers route (receipt `head:~/benchmarks/tp2-completion-20261120/sensenova-loop-9b/`), one chat completion; no serving measurement path (one request at a time, no batching, no paged KV). llama.cpp registers no `sensenova_loop`, vLLM PR #64832 and SGLang PR #47281 were unmerged. Retired 2026-12-22 to `attic/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml`; model `sensenova/SenseNova-Loop-9B` retained in the archive for provenance.
+
+## Ranked retirement for the Muse-Glimmer arm pair (2026-12-22)
+
+Ranked list `tools/retire-select.py --json` at base
+`13a018065c446e9b2bb051a65b725d5834f93c9f` (`now` `2026-12-22T23:48:27Z`, list digest
+`34c9a588eb6e3b36c6c774b1ad70eb19b4dd6ef32ec7722975e6c60a299cbdd3`), retired as the
+paired conservation retirements for
+`recipes/muse/muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless.yaml` and its
+`-debloat-safe.yaml` production sibling added in PR #788. They are the #1- and
+#2-ranked `explore` arms on that list (scores 49.5 and 49.3).
+
+| file | runtime | what it is | measured cell | receipt |
+|---|---|---|---|---|
+| `kolibri-1-apex-24bpw-llamacpp.yaml` | llama.cpp (`ghcr.io/littlecedar/littlecedar-llamacpp:kolibri1-0.4.0-68fa28b-cu135@sha256:72ff107b…`) | 2.4 bpw APEX-24bpw GGUF tier on the fork-built `kolibri1` image; TP=1, 262k context; house 37/37, needle 3/3 at 32k/131k/262k | C1 63.24 ± 0.50 t/s; ladder 63.83 / 113.35 / 98.30 / 78.62 | `~/benchmarks/kolibri-gguf-20261018/`; suite `~/benchmarks/kolibri-apex-suite-20261020/` |
+| `mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml` | vLLM nightly (`vllm/vllm-openai:nightly@sha256:7678c1f0…`) | NVIDIA ModelOpt NVFP4 build of Xiaomi MiMo-V2.6-Flash-RL (309B/15B, TP=2, 84 GiB/rank); open zero-attention defect | booted (15 samples, median TTR 760.2 s; ranked verdict failed) | `mad-science/BOOT-TIME-STUDY.md`; factory receipt history |
+
+*Archived 2026-12-22 under the recipe-conservation gate.*

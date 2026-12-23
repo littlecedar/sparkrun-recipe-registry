@@ -18,8 +18,8 @@
     "shipped": 7
    },
    "explore": {
-    "attic": 41,
-    "shipped": 24
+    "attic": 43,
+    "shipped": 22
    },
    "glm": {
     "attic": 7,
@@ -49,6 +49,10 @@
     "attic": 5,
     "shipped": 19
    },
+   "muse": {
+    "attic": 0,
+    "shipped": 2
+   },
    "ornith": {
     "attic": 14,
     "shipped": 4
@@ -67,13 +71,13 @@
    }
   },
   "by_status": {
-   "attic": 198,
+   "attic": 200,
    "shipped": 103
   }
  },
  "counts": {
   "families": 151,
-  "recipes": 301
+  "recipes": 303
  },
  "families": [
   {
@@ -1051,7 +1055,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "kolibri-1-apex-apex-2.4bpw",
    "quants": [
     "iq2_xs"
@@ -1059,8 +1063,8 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/kolibri-1-apex-24bpw-llamacpp.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "78.1B"
    ]
@@ -1456,7 +1460,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "mimo-v2.6-flash-rl",
    "quants": [
     "nvfp4"
@@ -1464,8 +1468,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "309B total / 15B active"
    ]
@@ -1583,11 +1587,13 @@
     "nvfp4"
    ],
    "runtimes": [
+    "flare-glp",
     "vllm"
    ],
-   "shipped": 1,
+   "shipped": 3,
    "shipped_path": "recipes/explore/muse-glimmer-1.5-30b-nvfp4-longctx-vllm.yaml",
    "sizes": [
+    "29.6B",
     "30B"
    ]
   },
@@ -3025,33 +3031,6 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:kolibri1-0.4.0-68fa28b-cu135@sha256:72ff107bbf6315494d20b012eec082dec4bfd42639e033d8f2b149f5b9130213",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "kolibri-1-apex-apex-2.4bpw",
-   "kv_dtype": "fp16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "Myric/Kolibri-1-APEX-GGUF:APEX-2.4bpw",
-   "model_dtype": "iq2_xs",
-   "model_params": "78.1B",
-   "model_revision": "ed6030d74fc73634b9b75d48ff6419afa283ffcf",
-   "path": "recipes/explore/kolibri-1-apex-24bpw-llamacpp.yaml",
-   "quant": "iq2_xs",
-   "runtime": "llama-cpp",
-   "served": "Myric/Kolibri-1-APEX-GGUF",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "tools",
-    "fast"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "ghcr.io/littlecedar/littlecedar-sglang:ling3-tc0.16.0.dev20260813",
    "draft_model": "",
    "eval_only": false,
@@ -3129,35 +3108,6 @@
     "reasoning",
     "tools",
     "fast"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:nightly@sha256:7678c1f0bd1f042e0b9e8069dfa91005dc75c649e4352f540698aa0e4fc05f1d",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "mimo-v2.6-flash-rl",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 2,
-   "min_nodes": 2,
-   "model": "nvidia/MiMo-V2.6-Flash-RL-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "309B total / 15B active",
-   "model_revision": "a8e51405a16b441ff0a08ef272ec6256d6ac822a",
-   "path": "recipes/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "nvidia/MiMo-V2.6-Flash-RL-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "tools",
-    "multimodal",
-    "omni",
-    "large_context"
    ]
   },
   {
@@ -4628,6 +4578,66 @@
     "denoising",
     "streaming",
     "draft"
+   ]
+  },
+  {
+   "base_model": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:ecf8b56274fd620e314a14cea3d514d77c143fc4a5fe5e9e0f143dc8486efa92",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "muse-glimmer-1.5",
+   "kv_dtype": "fp8",
+   "lane": "muse",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "29.6B",
+   "model_revision": "10be8b0abc62ea899ac715f7d9ad29517b203604",
+   "path": "recipes/muse/muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless-debloat-safe.yaml",
+   "quant": "nvfp4",
+   "runtime": "flare-glp",
+   "served": "Muse-Glimmer-1.5-30B-NVFP4",
+   "status": "shipped",
+   "tags": [
+    "muse-glimmer",
+    "reasoning",
+    "agent",
+    "vision",
+    "tools",
+    "large_context",
+    "license"
+   ]
+  },
+  {
+   "base_model": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:ecf8b56274fd620e314a14cea3d514d77c143fc4a5fe5e9e0f143dc8486efa92",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "muse-glimmer-1.5",
+   "kv_dtype": "fp8",
+   "lane": "muse",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "29.6B",
+   "model_revision": "10be8b0abc62ea899ac715f7d9ad29517b203604",
+   "path": "recipes/muse/muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless.yaml",
+   "quant": "nvfp4",
+   "runtime": "flare-glp",
+   "served": "Muse-Glimmer-1.5-30B-NVFP4",
+   "status": "shipped",
+   "tags": [
+    "muse-glimmer",
+    "reasoning",
+    "agent",
+    "vision",
+    "tools",
+    "large_context",
+    "license"
    ]
   },
   {
@@ -6629,6 +6639,33 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:kolibri1-0.4.0-68fa28b-cu135@sha256:72ff107bbf6315494d20b012eec082dec4bfd42639e033d8f2b149f5b9130213",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "kolibri-1-apex-apex-2.4bpw",
+   "kv_dtype": "fp16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Myric/Kolibri-1-APEX-GGUF:APEX-2.4bpw",
+   "model_dtype": "iq2_xs",
+   "model_params": "78.1B",
+   "model_revision": "ed6030d74fc73634b9b75d48ff6419afa283ffcf",
+   "path": "attic/explore/kolibri-1-apex-24bpw-llamacpp.yaml",
+   "quant": "iq2_xs",
+   "runtime": "llama-cpp",
+   "served": "Myric/Kolibri-1-APEX-GGUF",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "reasoning",
+    "tools",
+    "fast"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "littlecedar/dgx-spark-llama-cpp-kolibri1:0.4.0-68fa28b@sha256:1928661c47f7f711325a4f81177da9bbee7519d04644670f8cbaa80e0165ad6f",
    "draft_model": "",
    "eval_only": false,
@@ -6867,6 +6904,35 @@
     "official",
     "reasoning",
     "tools"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:nightly@sha256:7678c1f0bd1f042e0b9e8069dfa91005dc75c649e4352f540698aa0e4fc05f1d",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "mimo-v2.6-flash-rl",
+   "kv_dtype": "bf16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 2,
+   "min_nodes": 2,
+   "model": "nvidia/MiMo-V2.6-Flash-RL-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "309B total / 15B active",
+   "model_revision": "a8e51405a16b441ff0a08ef272ec6256d6ac822a",
+   "path": "attic/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "nvidia/MiMo-V2.6-Flash-RL-NVFP4",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "reasoning",
+    "tools",
+    "multimodal",
+    "omni",
+    "large_context"
    ]
   },
   {
@@ -10352,6 +10418,6 @@
    ]
   }
  ],
- "source_commit": "5fd021c1eb0ade1241a245fbb1f6afd40bb9c20f",
+ "source_commit": "c9cd3d81d8a6e8166a43cff4e596d2b7dcbf553c",
  "version": 1
 }

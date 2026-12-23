@@ -1,7 +1,7 @@
 # vllm-mimo-diffkv-forward-diag
 
 Read-only instrumentation for the open zero-attention defect in
-`recipes/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml`.
+`attic/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml`.
 
 Three receipts show finite qkv activations next to `attn` output of exactly
 `0.0` at every traced layer, with no NaN/inf, so greedy decoding emits the
