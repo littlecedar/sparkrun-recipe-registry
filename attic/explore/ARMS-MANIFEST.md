@@ -235,3 +235,7 @@ They are the #1 and #2 eligible arms on that list (scores 43.6 and 43.5).
 | `nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml` | vLLM 0.32 nightly | 30B-A3B Nemotron-H hybrid (Mamba-2 + MoE + attention), 20.10 GiB weights, 32,768-token window | C1 **63.27 ± 0.65**; ladder 63.27 / 90.81 / 122.27 / 144.15 t/s; house **37/37** @2048; standard suite 87/100 | `~/benchmarks/reasoning-candidates-20261021/`, `~/benchmarks/tp12-20261103/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm/` |
 
 *Archived 2026-12-22 under the recipe-conservation gate.*
+
+## Operator drain for retired zz probes (2026-12-23)
+
+- `recipes/explore/zz-edge0-145b-nvfp4-latentmoe-strata.yaml` — retired 2026-12-23 to `attic/explore/zz-edge0-145b-nvfp4-latentmoe-strata.yaml`: full single-node serving assessment on `.35` via the autofactory lease path (lease `lease-d51b4158ce6f`, cluster `98577d6426e2881f_43f3513cda2b`; receipt `head:~/benchmarks/edge0-145b-assessment-20261223/`): healthy boot, `/v1/models` `n_ctx` 131072, ladder C1 **24.40 ± 3.65**, C2 27.61 ± 0.99, C5 28.20 ± 0.21, C10 **29.23 ± 0.16** t/s (E 0.120), house battery **37/37** at 4096 thinking-on, BFCL tool-call **15/15**, needle at 131072 **3/3 PASS**; clean stop, no OOM. Misses the lane's single-node bar (C1 ≥ 69.28, C10 ≥ 116.27 t/s); owner ruling #87 had already settled the license.

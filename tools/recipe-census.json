@@ -18,8 +18,8 @@
     "shipped": 7
    },
    "explore": {
-    "attic": 48,
-    "shipped": 18
+    "attic": 50,
+    "shipped": 17
    },
    "glm": {
     "attic": 7,
@@ -75,13 +75,13 @@
    }
   },
   "by_status": {
-   "attic": 209,
-   "shipped": 99
+   "attic": 211,
+   "shipped": 98
   }
  },
  "counts": {
-  "families": 155,
-  "recipes": 308
+  "families": 156,
+  "recipes": 309
  },
  "families": [
   {
@@ -414,7 +414,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "edge0",
    "quants": [
     "nvfp4"
@@ -422,8 +422,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/zz-edge0-145b-nvfp4-latentmoe-strata.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "145B"
    ]
@@ -2430,6 +2430,21 @@
    ]
   },
   {
+   "attic": 1,
+   "family": "x2.6-sharp-oq8",
+   "quants": [
+    "mlx-oq8"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "4B"
+   ]
+  },
+  {
    "attic": 2,
    "family": "xing4.1-preview",
    "quants": [
@@ -3423,31 +3438,6 @@
     "reasoning",
     "ternary",
     "gguf"
-   ]
-  },
-  {
-   "base_model": "https://huggingface.co/Qwen/Qwen3.8-Flash-Next",
-   "container": "nvidia/cuda:13.0.1-devel-ubuntu24.04@sha256:7d2f6a8c2071d911524f95061a0db363e24d27aa51ec831fcccf9e76eb72bc92",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "edge0",
-   "kv_dtype": "int8",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "Edge0/Edge0-145B-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "145B",
-   "model_revision": "17bb271c83b083de3ac2bc1922911ba1462bc788",
-   "path": "recipes/explore/zz-edge0-145b-nvfp4-latentmoe-strata.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "Edge0/Edge0-145B-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "trial",
-    "probe"
    ]
   },
   {
@@ -7338,6 +7328,58 @@
   },
   {
    "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "x2.6-sharp-oq8",
+   "kv_dtype": "",
+   "lane": "explore",
+   "license": "apache-2.0",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "jongstra/Spark-X2.6-4B-Sharp-oQ8-fp16",
+   "model_dtype": "mlx-oq8",
+   "model_params": "4B",
+   "model_revision": "ffe2cd251e1e42fa323e3e41cf1c4ebcb3701e3a",
+   "path": "attic/explore/zz-declined-jongstra-spark-x2.6-4b-sharp-oq8-fp16.yaml",
+   "quant": "mlx-oq8",
+   "runtime": "sglang",
+   "served": "jongstra/Spark-X2.6-4B-Sharp-oQ8-fp16",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "mlx",
+    "spark-x2.6",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "https://huggingface.co/Qwen/Qwen3.8-Flash-Next",
+   "container": "nvidia/cuda:13.0.1-devel-ubuntu24.04@sha256:7d2f6a8c2071d911524f95061a0db363e24d27aa51ec831fcccf9e76eb72bc92",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "edge0",
+   "kv_dtype": "int8",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Edge0/Edge0-145B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "145B",
+   "model_revision": "17bb271c83b083de3ac2bc1922911ba1462bc788",
+   "path": "attic/explore/zz-edge0-145b-nvfp4-latentmoe-strata.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "Edge0/Edge0-145B-NVFP4",
+   "status": "attic",
+   "tags": [
+    "trial",
+    "probe"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:nightly-dev-cu13-20261110-4a5c6b8f@sha256:59197db6ceaca76a7dba64fe10e45a067952ff97f63434c38df3ac149e50c193",
    "draft_model": "",
    "eval_only": false,
@@ -10627,6 +10669,6 @@
    ]
   }
  ],
- "source_commit": "fe93233cb8954044925a277ae370e648c3156430",
+ "source_commit": "d7e97b0d3c2e6e5fd376a9942898094aa7c7bae5",
  "version": 1
 }

@@ -5,11 +5,13 @@ directive): top candidates are optimized for **generation speed, concurrency, ac
 size**; ties break on the owner's 2026-10-11 weighting — **node count (lower) → accuracy (higher) →
 speed (higher) → memory (lower)**. Every measured arm in this lane is 1 node, so node count tied.
 
-The lane ships measured selection arms including the best 262k aggregate at c10, the
-fastest/smallest GGUF arm, and the Spark-X2.6 pair (FP8 fast tier + bf16 accuracy
-control, booted 2026-10-22) — plus the **2026-11-20 probe** —
-`zz-edge0-145b-nvfp4-latentmoe-strata` (booted 2026-11-22 on `.35`), still unmeasured
-beyond one cell. The other **ten** measured arms from the 2026-10-14…18 expansions are
+The lane now ships **seven measured arms** — the accuracy leader, the smallest 262k arm with
+measured headroom, the best 262k aggregate at c10, the fastest/smallest GGUF arm, the
+Nemotron-3.5-Lightning 30B-A3B NVFP4 arm booted 2026-10-21 (highest C1 of any single-node chat arm
+here), and the Spark-X2.6 pair (FP8 fast tier + bf16 accuracy control, booted 2026-10-22) — plus one
+authored, eval-only arm (`twil-8b-bf16-reasoning-sglang`, authored 2026-11-16, booted 2026-12-01 on
+`v1.0.0-cu130`) — and the
+other **ten** measured arms from the 2026-10-14…18 expansions are
 archived with their receipts in [`attic/explore/`](../../attic/explore/) (manifest:
 [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md)). The three Ripple-65B Preview cells were
 measured 2026-11-20 (one boot each, `rc=0`, §[Ripple-65B Preview](#ripple-65b-preview-2026-11-08-trial)); the
@@ -28,6 +30,10 @@ NVFP4 arm** (booted 2026-10-21; highest single-node C1 in this lane) were retire
 [`attic/explore/`](../../attic/explore/) as the #1- and #2-ranked conservation retirements for the
 two `recipes/muse/` Muse-Glimmer 1.5 arms (manifest:
 [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md)).
+2026-12-23. The `zz-edge0-145b-nvfp4-latentmoe-strata` probe (booted 2026-11-22 on `.35`) was fully
+assessed 2026-12-23 — ladder C1 24.40 / C2 27.61 / C5 28.20 / C10 29.23 t/s, house battery 37/37 at
+4096 thinking-on — and retired to [`attic/explore/`](../../attic/explore/) on 2026-12-23 for missing
+the lane's single-node throughput bar (C1 ≥ 69.28, C10 ≥ 116.27 t/s).
 The 17-row decision table with one
 receipt path per arm is [§Selection](#selection-2026-10-19); per-arm measured histories, serving traps
 and the full candidate research live in [`attic/explore/AGENTS.md`](../../attic/explore/AGENTS.md) and
@@ -77,7 +83,7 @@ under `attic/hy/`.
 - [Kimi-K3.1-Pro spinoffs: REAPs, drafters and the EXL3 2-bit](#kimi-k31-pro-spinoffs-reaps-drafters-and-the-exl3-2-bit)
 - [Ripple-65B Preview (2026-11-08 trial)](#ripple-65b-preview-2026-11-08-trial)
 - [zz-ripple-65b-preview-nvfp4-tp1-vllm — retired 2026-12-22](#zz-ripple-65b-preview-nvfp4-tp1-vllm--retired-2026-12-22)
-- [zz-edge0-145b-nvfp4-latentmoe-strata](#zz-edge0-145b-nvfp4-latentmoe-strata)
+- [zz-edge0-145b-nvfp4-latentmoe-strata — retired 2026-12-23](#zz-edge0-145b-nvfp4-latentmoe-strata--retired-2026-12-23)
 - [twil-8b-bf16-reasoning-sglang — retired 2026-12-22](#twil-8b-bf16-reasoning-sglang)
 - [muse-glimmer-30b-q4km-thinking-tools-llamacpp](#muse-glimmer-30b-q4km-thinking-tools-llamacpp)
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
@@ -1607,15 +1613,28 @@ C2 16.5 / C5 24.2 / C10 34.5 t/s, house 36/37 @4096, needle 3/3 @131072, GSM8K 9
 
 **Retired to [`attic/explore/zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml`](../../attic/explore/zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml) on 2026-12-22** ([manifest](../../attic/explore/ARMS-MANIFEST.md)) as a measured rejection: ladder **4.0 / 7.7 / 17.2 / 25.3 t/s** at c1/c2/c5/c10, house **36/37** at 4096 (misses `hard-arith-1`), **TEB 100 (15/15, 0 partial)**, KV grant **796,898 tokens = 1.52×** at 524,288, shipped util **0.78**. It leads no lane axis against the much faster 37/37 arms, and its two remaining gaps cannot reverse that result: **the hard tier (n=200) is unmeasured** because GSM8K/ARC run 90–120 s per case here (6–7 h per arm; partial attempts were stopped after 100 min), and **the needle at 524,288 was 0/3** with the confound fully attributed — depths 10/50 used the needle tool's 64-token default budget on a thinking model, and depth 100 died on earlyoom SIGTERM at util 0.90, now fixed to 0.78 — so no retest is needed to justify retirement. Receipts: `head:~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-vllm/`, `head:~/benchmarks/tp2-completion-20261120/ripple-nvfp4-tp1/`, and `head:~/benchmarks/tp2-depth-20261120/ripple-nvfp4-tp1/`.
 
-## [zz-edge0-145b-nvfp4-latentmoe-strata](zz-edge0-145b-nvfp4-latentmoe-strata.yaml)
+## zz-edge0-145b-nvfp4-latentmoe-strata — retired 2026-12-23
 
-**Authored 2026-11-20; booted 2026-11-22 on `.35` only** (`.31`–`.34` carry the production serve and
+**Retired to [`attic/explore/zz-edge0-145b-nvfp4-latentmoe-strata.yaml`](../../attic/explore/zz-edge0-145b-nvfp4-latentmoe-strata.yaml) on 2026-12-23** ([manifest](../../attic/explore/ARMS-MANIFEST.md)): the full serving assessment measured the arm far below the lane's single-node bar (C1 **24.40 ± 3.65** t/s against **69.28**, C10 **29.23 ± 0.16** t/s against **116.27**).
+
+**Full assessment 2026-12-23, one node `.35` via the autofactory lease path (lease
+`lease-d51b4158ce6f`, cluster `98577d6426e2881f_43f3513cda2b`, head recipe at `0ddd5f10`; receipt
+`head:~/benchmarks/edge0-145b-assessment-20261223/`).** Ready at 2026-12-23T04:11:32Z with
+`/v1/models` HTTP 200 and `n_ctx` 131072 (`models.json`); no OOM (`poststop.txt`). Ladder (5 runs per
+cell, `ladder.json`): **C1 24.40 ± 3.65, C2 27.61 ± 0.99, C5 28.20 ± 0.21, C10 29.23 ± 0.16 t/s**,
+E = C10/(C1·10) = **0.120** (reported, not gated). House battery at 4096 thinking-on
+(`house-4096-thinking-on.json`): **37/37** (19/19 easy, 18/18 hard). Tool-call/thinking
+(`bfcl.json`, 3 cases per category, thinking on): **15/15 = 100 %**, no transport errors. Context
+needle at 131072 (`needle-131072.json`): **3/3 PASS** (depths 10/50/90; prompt tokens
+127,979 / 128,340 / 128,655; 119.0 / 119.8 / 123.4 s). Serve stopped cleanly (`stop.log`,
+`poststop.txt`: 120,013 MiB available, no OOM).
+
+**First boot 2026-11-22.** **Authored 2026-11-20; booted 2026-11-22 on `.35` only** (`.31`–`.34` carry the production serve and
 `.30` is the BeeGFS metadata server). Boot `98577d6426e2881f_44faaa3a7b3d`: watchdog healthy at
 t=530 s, `/v1/models` 200 with `n_ctx` 131072, and one C1 chat cell — 128 tokens in 6.218 s =
 **20.59 t/s**, `finish_reason` `length`, coherent on-task output (receipt
 `head:~/benchmarks/campaign-20261122/edge0-145b-latentmoe-strata-first-boot/run.md`). The 106 GiB
 pack fits one node because the experts are mmapped, not resident (24,576 experts, 44.30 GiB VRAM).
-Not measured: throughput beyond C1, tool calling, the mtp draft head, long context.
 
 The lane's first arm whose engine is neither llama.cpp nor a vLLM/SGLang family: the pack is Edge0's
 `strata`, built from source inside the container by `mods/edge0-strata-build`.
@@ -1679,9 +1698,9 @@ Model License 1.0 over the Qwen Community License 1.0, both binding (`§2` "Perm
 permission from Qwen, and permission from Qwen is not permission from Edge0"). §3(b) puts benchmarking
 and publication of findings inside the grant with no prior approval, §4(b)/(c) reserve commercial
 inference services and independent coding/office assistants to a separate written Edge0 license. The
-owner ruled on 2026-11-20 that the license terms do not apply to our use case, so the license no longer
-blocks; the `zz-` prefix is now a promotion question — the arm booted 2026-11-22 and one C1 cell is
-its only measurement.
+owner ruled on 2026-11-20 that the license terms do not apply to our use case, so the license does
+not block; the 2026-12-23 serving assessment retired the arm to `attic/explore/` on measured
+throughput, not license.
 
 ## zz-sensenova-loop-9b-bf16-thinking-ref-vllm — retired 2026-12-22
 
