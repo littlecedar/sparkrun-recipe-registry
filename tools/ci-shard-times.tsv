@@ -93,6 +93,7 @@ ms	tests	kind	unit
 58	5	module	tests.test_mistral_multimodal_embed
 124	14	module	tests.test_mistral_recipes
 116	20	module	tests.test_mods_lane_locality
+103	8	module	tests.test_muse_recipes
 10171	52	module	tests.test_needle_haystack
 95	3	class	tests.test_needle_haystack.NegativeControls
 1636	3	class	tests.test_needle_haystack.TestCalibrationSweep

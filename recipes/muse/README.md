@@ -72,6 +72,7 @@ Verify the live serve exposes both names and the `steering_scale` range before
 running any client:
 
 ```bash
+recipes/muse/verify-flare-muse-glimmer.sh --base-url http://127.0.0.1:8000
 curl -s http://127.0.0.1:8000/v1/models
 ```
 
@@ -148,11 +149,11 @@ numbers are claimed for either arm.
 sparkrun run recipes/muse/muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless-debloat-safe.yaml
 ```
 
-## Build, export, publish
+## Build, export, publish, verify
 
-The lane carries its arm64 GB10 image definitions and export/publish scripts,
-reusing the shared `recipes/ds4/flare-glp-proxy/` source as the Docker build
-context:
+The lane carries its arm64 GB10 image definitions and build/export/publish/verify
+scripts, reusing the shared `recipes/ds4/flare-glp-proxy/` source as the Docker
+build context:
 
 - [`Dockerfile.flare-muse-glimmer`](Dockerfile.flare-muse-glimmer) — single
   Rust stage compiling stock `flare` v0.7.9
@@ -167,6 +168,9 @@ context:
   Ignition export/preparation image with the `littlecedar/hyperflare-recipes`
   GLP v3 Muse post-layer hook and the Muse-Glimmer build gates; local-only by
   design (not a serving image).
+- [`build-flare-muse-glimmer-images.sh`](build-flare-muse-glimmer-images.sh) —
+  builds both images on an arm64 DGX Spark, supports `--dry-run`, `--push`,
+  and `--distribute-hosts`.
 - [`export-flare-muse-glimmer-core.sh`](export-flare-muse-glimmer-core.sh) —
   verifies the cached GLP GGUF SHA-256, runs TP=1 `ignition export` with the
   official Muse/DFlash2 flags and `--steering-sidecar`, verifies the signed
@@ -178,6 +182,12 @@ context:
   card, verifies the signed TP=1 core offline, and uploads it with resumable
   `HfApi.upload_large_folder`. It prompts for the signing-key passphrase and
   never stores it.
+- [`verify-flare-muse-glimmer.sh`](verify-flare-muse-glimmer.sh) —
+  zero-dependency Python 3 verifier testing `GET /v1/models`,
+  `GET /v1/models/{model}`, `POST /tokenize`, non-streaming and SSE
+  `POST /v1/chat/completions`, `POST /v1/responses` (including an explicit
+  `core_parameters.steering_scale` override), and RFC 6455 WebSocket
+  `GET /v1/responses` on both Muse model names.
 
 The published core's `flare inspect` reports `signatures_verified: true`,
 `format: payload`, `format_version: 2`, `ranks: 1`, `tensor_parallel: 1`,
