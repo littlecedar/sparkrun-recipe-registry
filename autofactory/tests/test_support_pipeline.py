@@ -1471,6 +1471,123 @@ class SupportPipelineTests(unittest.TestCase):
             )
         )
 
+    def test_delegated_verifying_deploy_plus_retry_keeps_deploy_kind_and_waits(self) -> None:
+        """A validated deploy escalation beside a retry waits; it is not retired."""
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        source = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Blocked asset source",
+            track=Track.PRODUCTION,
+            stage=Stage.ASSET_ACQUISITION,
+        )
+        source_gate = self.db.open_gate(
+            source.id,
+            GateType.FAILURE_TRIAGE,
+            "asset acquisition failed",
+            details={"support_class": "technical"},
+            pause_item=False,
+            initial_status=GateStatus.DEFERRED,
+        )
+        item = self._running(
+            Stage.VERIFYING,
+            spec={
+                "delegation": {
+                    "source_gate_id": source_gate.id,
+                    "source_item_id": source.id,
+                    "tier": 2,
+                }
+            },
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "inconclusive",
+                "checks": [
+                    {
+                        "name": "live_probe",
+                        "result": "fail",
+                        "evidence": "the running daemon still has the old probe",
+                    }
+                ],
+                "reason": "the corrected probe is not live in the daemon yet",
+                "escalation": {
+                    "kind": "deploy",
+                    "question": "Deploy the corrected probe and retry the blocked acquisition",
+                    "options": ["Merge the support branch, restart the daemon, and retry"],
+                    "requirements": [
+                        {
+                            "kind": "deploy",
+                            "summary": "merge the support branch and restart autofactory.service",
+                        },
+                        {
+                            "kind": "retry",
+                            "summary": "retry the blocked asset acquisition",
+                        },
+                    ],
+                },
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        deploy = updated.spec["support"]["deploy_required"]
+        self.assertEqual(
+            [req["kind"] for req in deploy["requirements"]], ["deploy", "retry"]
+        )
+        self.assertIs(self.db.get_gate(source_gate.id).status, GateStatus.DEFERRED)
+
+        # The next daemon start wakes the wait; a passing live verification then
+        # approves the source gate and requeues the blocked acquisition.
+        self.db.update_item(
+            item.id,
+            expected_version=updated.version,
+            next_retry_at=time.time() + 86400,
+            actor="test",
+        )
+        self.assertIn(
+            item.id, clear_deploy_prerequisites(self.db, deployed_head="head-after-deploy")
+        )
+        landed = self.db.get_item(item.id)
+        resumed = self.db.transition_item(
+            item.id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+            expected_version=landed.version,
+        )
+        res = self._run(
+            cfg,
+            resumed,
+            {
+                "verdict": "pass",
+                "checks": [
+                    {
+                        "name": "live_probe",
+                        "result": "pass",
+                        "evidence": "the live probe now recognizes the Infernix layout",
+                    }
+                ],
+                "reason": "the corrected probe is live",
+                "gate_outcome": {
+                    "decision": "approve",
+                    "rationale": "the blocked acquisition can retry with the fixed probe",
+                },
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(
+            (self.db.get_item(item.id).stage, self.db.get_item(item.id).status),
+            (Stage.DONE, ItemStatus.DONE),
+        )
+        self.assertIs(self.db.get_gate(source_gate.id).status, GateStatus.APPROVED)
+        source_now = self.db.get_item(source.id)
+        self.assertEqual(
+            (source_now.stage, source_now.status),
+            (Stage.ASSET_ACQUISITION, ItemStatus.QUEUED),
+        )
+
     def test_deploy_requirement_waits_for_the_daemon_without_an_owner_card(self) -> None:
         """A deploy prerequisite is recorded and waited on, never a second card or retirement."""
         bare, src = _init_bare_and_source(self.tmp)

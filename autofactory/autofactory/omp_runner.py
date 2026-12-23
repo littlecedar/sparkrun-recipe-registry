@@ -1078,18 +1078,18 @@ def _support_escalation(value: Any) -> dict[str, Any] | None:
             raise OmpSchemaError(
                 f"support escalation requirements[{idx}] must carry kind/summary only"
             )
-        kind = str(req.get("kind") or "").strip().lower()
+        req_kind = str(req.get("kind") or "").strip().lower()
         summary = req.get("summary")
-        if kind not in _REQUIREMENT_KINDS:
+        if req_kind not in _REQUIREMENT_KINDS:
             raise OmpSchemaError(
-                f"support escalation requirements[{idx}] kind {kind!r} is not a "
+                f"support escalation requirements[{idx}] kind {req_kind!r} is not a "
                 f"known requirement kind: {sorted(_REQUIREMENT_KINDS)}"
             )
         if not isinstance(summary, str) or not summary.strip():
             raise OmpSchemaError(
                 f"support escalation requirements[{idx}] summary must be non-empty"
             )
-        requirements.append({"kind": kind, "summary": summary.strip()})
+        requirements.append({"kind": req_kind, "summary": summary.strip()})
     return {
         "kind": kind,
         "question": question.strip(),
