@@ -755,6 +755,30 @@ only the audio cell needs the probe.
 sparkrun run recipes/liquidai/zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml -H <node> --cluster WOPR
 ```
 
+## Declined updates
+
+### Update finding `a2e5a4dc8209` — `superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0` (declined 2026-12-22)
+
+The `D:newer-quantisation` finding proposes replacing
+[`liquidai-lfm3-1.7b-q4km-llamacpp.yaml`](liquidai-lfm3-1.7b-q4km-llamacpp.yaml)'s vendor pin
+`LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` with
+`superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0`. It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| checkpoint identity | `superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0` (HF head sha `56cc76c01020c20acd35d05b9a41f29c2099c6d2`, lastModified `2026-12-22T12:01:17Z`, 0 downloads, 0 likes) is an abliterated ("heretic") Q4_0 derivative of `Vortecks/LFM3-1.7B-Heretic-Abliterated-GGUF` @ `d41a069845366e4770c12c104c1dff19ce7fe853`, not a newer quantisation of the pinned vendor weights. Swapping would change model identity and behavior. |
+| format / runtime support | the repo contains no `.gguf`: its file tree is only `.gitattributes`, `LICENSE`, `README.md`, `assets/capsule-banner.png` and a single 157 MB `LFM3-1.7B-Vortecks-Abliterated-Q4_0-from-Q4_K_M.siic` capsule. Reconstructing the GGUF requires the macOS/Apple-Silicon-only "Sii Unfold v0.5.1" client, so llama.cpp on the DGX Spark Linux node cannot download or serve it. |
+| receipt | the lane is explicitly the vendor's own Q4_K_M GGUF arm; swapping would invalidate the arm's 2026-12-13 measured receipt (`rcpt-f98328cd0d2f`). |
+
+`recipes/liquidai/liquidai-lfm3-1.7b-q4km-llamacpp.yaml` is unchanged:
+`model: LiquidAI/LFM3-1.7B-GGUF:Q4_K_M`,
+`model_revision: cd0c74c575b5c416f3011b5b4c298077f26ca8c2`, and its container digest stay exactly as
+they are. The finding is suppressed in `tools/recipe-updates-accepted.json`, and an archival
+tombstone at
+[`attic/liquidai/zz-declined-superiilab-sii-lfm3-1.7b-vortecks-abliterated-q4_0.yaml`](../../attic/liquidai/zz-declined-superiilab-sii-lfm3-1.7b-vortecks-abliterated-q4_0.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Fine-tuning
 
 `finetuning/` is where the toolkit survey lands — one entry per toolkit that can actually train an

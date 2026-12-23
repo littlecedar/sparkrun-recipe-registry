@@ -1,5 +1,33 @@
 {
+  "lint_baseline": {
+    "sparkrun_version": "",
+    "findings": []
+  },
   "accepted": [
+    {
+      "ref": "HelgeKeck/Qwen4-35B-A3B-NVFP4-Nibbler",
+      "class": "quant",
+      "reason": "Nibbler side file (dense-nvfp4.safetensors only, no config/tokenizer/full weights); not a standalone or SGLang-servable model",
+      "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^BlackwellBoy/Qwen4-35B-A3B-The-Italian-Job$",
+      "reason": "Declined finding 42bae19b2ecf: pinned RadixArk/Qwen4-35B-A3B-NVFP4 sha b5e5f103d0413640b83981af5b9cb932fd0e6d53 is unchanged upstream; candidate BlackwellBoy/Qwen4-35B-A3B-The-Italian-Job sha dddca505c573639e6e0c463f314ee2d5d5fe3572 is a modified derivative, not a drop-in NVFP4 refresh: it edits 130 projections (Swift + Spellbreaker, refusal behavior may change), uses OSAQ10 experts with a custom dense QTIP sidecar, FP8 KV and the ALDRISE/vLLM single-Spark TP=1 runtime, so it cannot run on this recipe's unmodified lmsysorg/sglang:qwen4 NVFP4/MTP path and needs its own runtime image, asset acquisition and third-party license review",
+      "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^ElectricGoal/flung-8b-engine$",
+      "reason": "Arm serves BF16 via its transformers reference launcher (custom FlungModel auto_map); child is FLUNGENG engine files for a third-party binary, not a transformers checkpoint. Base license matches CC-BY-NC-4.0.",
+      "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^Hugme06/Qwen4-35B-A3B-NVFP4-GGUF$",
+      "reason": "Hugme06/Qwen4-35B-A3B-NVFP4-GGUF is a llama.cpp GGUF conversion requiring NVFP4 kernels, not a safetensors update for this sglang arm",
+      "since": "2026-12-16"
+    },
     {
       "class": "quant",
       "ref": "^IteraCompute/flung-8b-NVFP4$",
@@ -8,15 +36,45 @@
     },
     {
       "class": "quant",
-      "ref": "^openmodelkit/LFM3-1\\.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK$",
-      "reason": "Experimental 0xSero Omarchy LoRA kit over the same LiquidAI/LFM3-1.7B-GGUF Q4_K_M revision cd0c74c5; not a newer quantisation, and the recipe is the fixed LiquidAI base-model fleet image smoke vehicle rather than an arm",
+      "ref": "^Ninnix96/MiniCPM5-15B-A2\\.5B-GGUF$",
+      "reason": "False positive for the BF16 vLLM arm: the repo's sole artifact is MiniCPM5-15B-A2.5B-Q4K-MXFP4-Q8.gguf, a mixed Q4_K/MXFP4/Q8_0 GGUF for mainline llama.cpp; the pinned vllm/vllm-openai:nightly digest f86e0006 has no in-tree GGUF loader (vllm-gguf-plugin is not installed and does not dequantize MXFP4 tensors), so it cannot load this artifact; keep the BF16 openbmb/MiniCPM5-15B-A2.5B arm unchanged",
+      "since": "2026-12-16"
+    },
+    {
+      "ref": "^PaoAI/Inkling-2-Mini-PaoAI-STRIX-GGUF$",
+      "class": "quant",
+      "reason": "llama.cpp GGUF quant for AMD Strix Halo gfx1151 with PaoAI private engine; incompatible with the SGLang/NVIDIA GB10 vendor NVFP4 DFlash2 arm thinkingmachines/Inkling-2-Mini@c9d02830, so not a valid model replacement",
       "since": "2026-12-16"
     },
     {
       "class": "quant",
-      "ref": "^openmodelkit/LFM3-1\\.7B-Q4_K_M-llamacpp-OMK$",
-      "reason": "Open Model Kit re-packaging of the exact LiquidAI/LFM3-1.7B-GGUF Q4_K_M weights already pinned at revision cd0c74c575b5c416f3011b5b4c298077f26ca8c2; not a newer quantisation",
+      "ref": "^Plus-Ten/DeepSeek-V4\\.1-Flash-1214-EXL3-2\\.8bpw$",
+      "reason": "Declined: recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml is a flare-glp arm whose served weights are the signed littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless TP=4 core exported from deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522 (mxfp4). littlecedar/hyperflare-inference docs/flare-dsv41-weightless.md documents the top-level model/model_revision as intentionally fixed to that base checkpoint so sparkrun's runtime-cache leaf and /cache/runtime trust/plugin state stay stable; flare-glp serves the prepared core's model.safetensors and cannot load an EXL3 checkpoint. The served aliases are deepseek-ai/DeepSeek-V4.1-Flash-1214 and deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless (dual-name evidence rcpt-383d7f021a7c); changing the top-level model would mislabel the arm and move the cache. No recipe edit; keep the pin.",
+      "since": "2026-12-20"
+    },
+    {
+      "class": "quant",
+      "ref": "^Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt$",
+      "reason": "Basalt single-file conversion for Stralith/Basalt v0.8.0, not Transformers/SGLang-loadable safetensors: the pinned lmsysorg/sglang:qwen4 recipe serves the upstream nvidia/Qwen4-35B-A3B-NVFP4 snapshot and cannot load it; conversion is lossy and unmeasured",
       "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^SC117/Qwen3[.]8-Flash-Next-abliterated-UD-GGUF$",
+      "reason": "abliterated 144-tensor derivative of unsloth/Qwen3.8-Flash-Next-GGUF, not a newer quantisation of the same checkpoint; cybersec capability lane, and no matching UD-Q3_K_XL tier (only UD-IQ1_S/IQ2_XS/UD-IQ3_XXS/UD-IQ4_XS)",
+      "since": "2026-12-16"
+    },
+    {
+      "ref": "^SourceHat-Labs/Inkling-2-Mini-EXL3-8\\.6bpw(-abliterated)?$",
+      "class": "quant",
+      "reason": "Declined candidate SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw-abliterated (sha a6fb48e75d402028642f17506b325bb6aa933ca1) is a weight-only custom pack (inkling-pack.json format inkling2-loop-exl3-experts-v1, required_runtime 'Inkling native ExLlamaV3, not stock Transformers'; stock Transformers and ExLlamaV3 do not load it). No sparkrun lane runtime or in-fleet image (sglang/vllm-distributed/vllm-ray/trtllm/atlas/modular-max/tokenary/llama-cpp/eugr-vllm) loads exl3/inkling2-loop-exl3-experts-v1 on GB10/sm121; public third-party GB10 engines (veloGB10, TensorFold) are not sparkrun runtimes, absent from lane images, and unproven for this pack format/support_format=source. It cannot substitute into the NVFP4 SGLang day-0 image (lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de), its base revision ed40e7da625f594fc9c4990f5f66be24873c22d7 differs from the lane pin c9d028302cd0f035fdf8e7e91f089a4ce94d2195 required for the vLLM/SGLang A/B, the ARA-abliterated layers 2-20 attention o_proj change is a behavior change (plus Thinking Machines' Model Acceptable Use Policy), and its bundled INT8 DSpark draft conflicts with the wired incoai/Inkling-2-Mini-DFlash2 drafter. The older non-abliterated SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw shares the same custom format, runtime requirement and non-lane base revision, so it is also unusable as a lane arm. Finding 0feefecc0d6c does not edit recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml.",
+      "since": "2026-12-16"
+    },
+    {
+      "ref": "^ThinkOff/MiniCPM5-15B-A2\\.5B-NVFP4-experts$",
+      "class": "quant",
+      "reason": "False positive for the BF16 vLLM QC arm and the existing NVFP4 sibling: ThinkOff/MiniCPM5-15B-A2.5B-NVFP4-experts @ 957bde59a6bcebacba1c597597d8c6dffd5dc9d1 is a partial conversion of layers 1-27 experts to ModelOpt NVFP4 with dense weights left in BF16 (10.5 GB), built for the TensorFold/LocalFrontier on-device engine and explicitly untested in Transformers, vLLM and SGLang; it cannot replace the BF16 openbmb/MiniCPM5-15B-A2.5B arm, and the lane already has a compressed-tensors NVFP4 arm (Xylolabs/MiniCPM5-15B-A2.5B-NVFP4)",
+      "since": "2026-12-17"
     },
     {
       "ref": "^Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed$",
@@ -32,108 +90,8 @@
     },
     {
       "class": "quant",
-      "ref": "^Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt$",
-      "reason": "Basalt single-file conversion for Stralith/Basalt v0.8.0, not Transformers/SGLang-loadable safetensors: the pinned lmsysorg/sglang:qwen4 recipe serves the upstream nvidia/Qwen4-35B-A3B-NVFP4 snapshot and cannot load it; conversion is lossy and unmeasured",
-      "since": "2026-12-16"
-    },
-    {
-      "class": "quant",
-      "ref": "^prithivMLmods/nvidia-Qwen4-35B-NVFP4-GGUF$",
-      "reason": "llama.cpp GGUF repack (nvfp4/fp4 tags on a .gguf-only repo with mmproj files, no config/tokenizer/processor files) of nvidia/Qwen4-35B-NVFP4, not a newer quantisation; cannot replace the sglang arm's ModelOpt safetensors snapshot, and the lane already ships a llama.cpp GGUF arm on ggml-org/Qwen4-35B-A3B-GGUF",
-      "since": "2026-12-16"
-    },
-    {
-      "class": "quant",
-      "ref": "^Ninnix96/MiniCPM5-15B-A2\\.5B-GGUF$",
-      "reason": "False positive for the BF16 vLLM arm: the repo's sole artifact is MiniCPM5-15B-A2.5B-Q4K-MXFP4-Q8.gguf, a mixed Q4_K/MXFP4/Q8_0 GGUF for mainline llama.cpp; the pinned vllm/vllm-openai:nightly digest f86e0006 has no in-tree GGUF loader (vllm-gguf-plugin is not installed and does not dequantize MXFP4 tensors), so it cannot load this artifact; keep the BF16 openbmb/MiniCPM5-15B-A2.5B arm unchanged",
-      "since": "2026-12-16"
-    },
-    {
-      "ref": "^PaoAI/Inkling-2-Mini-PaoAI-STRIX-GGUF$",
-      "class": "quant",
-      "reason": "llama.cpp GGUF quant for AMD Strix Halo gfx1151 with PaoAI private engine; incompatible with the SGLang/NVIDIA GB10 vendor NVFP4 DFlash2 arm thinkingmachines/Inkling-2-Mini@c9d02830, so not a valid model replacement",
-      "since": "2026-12-16"
-    },
-    {
-      "ref": "^ThinkOff/MiniCPM5-15B-A2\\.5B-NVFP4-experts$",
-      "class": "quant",
-      "reason": "False positive for the BF16 vLLM QC arm and the existing NVFP4 sibling: ThinkOff/MiniCPM5-15B-A2.5B-NVFP4-experts @ 957bde59a6bcebacba1c597597d8c6dffd5dc9d1 is a partial conversion of layers 1-27 experts to ModelOpt NVFP4 with dense weights left in BF16 (10.5 GB), built for the TensorFold/LocalFrontier on-device engine and explicitly untested in Transformers, vLLM and SGLang; it cannot replace the BF16 openbmb/MiniCPM5-15B-A2.5B arm, and the lane already has a compressed-tensors NVFP4 arm (Xylolabs/MiniCPM5-15B-A2.5B-NVFP4)",      "since": "2026-12-17"
-    },
-    {
-      "class": "quant",
-      "ref": "^doth4580/MiniCPM5-15B-A2\\.5B-VeloQ1-4\\.00bpw$",
-      "reason": "False positive for the BF16 vLLM arm: VeloQ1-4.00bpw is a custom TFP5 v5 (.tffp5/quant_method asym_tfq5_chalice_v1) 4.00 bpw quant pack for the veloGB10/gb10_inference engine, not a BF16 or vLLM-loadable checkpoint; the pinned vllm/vllm-openai:nightly digest f86e0006 cannot load it, and the lane already ships NVFP4 and GGUF 4-bit siblings, so keep the BF16 openbmb/MiniCPM5-15B-A2.5B@7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6 arm unchanged",      "since": "2026-12-17"
-    },
-    {
-      "class": "quant",
-      "ref": "^BlackwellBoy/Qwen4-35B-A3B-The-Italian-Job$",
-      "reason": "Declined finding 42bae19b2ecf: pinned RadixArk/Qwen4-35B-A3B-NVFP4 sha b5e5f103d0413640b83981af5b9cb932fd0e6d53 is unchanged upstream; candidate BlackwellBoy/Qwen4-35B-A3B-The-Italian-Job sha dddca505c573639e6e0c463f314ee2d5d5fe3572 is a modified derivative, not a drop-in NVFP4 refresh: it edits 130 projections (Swift + Spellbreaker, refusal behavior may change), uses OSAQ10 experts with a custom dense QTIP sidecar, FP8 KV and the ALDRISE/vLLM single-Spark TP=1 runtime, so it cannot run on this recipe's unmodified lmsysorg/sglang:qwen4 NVFP4/MTP path and needs its own runtime image, asset acquisition and third-party license review",
-      "since": "2026-12-16"
-    },
-    {
-      "class": "quant",
-      "ref": "^Hugme06/Qwen4-35B-A3B-NVFP4-GGUF$",
-      "reason": "Hugme06/Qwen4-35B-A3B-NVFP4-GGUF is a llama.cpp GGUF conversion requiring NVFP4 kernels, not a safetensors update for this sglang arm",
-      "since": "2026-12-16"
-    },
-    {
-      "class": "quant",
-      "ref": "^ElectricGoal/flung-8b-engine$",
-      "reason": "Arm serves BF16 via its transformers reference launcher (custom FlungModel auto_map); child is FLUNGENG engine files for a third-party binary, not a transformers checkpoint. Base license matches CC-BY-NC-4.0.",
-      "since": "2026-12-16"
-    },
-    {
-      "ref": "^SourceHat-Labs/Inkling-2-Mini-EXL3-8\\.6bpw(-abliterated)?$",
-      "class": "quant",
-      "reason": "Declined candidate SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw-abliterated (sha a6fb48e75d402028642f17506b325bb6aa933ca1) is a weight-only custom pack (inkling-pack.json format inkling2-loop-exl3-experts-v1, required_runtime 'Inkling native ExLlamaV3, not stock Transformers'; stock Transformers and ExLlamaV3 do not load it). No sparkrun lane runtime or in-fleet image (sglang/vllm-distributed/vllm-ray/trtllm/atlas/modular-max/tokenary/llama-cpp/eugr-vllm) loads exl3/inkling2-loop-exl3-experts-v1 on GB10/sm121; public third-party GB10 engines (veloGB10, TensorFold) are not sparkrun runtimes, absent from lane images, and unproven for this pack format/support_format=source. It cannot substitute into the NVFP4 SGLang day-0 image (lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de), its base revision ed40e7da625f594fc9c4990f5f66be24873c22d7 differs from the lane pin c9d028302cd0f035fdf8e7e91f089a4ce94d2195 required for the vLLM/SGLang A/B, the ARA-abliterated layers 2-20 attention o_proj change is a behavior change (plus Thinking Machines' Model Acceptable Use Policy), and its bundled INT8 DSpark draft conflicts with the wired incoai/Inkling-2-Mini-DFlash2 drafter. The older non-abliterated SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw shares the same custom format, runtime requirement and non-lane base revision, so it is also unusable as a lane arm. Finding 0feefecc0d6c does not edit recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml.",
-      "since": "2026-12-16"
-    },
-    {
-      "class": "quant",
-      "ref": "^matoaka/PaddleOCR-VL-1\\.8-int8-ov$",
-      "reason": "matoaka/PaddleOCR-VL-1.8-int8-ov is an OpenVINO IR pack (library_name openvino; llm_embd/llm_stateful/vision .xml/.bin weights, no safetensors/PyTorch checkpoint) and cannot be loaded by this recipe's vLLM lane, which serves PaddlePaddle/PaddleOCR-VL-1.8 BF16 at ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
-      "since": "2026-12-18"
-    },
-    {
-      "class": "quant",
-      "ref": "^Plus-Ten/DeepSeek-V4\\.1-Flash-1214-EXL3-2\\.8bpw$",
-      "reason": "Declined: recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml is a flare-glp arm whose served weights are the signed littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless TP=4 core exported from deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522 (mxfp4). littlecedar/hyperflare-inference docs/flare-dsv41-weightless.md documents the top-level model/model_revision as intentionally fixed to that base checkpoint so sparkrun's runtime-cache leaf and /cache/runtime trust/plugin state stay stable; flare-glp serves the prepared core's model.safetensors and cannot load an EXL3 checkpoint. The served aliases are deepseek-ai/DeepSeek-V4.1-Flash-1214 and deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless (dual-name evidence rcpt-383d7f021a7c); changing the top-level model would mislabel the arm and move the cache. No recipe edit; keep the pin.",
-      "since": "2026-12-20"
-    },
-    {
-      "class": "quant",
-      "ref": "^local-inference-lab/PaddleOCR-VL-1\\.8-FLARE$",
-      "reason": "Declined: local-inference-lab/PaddleOCR-VL-1.8-FLARE (sha a4e9d22a6db2dcab2d592f9a5fd52275a4dcb11b) is a HyperFlare SM120/gb10 core pack (config.json + publisher.json + signed payloads, run via the flutter/flare binary and gated on unmerged NVIDIA/hyperflare-inference PRs #1297 and #1298), not a safetensors checkpoint loadable by recipes/media/paddleocr-vl-1.8-0.9b-bf16-ocr-vllm.yaml's stock vLLM 0.33.0 lane, which already serves the upstream PaddlePaddle/PaddleOCR-VL-1.8 BF16 at ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
-      "since": "2026-12-21"
-    },
-    {
-      "class": "quant",
-      "ref": "^SC117/Qwen3[.]8-Flash-Next-abliterated-UD-GGUF$",
-      "reason": "abliterated 144-tensor derivative of unsloth/Qwen3.8-Flash-Next-GGUF, not a newer quantisation of the same checkpoint; cybersec capability lane, and no matching UD-Q3_K_XL tier (only UD-IQ1_S/IQ2_XS/UD-IQ3_XXS/UD-IQ4_XS)",
-      "since": "2026-12-16"
-    },
-    {
-      "class": "quant",
       "ref": "^Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed-FP16$",
       "reason": "MLX/MTPLX Apple-Silicon pack (library_name mtplx; mlx/mac/apple-silicon tags; MLX-packed safetensors), not serveable by sglang on DGX Spark GB10; targets base revision 5703cc20 while the arm pins c9d02830 for A/B parity with the vLLM arm",
-      "since": "2026-12-16"
-    },
-    {
-      "class": "quant",
-      "ref": "^naiss-se/hemma-inkling-2-mini-v0\\.7$",
-      "reason": "Swedish RLVR/GRPO fine-tune of thinkingmachines/Inkling-2-Mini (LoRA merged into BF16 attention, 176 frozen native NVFP4/MXFP8 expert tensors, vLLM --trust-remote-code); same NVFP4/MXFP8 layout, not a newer quantisation of the boot-verified Inkling-2-Mini pin",
-      "since": "2026-12-16"
-    },
-    {
-      "ref": "palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4",
-      "class": "quant",
-      "since": "2026-12-16",
-      "reason": "Declined finding dc5902d9bbc2 for recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml: palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4@abc22472 is a refusal-ablated ('heretic'/'abliteration') derivative (six directions removed at 48 layer steps, hacking/cybersecurity-prioritised), not a plain NVFP4 quantisation, with unreviewed quality regressions (MMLU-Pro ~5 points and AIME ~17 points below base) and no measurements on images, agent/tool use, coding or long context. The official thinkingmachines/Inkling-2-Mini checkpoint already ships mixed NVFP4+MXFP8 and the arm is boot-verified at c9d028302cd0f035fdf8e7e91f089a4ce94d2195 with a 2026-12-12 measured receipt paired to rcpt-0adcfab4e41f; swapping to this derivative would change model behaviour and invalidate the receipt and A/B pair. Source: https://huggingface.co/palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4"
-    },
-    {
-      "ref": "HelgeKeck/Qwen4-35B-A3B-NVFP4-Nibbler",
-      "class": "quant",
-      "reason": "Nibbler side file (dense-nvfp4.safetensors only, no config/tokenizer/full weights); not a standalone or SGLang-servable model",
       "since": "2026-12-16"
     },
     {
@@ -144,13 +102,63 @@
     },
     {
       "class": "quant",
+      "ref": "^doth4580/MiniCPM5-15B-A2\\.5B-VeloQ1-4\\.00bpw$",
+      "reason": "False positive for the BF16 vLLM arm: VeloQ1-4.00bpw is a custom TFP5 v5 (.tffp5/quant_method asym_tfq5_chalice_v1) 4.00 bpw quant pack for the veloGB10/gb10_inference engine, not a BF16 or vLLM-loadable checkpoint; the pinned vllm/vllm-openai:nightly digest f86e0006 cannot load it, and the lane already ships NVFP4 and GGUF 4-bit siblings, so keep the BF16 openbmb/MiniCPM5-15B-A2.5B@7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6 arm unchanged",
+      "since": "2026-12-17"
+    },
+    {
+      "class": "quant",
       "ref": "^goodmai/Spark-X2\\.6-4B-MLX-MACaQ-Hadamard-4\\.25bpw$",
       "reason": "Declined finding 7382561d01e8 for recipes/explore/spark-x2.6-4b-bf16-sglang.yaml: goodmai/Spark-X2.6-4B-MLX-MACaQ-Hadamard-4.25bpw is an Apple Silicon MLX-only pack (library_name mlx-lm, tags mlx/mxfp4/apple-silicon, macaq_model.py + online Hadamard rotation, Basalt/MLX serving) with no loadable CUDA/sm_121 SGLang path, and the live arm is the deliberately bf16 measured control for the FP8/INT8 tier A/B, so a lossy 4.25bpw third-party pack would invalidate the control and its receipt; the finding also carries no resolved 40-character model_revision. Recipe unchanged.",
       "since": "2026-12-22"
+    },
+    {
+      "class": "quant",
+      "ref": "^local-inference-lab/PaddleOCR-VL-1\\.8-FLARE$",
+      "reason": "Declined: local-inference-lab/PaddleOCR-VL-1.8-FLARE (sha a4e9d22a6db2dcab2d592f9a5fd52275a4dcb11b) is a HyperFlare SM120/gb10 core pack (config.json + publisher.json + signed payloads, run via the flutter/flare binary and gated on unmerged NVIDIA/hyperflare-inference PRs #1297 and #1298), not a safetensors checkpoint loadable by recipes/media/paddleocr-vl-1.8-0.9b-bf16-ocr-vllm.yaml's stock vLLM 0.33.0 lane, which already serves the upstream PaddlePaddle/PaddleOCR-VL-1.8 BF16 at ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
+      "since": "2026-12-21"
+    },
+    {
+      "class": "quant",
+      "ref": "^matoaka/PaddleOCR-VL-1\\.8-int8-ov$",
+      "reason": "matoaka/PaddleOCR-VL-1.8-int8-ov is an OpenVINO IR pack (library_name openvino; llm_embd/llm_stateful/vision .xml/.bin weights, no safetensors/PyTorch checkpoint) and cannot be loaded by this recipe's vLLM lane, which serves PaddlePaddle/PaddleOCR-VL-1.8 BF16 at ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
+      "since": "2026-12-18"
+    },
+    {
+      "class": "quant",
+      "ref": "^naiss-se/hemma-inkling-2-mini-v0\\.7$",
+      "reason": "Swedish RLVR/GRPO fine-tune of thinkingmachines/Inkling-2-Mini (LoRA merged into BF16 attention, 176 frozen native NVFP4/MXFP8 expert tensors, vLLM --trust-remote-code); same NVFP4/MXFP8 layout, not a newer quantisation of the boot-verified Inkling-2-Mini pin",
+      "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^openmodelkit/LFM3-1\\.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK$",
+      "reason": "Experimental 0xSero Omarchy LoRA kit over the same LiquidAI/LFM3-1.7B-GGUF Q4_K_M revision cd0c74c5; not a newer quantisation, and the recipe is the fixed LiquidAI base-model fleet image smoke vehicle rather than an arm",
+      "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^openmodelkit/LFM3-1\\.7B-Q4_K_M-llamacpp-OMK$",
+      "reason": "Open Model Kit re-packaging of the exact LiquidAI/LFM3-1.7B-GGUF Q4_K_M weights already pinned at revision cd0c74c575b5c416f3011b5b4c298077f26ca8c2; not a newer quantisation",
+      "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^prithivMLmods/nvidia-Qwen4-35B-NVFP4-GGUF$",
+      "reason": "llama.cpp GGUF repack (nvfp4/fp4 tags on a .gguf-only repo with mmproj files, no config/tokenizer/processor files) of nvidia/Qwen4-35B-NVFP4, not a newer quantisation; cannot replace the sglang arm's ModelOpt safetensors snapshot, and the lane already ships a llama.cpp GGUF arm on ggml-org/Qwen4-35B-A3B-GGUF",
+      "since": "2026-12-16"
+    },
+    {
+      "ref": "^superiilab/Sii-LFM3-1[.]7B-Vortecks-Abliterated-Q4_0$",
+      "class": "quant",
+      "reason": "Declined finding a2e5a4dc8209 for recipes/liquidai/liquidai-lfm3-1.7b-q4km-llamacpp.yaml: superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0@56cc76c01020c20acd35d05b9a41f29c2099c6d2 publishes no GGUF (only a 157 MB .siic capsule requiring macOS/Apple-Silicon Sii Unfold v0.5.1 to reconstruct), so the llama.cpp lane cannot fetch or serve it; it is also an abliterated Q4_0 derivative of Vortecks/LFM3-1.7B-Heretic-Abliterated-GGUF, not a newer quantisation of the pinned vendor LiquidAI/LFM3-1.7B-GGUF:Q4_K_M@cd0c74c575b5c416f3011b5b4c298077f26ca8c2, and swapping would change model identity and invalidate the 2026-12-13 measured receipt. Recipe unchanged.",
+      "since": "2026-12-22"
+    },
+    {
+      "ref": "palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4",
+      "class": "quant",
+      "since": "2026-12-16",
+      "reason": "Declined finding dc5902d9bbc2 for recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml: palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4@abc22472 is a refusal-ablated ('heretic'/'abliteration') derivative (six directions removed at 48 layer steps, hacking/cybersecurity-prioritised), not a plain NVFP4 quantisation, with unreviewed quality regressions (MMLU-Pro ~5 points and AIME ~17 points below base) and no measurements on images, agent/tool use, coding or long context. The official thinkingmachines/Inkling-2-Mini checkpoint already ships mixed NVFP4+MXFP8 and the arm is boot-verified at c9d028302cd0f035fdf8e7e91f089a4ce94d2195 with a 2026-12-12 measured receipt paired to rcpt-0adcfab4e41f; swapping to this derivative would change model behaviour and invalidate the receipt and A/B pair. Source: https://huggingface.co/palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4"
     }
-  ],
-  "lint_baseline": {
-    "sparkrun_version": "",
-    "findings": []
-  }
+  ]
 }

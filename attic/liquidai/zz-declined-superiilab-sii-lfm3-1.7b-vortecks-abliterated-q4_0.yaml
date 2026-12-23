@@ -1,0 +1,93 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding a2e5a4dc8209 (D:newer-quantisation)
+# for superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0 against
+# recipes/liquidai/liquidai-lfm3-1.7b-q4km-llamacpp.yaml. The finding proposed
+# replacing the pinned vendor model LiquidAI/LFM3-1.7B-GGUF:Q4_K_M @
+# cd0c74c575b5c416f3011b5b4c298077f26ca8c2. Observed HF API head sha
+# 56cc76c01020c20acd35d05b9a41f29c2099c6d2 (lastModified
+# 2026-12-22T12:01:17Z, 0 downloads, 0 likes). The repo contains NO .gguf: its
+# tree is only .gitattributes, LICENSE, README.md, assets/capsule-banner.png
+# and a single 157 MB LFM3-1.7B-Vortecks-Abliterated-Q4_0-from-Q4_K_M.siic
+# capsule that requires the macOS/Apple-Silicon-only "Sii Unfold v0.5.1"
+# client to reconstruct the GGUF, so llama.cpp on the Linux DGX Spark cannot
+# download or serve it. It is also an abliterated ("heretic") Q4_0 derivative
+# of Vortecks/LFM3-1.7B-Heretic-Abliterated-GGUF @
+# d41a069845366e4770c12c104c1dff19ce7fe853, not a newer quantisation of the
+# pinned vendor weights. Swapping would change model identity and behavior and
+# invalidate the arm's 2026-12-13 measured receipt (rcpt-f98328cd0d2f). See
+# recipes/liquidai/README.md (Declined updates) and decline_reason below.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0
+model_revision: 56cc76c01020c20acd35d05b9a41f29c2099c6d2
+# Placeholder runtime/container copied from the live llama.cpp recipe; this
+# repo publishes no GGUF for llama.cpp to load.
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
+runtime: llama-cpp
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding a2e5a4dc8209:
+  superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0 publishes no GGUF, only a
+  157 MB .siic capsule requiring the macOS/Apple-Silicon Sii Unfold v0.5.1
+  client to reconstruct, so the llama.cpp lane cannot fetch or serve it; it is
+  also an abliterated Q4_0 derivative of Vortecks/LFM3-1.7B-Heretic-Abliterated-GGUF,
+  not a newer quantisation of the pinned vendor LiquidAI/LFM3-1.7B-GGUF:Q4_K_M.
+  Observed HF API sha 56cc76c01020c20acd35d05b9a41f29c2099c6d2. Not adopted;
+  archival only.
+
+decline_reason: >-
+  Decline finding a2e5a4dc8209 (D:newer-quantisation); keep the pinned vendor
+  model LiquidAI/LFM3-1.7B-GGUF:Q4_K_M @
+  cd0c74c575b5c416f3011b5b4c298077f26ca8c2. The finding proposed replacing it
+  with superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0. The observed repo
+  (HF sha 56cc76c01020c20acd35d05b9a41f29c2099c6d2, lastModified
+  2026-12-22T12:01:17Z, 0 downloads, 0 likes) contains NO .gguf: its file tree
+  is only .gitattributes, LICENSE, README.md, assets/capsule-banner.png and a
+  single 157 MB LFM3-1.7B-Vortecks-Abliterated-Q4_0-from-Q4_K_M.siic capsule.
+  The capsule requires the macOS/Apple-Silicon-only "Sii Unfold v0.5.1" client
+  to reconstruct the GGUF, so llama.cpp on the DGX Spark Linux node cannot
+  download or serve it. It is also an abliterated ("heretic") Q4_0 derivative
+  of Vortecks/LFM3-1.7B-Heretic-Abliterated-GGUF @
+  d41a069845366e4770c12c104c1dff19ce7fe853, not a newer quantisation of the
+  pinned vendor weights. The lane is explicitly the vendor's own Q4_K_M GGUF,
+  and swapping would change model identity and behavior and invalidate the
+  arm's 2026-12-13 measured receipt (rcpt-f98328cd0d2f). Recipe unchanged.
+
+metadata:
+  model_url: https://huggingface.co/superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0
+  model_params: "1.7B"
+  model_dtype: q4_0
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  tags: declined, abliterated, sii-capsule, do-not-boot, liquidai
+
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0
+  ctx_size: 262144
+  parallel: 1
+  n_gpu_layers: 999
+  flash_attn: auto
+
+command: >
+  llama-server -hf {model}
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  --parallel {parallel}
+  --kv-unified
+  --n-gpu-layers {n_gpu_layers}
+  --flash-attn {flash_attn}
+  --jinja
+  --no-webui
+  --load-mode none
+  --cont-batching
+  --metrics

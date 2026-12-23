@@ -18,7 +18,7 @@
     "shipped": 7
    },
    "explore": {
-    "attic": 47,
+    "attic": 48,
     "shipped": 18
    },
    "glm": {
@@ -42,7 +42,7 @@
     "shipped": 2
    },
    "liquidai": {
-    "attic": 0,
+    "attic": 1,
     "shipped": 8
    },
    "media": {
@@ -75,13 +75,13 @@
    }
   },
   "by_status": {
-   "attic": 207,
+   "attic": 209,
    "shipped": 99
   }
  },
  "counts": {
-  "families": 153,
-  "recipes": 306
+  "families": 155,
+  "recipes": 308
  },
  "families": [
   {
@@ -2231,6 +2231,21 @@
    ]
   },
   {
+   "attic": 1,
+   "family": "sii-lfm3-vortecks-abliterated-0",
+   "quants": [
+    "q4_0"
+   ],
+   "runtimes": [
+    "llama-cpp"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "1.7B"
+   ]
+  },
+  {
    "attic": 0,
    "family": "skill-venus-embedding",
    "quants": [
@@ -2397,6 +2412,21 @@
    "shipped_path": "recipes/explore/spark-x2.6-4b-bf16-sglang.yaml",
    "sizes": [
     "4B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "x2.6-macaq-hadamard-4.25bpw",
+   "quants": [
+    "mxfp4"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "4.11B"
    ]
   },
   {
@@ -7281,6 +7311,33 @@
   },
   {
    "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "x2.6-macaq-hadamard-4.25bpw",
+   "kv_dtype": "",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "goodmai/Spark-X2.6-4B-MLX-MACaQ-Hadamard-4.25bpw",
+   "model_dtype": "mxfp4",
+   "model_params": "4.11B",
+   "model_revision": "",
+   "path": "attic/explore/zz-declined-goodmai-spark-x2.6-4b-mlx-macaq-hadamard-4.25bpw.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "goodmai/Spark-X2.6-4B-MLX-MACaQ-Hadamard-4.25bpw",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "mlx",
+    "mxfp4",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:nightly-dev-cu13-20261110-4a5c6b8f@sha256:59197db6ceaca76a7dba64fe10e45a067952ff97f63434c38df3ac149e50c193",
    "draft_model": "",
    "eval_only": false,
@@ -8807,6 +8864,34 @@
    "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
    "status": "attic",
    "tags": []
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "sii-lfm3-vortecks-abliterated-0",
+   "kv_dtype": "",
+   "lane": "liquidai",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0",
+   "model_dtype": "q4_0",
+   "model_params": "1.7B",
+   "model_revision": "56cc76c01020c20acd35d05b9a41f29c2099c6d2",
+   "path": "attic/liquidai/zz-declined-superiilab-sii-lfm3-1.7b-vortecks-abliterated-q4_0.yaml",
+   "quant": "q4_0",
+   "runtime": "llama-cpp",
+   "served": "superiilab/Sii-LFM3-1.7B-Vortecks-Abliterated-Q4_0",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "abliterated",
+    "sii-capsule",
+    "do-not-boot",
+    "liquidai"
+   ]
   },
   {
    "base_model": "",
@@ -10542,6 +10627,6 @@
    ]
   }
  ],
- "source_commit": "c25e8e7de776f72a64ca942c94dc6a78cf8820cb",
+ "source_commit": "fe93233cb8954044925a277ae370e648c3156430",
  "version": 1
 }
