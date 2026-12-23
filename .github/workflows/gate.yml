@@ -21,7 +21,8 @@
 #    (`tools/ci-shard-times.tsv`). The roster is the tracked tree, not the table, so a
 #    new test module still runs (with a median weight and a warning); a stale table can
 #    only mis-balance. One shard is one `python -m unittest` over its units, so the
-#    interpreter starts once per shard.
+#    interpreter starts once per shard. Stateful classes excluded from method
+#    splitting (e.g. WebdjangoBoardTests) stay whole as their class unit.
 #
 # The same diff drives pull_request, merge_group and branch pushes. A base we cannot
 # fetch (a tag push, workflow_dispatch, or a rewritten/gone base) selects every

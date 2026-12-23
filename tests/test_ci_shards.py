@@ -7,7 +7,9 @@ wrong silently and all are guarded here:
 * a split module whose class list has drifted from the table -- the new class's
   tests would never run;
 * a method-split class whose method list has drifted from the table -- the new
-  method would never run.
+  method would never run;
+* a method row for a class excluded from method splitting -- a stateful class
+  must stay whole as its class unit.
 
 The roster is the tracked tree, not the table, so the first is checked by
 comparing `units()` with `git ls-files`. The other two are checked by loading
@@ -61,15 +63,21 @@ def table_rows(suite: str) -> list[tuple[int, int, str, str]]:
     return rows
 
 
-def method_row_findings(rows, modules) -> list[str]:
-    """Method rows must name a class row in the same table and a tracked module."""
+def method_row_findings(rows, modules, excluded=frozenset()) -> list[str]:
+    """Method rows must name a class row in the same table and a tracked module.
+
+    A class listed in the suite's `method_split_exclude` must never have method
+    rows: its methods share class/fixture state and are only safe in one unit.
+    """
     classes = {unit for _ms, _t, kind, unit in rows if kind == "class"}
     findings = []
     for _ms, _t, kind, unit in rows:
         if kind != "method":
             continue
         klass = unit.rsplit(".", 1)[0]
-        if klass not in classes:
+        if klass in excluded:
+            findings.append(f"{unit}: method row for an excluded class")
+        elif klass not in classes:
             findings.append(f"{unit}: method row without a class row")
         elif klass.rsplit(".", 1)[0] not in modules:
             findings.append(f"{unit}: method row for an untracked module")
@@ -142,8 +150,10 @@ class Roster(unittest.TestCase):
 
     def test_every_method_row_belongs_to_a_class_and_tracked_module(self):
         for suite in ("repo", "autofactory"):
+            excluded = self.tool.SUITES[suite].get("method_split_exclude", frozenset())
             findings = method_row_findings(table_rows(suite),
-                                           set(self.tool.tracked_modules(suite)))
+                                          set(self.tool.tracked_modules(suite)),
+                                          excluded)
             self.assertEqual(findings, [], f"{suite}: malformed method rows")
 
 
@@ -294,6 +304,49 @@ class Packing(unittest.TestCase):
         self.assertEqual(sorted(unit for group in groups for unit in group),
                          sorted(unit for _ms, _t, unit in units))
 
+    def test_excluded_classes_stay_whole_in_the_autofactory_table(self):
+        excluded = self.tool.SUITES["autofactory"].get("method_split_exclude", frozenset())
+        self.assertIn("tests.test_webdjango.WebdjangoBoardTests", excluded)
+        rows = table_rows("autofactory")
+        classes = {unit for _ms, _t, kind, unit in rows if kind == "class"}
+        method_parents = {unit.rsplit(".", 1)[0]
+                          for _ms, _t, kind, unit in rows if kind == "method"}
+        units = [unit for _ms, _t, unit in self.tool.units("autofactory")]
+        for klass in excluded:
+            self.assertIn(klass, classes, f"{klass}: excluded class has no class row")
+            self.assertNotIn(klass, method_parents,
+                             f"{klass}: excluded class still has method rows")
+            self.assertIn(klass, units, f"{klass}: excluded class is not packed whole")
+            self.assertFalse([unit for unit in units if unit.startswith(f"{klass}.")],
+                             f"{klass}: an excluded class method is packed")
+
+    def test_units_keep_an_excluded_class_whole_despite_method_rows(self):
+        table = tempfile.NamedTemporaryFile("w", suffix=".tsv", delete=False)
+        table.write("# machine fixture\n# measured 2026-12-09\n# python 3\n")
+        table.write("# suite repo\nms\ttests\tkind\tunit\n")
+        table.write("100\t3\tmodule\ttests.synthetic\n")
+        table.write("90\t3\tclass\ttests.synthetic.C\n")
+        table.write("40\t1\tmethod\ttests.synthetic.C.test_two\n")
+        table.write("30\t1\tmethod\ttests.synthetic.C.test_one\n")
+        table.write("20\t1\tmethod\ttests.synthetic.C.test_three\n")
+        table.close()
+        saved_table, saved_tracked = self.tool.TABLE, self.tool.tracked_modules
+        saved_excluded = self.tool.SUITES["repo"].get("method_split_exclude")
+        self.tool.TABLE = Path(table.name)
+        self.tool.tracked_modules = lambda suite: ["tests.synthetic"]
+        self.tool.SUITES["repo"]["method_split_exclude"] = frozenset({"tests.synthetic.C"})
+        try:
+            units = self.tool.units("repo")
+        finally:
+            self.tool.TABLE = saved_table
+            self.tool.tracked_modules = saved_tracked
+            if saved_excluded is None:
+                self.tool.SUITES["repo"].pop("method_split_exclude", None)
+            else:
+                self.tool.SUITES["repo"]["method_split_exclude"] = saved_excluded
+            Path(table.name).unlink()
+        self.assertEqual(units, [(90, 3, "tests.synthetic.C")])
+
     def test_method_timing_excludes_process_and_setupclass_baseline(self):
         with tempfile.TemporaryDirectory() as td:
             Path(td, "fixture.py").write_text(
@@ -414,6 +467,18 @@ class NegativeControls(unittest.TestCase):
         broken = [row for row in rows if not (row[2] == "class" and row[3] == parent)]
         findings = method_row_findings(broken, set(self.tool.tracked_modules("autofactory")))
         self.assertTrue(any(victim[3] in finding for finding in findings), findings)
+
+    def test_a_method_row_for_an_excluded_class_is_caught(self):
+        excluded = self.tool.SUITES["autofactory"]["method_split_exclude"]
+        klass = next(iter(excluded))
+        victim = f"{klass}.test_synthetic_method"
+        rows = [row for row in table_rows("autofactory")]
+        broken = [*rows, (1, 1, "method", victim)]
+        findings = method_row_findings(
+            broken, set(self.tool.tracked_modules("autofactory")), excluded)
+        self.assertTrue(
+            any(victim in finding and "excluded" in finding for finding in findings),
+            findings)
 
     def test_the_coverage_guard_would_fail_on_a_missing_row(self):
         # The same comparison Roster.test_every_tracked_repo_module_is_a_table_row

@@ -1194,13 +1194,18 @@ explanation, and the next session re-derives work that is already done. Mitigati
   suite (8) and the recipe validates (6) are split by `tools/ci-shards.py` over measured
   per-unit durations in `tools/ci-shard-times.tsv`; slow autofactory modules are split by
   class, then a still-slow class by individual test method, so LPT can balance the 8 shards
-  without adding runner allocations (`method_split_above`). Method rows are timed inside one
-  class process, so process/import/setUpClass cost stays in the class row; the Django checks on
+  without adding runner allocations (`method_split_above`). Classes with shared mutable
+  class/fixture state are listed in `method_split_exclude` and stay whole as their class
+  unit; `WebdjangoBoardTests` is excluded because its `setUpClass` Django database/board
+  state is order-coupled across methods (real CI shards 1 and 3 failed when it was split).
+  Method rows are timed inside one class process, so process/import/setUpClass cost stays in
+  the class row; the Django checks on
   shard 2 enter the pack as a fixed 12 s `shard_overhead_ms` cost. The roster is the tracked tree,
   so a new test module still runs (median weight, printed warning) and
-  `tests/test_ci_shards.py` fails when the table is missing it or a split class's method list
-  drifts. Re-measure with `python3 tools/ci-shards.py measure --suite
-  repo` (or `autofactory`), or `measure --suite repo --only tests.test_x` for the one module a
+  `tests/test_ci_shards.py` fails when the table is missing it, a split class's method list
+  drifts, or an excluded class has method rows. Re-measure with
+  `python3 tools/ci-shards.py measure --suite repo` (or `autofactory`), or
+  `measure --suite repo --only tests.test_x` for the one module a
   rebase just brought in; add `--split-methods-above 1` when forcing a class split. The repo
   job installs the sparkrun tool only in the shards whose
   units read it (`test_mechanics_cites`, the recipe-validation class in

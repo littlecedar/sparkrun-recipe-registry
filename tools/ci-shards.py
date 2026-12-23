@@ -18,7 +18,8 @@ mis-balance, never drop a test.  `--measure` re-times every unit and rewrites
 the table; the guard in `tests/test_ci_shards.py` fails when a tracked module is
 missing from it.  A class-split module whose class is still above the method
 threshold is timed per test method, and `units()` packs those methods instead of
-the monolithic class.
+the monolithic class.  Classes with shared mutable class/fixture state (listed in
+a suite's `method_split_exclude`) are never method-split and stay whole.
 
 Usage:
     python3 tools/ci-shards.py shard --suite repo --shard 1 --shards 8
@@ -66,6 +67,12 @@ SUITES = {
         # unit that no shard count can balance across the 8-shard matrix.
         "split_above": 8000,
         "method_split_above": 8000,
+        # Inherently order/state-coupled classes stay whole as their class unit.
+        # WebdjangoBoardTests shares one setUpClass Django database/board state, so
+        # methods packed into different shards (or reordered) fail in real CI.
+        "method_split_exclude": frozenset({
+            "tests.test_webdjango.WebdjangoBoardTests",
+        }),
         # gate.yml runs the Django checks on shard 2; measured 12.0 s wall on CI run
         # 51241955509 (shard 2). Seed the pack with that cost so shard 2 gets slightly
         # fewer test units and all eight effective shards balance.
@@ -210,13 +217,14 @@ def units(suite: str) -> list[tuple[int, int, str]]:
             methods.setdefault(klass, []).append((ms, tests, unit))
     measured = [ms for ms, _t, _k, _u in rows.get(suite, []) if _k == "module"]
     median = int(statistics.median(measured)) if measured else 1000
+    excluded = SUITES[suite].get("method_split_exclude", frozenset())
     out: list[tuple[int, int, str]] = []
     for module in tracked_modules(suite):
         if module in GUARDED:
             continue
         if module in classes:
             for ms, tests, klass in classes[module]:
-                if klass in methods:
+                if klass in methods and klass not in excluded:
                     out.extend(methods[klass])
                 else:
                     out.append((ms, tests, klass))
@@ -403,7 +411,9 @@ def measure(suite: str, split_above: int, method_split_above: int,
                     continue
                 print(f"{cms:7d} ms {ctests:5d} tests rc={crc} {klass}", flush=True)
                 rows.append((cms, ctests, "class", klass))
-                if method_split_above and ctests > 1 and cms > method_split_above:
+                excluded = spec.get("method_split_exclude", frozenset())
+                if (method_split_above and ctests > 1 and cms > method_split_above
+                        and klass not in excluded):
                     for mms, mtests, method in timed_rows:
                         print(f"{mms:7d} ms {mtests:5d} tests rc={crc} {method}", flush=True)
                         rows.append((mms, mtests, "method", method))
