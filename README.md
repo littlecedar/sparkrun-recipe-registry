@@ -210,6 +210,7 @@ Generation and tooling arms, not chat: the rate column is each arm's own task ra
 | kromoss-mossimage-5b-bf16-diffusers-script    | 🐢1    | 143.9 s/img control; 18.3 s/img (8-step LoRA) | 27.2GB |    — |   POST /generate |  1 | [Model][lodestones/Kromoss]            |
 | moss-image-sft-5b-bf16-diffusers-script       | 📸1    | —                                    | 27.2GB |    — |   POST /generate |  1 | [Model][OpenMOSS-Team/MOSS-Image-SFT]  |
 | audio8-realistic-air-0.6b-bf16-transformers-tts | 👄🤏1  | —                                    | 2.39GB |    — | /v1/audio/speech |  1 | [Model][Edge0/Audio8-TTS-Realistic-Air] |
+| inworld-voice-isolator-gpu-script             | 👂🤏1  | RTF 0.2314 (1 s fixture)             | 0.49GB |    — | POST /v1/audio/isolate | 1 | [Model][inworld/voice-isolator]        |
 | idol-1.8b-bf16-3dgs-script                    | 🐢📜1    | —                                    | 3.08GB |    — | GET /health     |  1 | [Model][speridlabs/idol]               |
 | viggle-remake-h3-lora-v2v-comfyui-script      | 🎥📜1  | —                                    | 46.2GB |    — |   POST /generate |  1 | [Model][Viggle/Viggle-Remake]          |
 | unlimited-svg-3.3b-mxfp4-image-to-svg-vllm | 👀📸🐢1 | — (not booted) | 2.87GB | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/IteraCompute/Unlimited-SVG-MXFP4) |
@@ -220,6 +221,7 @@ Generation and tooling arms, not chat: the rate column is each arm's own task ra
 * _`*` Mem% is peak reserved or engine-reported memory, not a configured util._
 * _`📜` Qwen-Image is non-commercial; drama-3 is revenue-gated; Idol is eval-only twice over; Viggle-Remake is eval-only and excluded in the EU, UK, KR and US._
 * _Unlimited-SVG: the BF16 image-to-SVG arm is the quality-control control; the MXFP4 and NVFP4 siblings are authored and not booted._
+* _inworld-voice-isolator-gpu-script: quality is unscored — no clean reference or registry isolation-quality instrument exists, so the gate is the fixture round-trip plus RTF (RTF 0.2314 on the 1 s fixture; the 10 s-clip falsifier was not separately measured)._
 
 ## 3D
 
@@ -391,6 +393,7 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [lodestones/Kromoss]: https://huggingface.co/lodestones/Kromoss
 [OpenMOSS-Team/MOSS-Image-SFT]: https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT
 [Edge0/Audio8-TTS-Realistic-Air]: https://huggingface.co/Edge0/Audio8-TTS-Realistic-Air
+[inworld/voice-isolator]: https://huggingface.co/inworld/voice-isolator
 [speridlabs/idol]: https://huggingface.co/speridlabs/idol
 [mistralai/Timestral-209M]: https://huggingface.co/mistralai/Timestral-209M
 [prism-ml/Ternary-Bonsai-2-9B-gguf]: https://huggingface.co/prism-ml/Ternary-Bonsai-2-9B-gguf
