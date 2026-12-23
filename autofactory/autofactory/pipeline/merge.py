@@ -2086,15 +2086,44 @@ def _poll_armed(
             gh_bin=gh_bin, repo_dir=repo_dir, actor=actor,
         )
     if not auto_present:
-        evidence = {
-            "class": "lost",
-            "reason": "auto-merge request vanished before the PR entered the merge queue",
-            "evidence": {},
-        }
-        return _handle_queue_ejection(
-            db, cfg, item, merge, evidence,
-            gh_bin=gh_bin, repo_dir=repo_dir, actor=actor,
+        # A queue arm whose required checks already passed is admitted straight
+        # to the merge queue, which does not leave an auto-merge request behind;
+        # queue membership can also lag admission. Absence of both signals is
+        # only an ejection when live evidence shows a removal — otherwise wait
+        # rather than disarm and force-restore a live queue entry.
+        evidence = probe_ejection_evidence(
+            gh_bin,
+            slug,
+            pr_number,
+            group_head=str(merge.get("queue_group_head") or ""),
+            pr_head=head,
+            rollup=view.get("statusCheckRollup"),
+            merge_state=merge_state,
+            cwd=repo_dir,
         )
+        detail = evidence.get("evidence")
+        detail = detail if isinstance(detail, dict) else {}
+        klass = str(evidence.get("class") or "unknown")
+        removed = bool(str(detail.get("timeline_reason") or "")) or (
+            bool(detail.get("check_runs")) and klass in {"red", "flake"}
+        )
+        if removed or merge_state == "DIRTY":
+            return _handle_queue_ejection(
+                db, cfg, item, merge, evidence,
+                gh_bin=gh_bin, repo_dir=repo_dir, actor=actor,
+            )
+        if not (deadline and now >= deadline):
+            if spec_dirty:
+                item = _persist_merge(db, item, merge, actor=actor)
+            return _ArmedPoll(
+                outcome=_defer_armed_poll(
+                    db, item, actor=actor,
+                    detail=(
+                        f"merge-queue armed at {armed_head[:12]}; awaiting "
+                        "queue admission"
+                    ),
+                )
+            )
     if deadline and now >= deadline:
         evidence = {
             "class": "timeout",

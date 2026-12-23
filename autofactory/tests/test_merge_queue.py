@@ -143,6 +143,46 @@ class MergeQueueProbeTests(unittest.TestCase):
         self.assertEqual(probe["configuration"]["maximum_entries_to_merge"], 4)
         self.assertEqual([e["pr_number"] for e in probe["entries"]], [6, 7])
 
+    def test_probe_marks_queue_membership_from_the_entry_list(self) -> None:
+        payload = {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "id": "PR_node_7",
+                        "isInMergeQueue": False,
+                        "headRefOid": "a" * 40,
+                        "autoMergeRequest": None,
+                        "mergeQueueEntry": None,
+                    },
+                    "mergeQueue": {
+                        "configuration": {"maximumEntriesToMerge": 4},
+                        "entries": {
+                            "nodes": [
+                                {
+                                    "position": 1,
+                                    "state": "AWAITING_CHECKS",
+                                    "enqueuedAt": "2026-12-19T00:00:00Z",
+                                    "solo": False,
+                                    "headCommit": {"oid": "g" * 40},
+                                    "baseCommit": {"oid": "m" * 40},
+                                    "pullRequest": {"number": 7},
+                                }
+                            ]
+                        },
+                    },
+                }
+            }
+        }
+        probe = mq.probe_pr_queue(
+            "gh", "owner/repo", 7, gh_run=_json_run(payload)
+        )
+
+        self.assertTrue(probe["in_queue"])
+        self.assertEqual(probe["pr_id"], "PR_node_7")
+        self.assertEqual(probe["entry_state"], "AWAITING_CHECKS")
+        self.assertEqual(probe["position"], 1)
+        self.assertEqual(probe["group_head"], "g" * 40)
+
     def test_probe_fails_closed_on_errors_and_non_json(self) -> None:
         for response in (
             (1, "", "boom"),

@@ -2041,6 +2041,55 @@ class MergePrTests(unittest.TestCase):
         self.assertEqual(len(entered), 1)
         self.assertEqual(entered[0].payload["head_sha"], self.head_sha)
 
+    def test_queue_awaiting_admission_without_auto_merge_does_not_eject(self) -> None:
+        self._seed_armed(mode="queue")
+        stub, trace = self._arm_stub(
+            "gh-queue-no-request",
+            rules=_QUEUE_RULES,
+            payload=self._payload(mergeStateStatus="BEHIND"),
+            queue_repo=_queue_repo(in_queue=False, auto_merge=False),
+        )
+        outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.deferred)
+        merge = self._item().spec["merge"]
+        self.assertEqual(merge["state"], "armed")
+        self.assertEqual(int(merge.get("queue_retries") or 0), 0)
+        self.assertFalse(
+            any("--disable-auto" in line for line in self._trace_merges(trace))
+        )
+        self.assertFalse(
+            self.db.list_recent_events(
+                entity_type="pr", entity_id="1", event_type="pr.merge_queue_ejected"
+            )
+        )
+
+    def test_queue_removal_timeline_classifies_the_ejection(self) -> None:
+        self._seed_armed(mode="queue")
+        stub, _trace = self._arm_stub(
+            "gh-queue-timeline-removed",
+            rules=_QUEUE_RULES,
+            payload=self._payload(mergeStateStatus="CLEAN"),
+            queue_repo=_queue_repo(in_queue=False, auto_merge=False),
+            timeline=[
+                {
+                    "event": "removed_from_merge_queue",
+                    "reason": "merge queue check failed",
+                }
+            ],
+        )
+        outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        merge = self._item().spec["merge"]
+        self.assertEqual(merge["queue_ejection_class"], "red")
+        self.assertIn("merge queue check failed", merge["blocked_reason"])
+        ejected = self.db.list_recent_events(
+            entity_type="pr", entity_id="1", event_type="pr.merge_queue_ejected"
+        )
+        self.assertEqual(len(ejected), 1)
+
     def test_queue_ejection_conflict_re_prepares_and_re_arms(self) -> None:
         self._seed_armed(
             mode="queue",
