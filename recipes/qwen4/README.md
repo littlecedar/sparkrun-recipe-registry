@@ -340,6 +340,26 @@ tombstone at [`attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding 3dfb731f5d8f — pefman/qwen4-35b-a3b-nvfp4-v2-phonon (declined 2026-12-22)
+
+The `D:newer-quantisation` finding proposes replacing the shipped NVFP4 arm's
+upstream checkpoint with `pefman/qwen4-35b-a3b-nvfp4-v2-phonon`
+(HF snapshot sha `0de64a1b57d24e47a354ba63039bcf6b6aa242bf`). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| format/engine | the Hugging Face repo is public, Apache-2.0, not gated, reports `library_name: phonon`, `base_model: nvidia/Qwen4-35B-A3B-NVFP4` (`base_model_relation: quantized`), and its main tree contains one 33,576,530,432-byte `qwen4-35b-a3b-nvfp4-v2.phonon` container, `config.json` and tokenizer files, with no safetensors shards and none of the processor/preprocessor files the shipped recipe's pre-exec hook syncs (`preprocessor_config.json`, `processor_config.json`, `video_preprocessor_config.json`, `processing_qwen4.py`). Its model card states the `.phonon` container is Phonon-only and cannot be loaded by transformers, llama.cpp or other inference engines; it requires building the separate `pefman/phonon` Rust/CUDA engine from source and running `phonon serve`, requires Blackwell `sm_120`, and is text-only (vision tower dropped). |
+| runtime support | the sparkrun runtimes are `sglang`, `vllm-distributed`, `vllm-ray`, `trtllm`, `atlas`, `modular-max`, `tokenary`, `llama-cpp`, and `eugr-vllm`; none is `phonon`. The pinned `lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd` image has no `.phonon` loader, and sparkrun has no phonon runtime or plugin. |
+| shipped arm | `recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml` serves `nvidia/Qwen4-35B-A3B-NVFP4` at `model_revision: 8e5a3e908c39c939720386f56dccabdcc4da79d1` with NEXTN MTP and a snapshot pre-exec hook; repinning would make the SGLang NEXTN/vision arm unservable and orphan receipt `rcpt-92a45334c2aa` (stage run `run-35a5723eec49`). |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed HF snapshot sha `0de64a1b57d24e47a354ba63039bcf6b6aa242bf` is recorded on the tombstone only. |
+| license | weights Apache-2.0, engine MIT — recorded, not a blocker. |
+
+`recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml` is unchanged and still pins
+`nvidia/Qwen4-35B-A3B-NVFP4@8e5a3e908c39c939720386f56dccabdcc4da79d1`. An archival
+tombstone at [`attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v2-phonon.yaml`](../../attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v2-phonon.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Attic index
 
 Everything below is under [`../../attic/qwen4/`](../../attic/qwen4/) and is the lane's evidence
@@ -359,6 +379,7 @@ Cite it rather than the lane README for anything historical.
 | [`mods/`](../../attic/qwen4/mods/) | Archived mod variants: `fix-labquant-expert-input-scale/` (the `input_scale` arm, closed negative), `diag-qwen4-unplaced-scales/` (retired 2026-10-21 after its arm booted diag-free), the unused house copy `fix-qwen3.8-flash-next-vllm/` (an `apply-ple-patch.py` wrapper mounted by no recipe anywhere), and `skip-labquant-vision-tower/` (the obsolete vision-tower bypass, kept with the archived arms that name it). |
 | [`zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml`](../../attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml) | Declined update tombstone for the `.ninfer` repack of `WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all`, not a runnable arm. |
 | [`zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml`](../../attic/qwen4/zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml) | Declined update tombstone for the Basalt/Stralith single-file conversion of `Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt`, not a runnable arm. |
+| [`zz-declined-pefman-qwen4-35b-a3b-nvfp4-v2-phonon.yaml`](../../attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v2-phonon.yaml) | Declined update tombstone for the Phonon-format repack of `pefman/qwen4-35b-a3b-nvfp4-v2-phonon`, not a runnable arm. |
 | [`zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml`](../../attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml) | Declined update tombstone for the archived `.phonon` pack of `pefman/qwen4-35b-a3b-nvfp4-v1-phonon` (finding `f7862f0d8a55`), not a runnable arm. |
 | [`qwen4-35b-a3b-nvfp4-solo-vllm.yaml`](../../attic/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml) | Ranked-retirement archive (#1 at base `73b8aba3`, 2026-12-21): the Qwen4-35B-A3B NVFP4 solo vLLM arm, paired with the Muse-Glimmer addition. |
 
