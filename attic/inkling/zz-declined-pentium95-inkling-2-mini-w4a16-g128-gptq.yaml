@@ -1,0 +1,74 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding eec01850f64b for
+# Pentium95/Inkling-2-Mini-W4A16-g128-gptq (observed HF API head sha
+# e1d2e9cc85eab2e02552a3c0f0acb283f310f874, lastModified 2026-12-23T14:58:48Z;
+# ungated, Apache-2.0). The candidate is a HyperInkling-only INT4 GPTQ pack.
+# Its card says it needs that patch to load; stock vLLM does not know the
+# expert format (patched vLLM PRs #69028/#69165/#70581), so the lane's pinned
+# SGLang image lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+# has no loader for it. It is INT4 group-128 asymmetric GPTQ/AWQ-packed routed
+# experts (layers 0-19 and 20-23) for Marlin on one RTX 3090/3090 Ti only
+# ("no other GPU generation, no multi-GPU"), not the lane's vendor NVFP4+MXFP8
+# target. HyperInkling additionally converts attention/LM head/embeddings to
+# INT8 g128 at load time, so weights and serving path differ. It bundles its
+# own DSpark mtp.safetensors drafter rather than qualifying the lane's
+# incoai/Inkling-2-Mini-DFlash2@4f9088ea… DFLASH pairing, and would orphan the
+# 2026-12-13 boot/measurement receipt (rcpt-04d307726cb6 / rcpt-0adcfab4e41f).
+# Card-reported tool-call exact accuracy is lower (0.615 vs 0.710 original).
+#
+# The observed sha is recorded only as this declined repo's identity; no
+# model_revision is pinned for this non-runnable tombstone.
+#
+# The file exists only so the update census treats this repo as already
+# triaged (attic models are skipped) and to keep the finding's identity on
+# record; do not boot it.
+model: Pentium95/Inkling-2-Mini-W4A16-g128-gptq
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding eec01850f64b:
+  Pentium95/Inkling-2-Mini-W4A16-g128-gptq. A HyperInkling-only INT4 GPTQ pack
+  that needs patched vLLM to load; stock vLLM does not know the expert format
+  (patched vLLM PRs #69028/#69165/#70581), and the lane's pinned SGLang image
+  has no loader for it. The pack is INT4 group-128 asymmetric GPTQ/AWQ-packed
+  routed experts (layers 0-19 and 20-23) for Marlin, intended for one RTX
+  3090/3090 Ti only, not the lane's vendor NVFP4+MXFP8 target. HyperInkling
+  additionally converts attention/LM head/embeddings to INT8 g128 at load
+  time. Its own DSpark mtp.safetensors drafter does not qualify the lane's
+  incoai/Inkling-2-Mini-DFlash2 DFLASH pairing, and adoption would orphan the
+  2026-12-13 boot/measurement receipt. Card-reported tool-call exact accuracy
+  is lower (0.615 vs 0.710 original). Observed HF API sha
+  e1d2e9cc85eab2e02552a3c0f0acb283f310f874 (lastModified 2026-12-23T14:58:48Z,
+  ungated, Apache-2.0). Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/Pentium95/Inkling-2-Mini-W4A16-g128-gptq
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: int4-gptq-g128
+  kv_dtype: bf16
+  tags: declined, int4, gptq, inkling, hyperinkling, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: Pentium95/Inkling-2-Mini-W4A16-g128-gptq
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}
