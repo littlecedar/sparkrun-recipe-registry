@@ -21,7 +21,7 @@ The lane carries two TP=1 arms:
 | Model | [`meta-models/Muse-Glimmer-1.5-30B-NVFP4`](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4) at `10be8b0abc62ea899ac715f7d9ad29517b203604` (29.6B incl. vision, NVFP4, 1M context, text+image+video input) |
 | Served names | `Muse-Glimmer-1.5-30B-NVFP4` (unsteered, `steering_scale=0.0`) and `Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless` (GLP-steered, `steering_scale=0.9`) from one loaded TP=1 core |
 | Core | Published signed TP=1 GLP core [`littlecedar/Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless`](https://huggingface.co/littlecedar/Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless) at `cdfa63528ace8a3acfc899b1b79196f35b9d7d88` |
-| Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:ecf8b56274fd620e314a14cea3d514d77c143fc4a5fe5e9e0f143dc8486efa92` — digest-pinned public arm64 serving image (Hyperflare `flare` v0.7.9 `1eb3ad45` + `flare-glp-proxy`; tagged `muse-glimmer-v0.7.9` in GHCR) |
+| Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:36caded5f9b72a9662e49fd84bf77dc889415dc1c59831c4d8004017ea190f17` — digest-pinned public arm64 serving image from [`flare-glp/pin.json`](../../flare-glp/pin.json) (Hyperflare `flare` v0.7.10 prep `1e4df717` + `flare-glp-proxy` request logging and `no_log_path`) |
 | Vector | [`msuiche/Muse-Glimmer-1.5-30B-NVFP4-msuiche-steered-GLP`](https://huggingface.co/msuiche/Muse-Glimmer-1.5-30B-NVFP4-msuiche-steered-GLP) at `f362c111c3bc4134f6b05e53a37eb2007817ee7f`, `muse-glimmer-15-ref-last-L4-51-a09-v3.gguf`, SHA-256 `b9a5a0cbb30ff7381d68d202e514e70eed440e66d76d19bb22e889a983dbdb26` — GLP v3, `residual_stream_post_layer`, layers 4–51, rank 1, α 0.9 |
 | Topology | TP=1, one GB10 node, one rank, deployment `gb10-tp1` |
 | Context / concurrency | `max_model_len: 1048576`; `max_num_seqs: 4`; `memory_limit: "-7.9GiB"`; `kv_cache_limit: 8388608` (65,536 KV pages at 128 tokens/page; desktop-full host safe default); 4G disk prefix cache at `/cache/runtime/glimmer-tp1` |
@@ -50,6 +50,10 @@ at the core's 128 tokens/page. The arm is single-host, so it deliberately does
 **not** set `prestaged: true` (Flare's `--prestaged` requires rank and rendezvous
 fields that a single-host core rejects).
 
+**Request logging.** The shared proxy logs real request/response records by
+default and suppresses exact `no_log_path` paths (default
+`[/metrics, /health, /v1/models]`); set `request_log: false` to opt out.
+
 **Qualification state.** The published core passed offline `flare inspect`:
 `signatures_verified: true`, format payload v2, `ranks: 1`, `tensor_parallel: 1`,
 `cluster: null`, selected deployment `gb10-tp1`, publisher Little Cedar Group.
@@ -76,9 +80,10 @@ recipes/muse/verify-flare-muse-glimmer.sh --base-url http://127.0.0.1:8000
 curl -s http://127.0.0.1:8000/v1/models
 ```
 
-**Measured evidence (2026-12-22, `.30` GB10).** Boot used the pinned image
+**Measured evidence (2026-12-22, `.30` GB10).** Boot used the then-pinned
 `ghcr.io/littlecedar/littlecedar-flare@sha256:ecf8b56274fd620e314a14cea3d514d77c143fc4a5fe5e9e0f143dc8486efa92`
-and the local signed
+v0.7.9 image (retained for rollback; the current pin is the unified v0.7.10-prep
+digest in the table above) and the local signed
 `littlecedar/Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless@cdfa63528ace8a3acfc899b1b79196f35b9d7d88`
 snapshot on one TP=1 rank, serving both names. `/v1/models` returned exactly
 `Muse-Glimmer-1.5-30B-NVFP4` and `Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless`
@@ -151,25 +156,23 @@ sparkrun run recipes/muse/muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless-debloa
 
 ## Build, export, publish, verify
 
-The lane carries its arm64 GB10 image definitions and build/export/publish/verify
-scripts, reusing the shared `recipes/ds4/flare-glp-proxy/` source as the Docker
-build context:
+The lane carries its arm64 GB10 preparation/export/publish/verify scripts; the
+serving image comes from the shared [`flare-glp/`](../../flare-glp/) build:
 
-- [`Dockerfile.flare-muse-glimmer`](Dockerfile.flare-muse-glimmer) — single
-  Rust stage compiling stock `flare` v0.7.9
-  (`littlecedar/hyperflare-inference@1eb3ad4557466162a463270542217440d2ac24da`)
-  and `flare-glp-proxy`. Build on an arm64 GB10 with
-  `docker build -f recipes/muse/Dockerfile.flare-muse-glimmer -t littlecedar-flare:muse-glimmer-v0.7.9 recipes/ds4`;
-  push to `ghcr.io/littlecedar/littlecedar-flare:muse-glimmer-v0.7.9` and pin
-  the resulting registry digest (currently
-  `sha256:ecf8b56274fd620e314a14cea3d514d77c143fc4a5fe5e9e0f143dc8486efa92`,
-  anonymous HEAD verified).
+- [`../../flare-glp/Dockerfile`](../../flare-glp/Dockerfile),
+  [`../../flare-glp/pin.json`](../../flare-glp/pin.json), and
+  [`../../flare-glp/build.sh`](../../flare-glp/build.sh) — single canonical Rust
+  stage compiling stock `flare` v0.7.10 prep
+  (`littlecedar/hyperflare-inference@1e4df71777b32b3d0befffe6f7f715f4ad0d95e6`)
+  and [`../../flare-glp/flare-glp-proxy/`](../../flare-glp/flare-glp-proxy/),
+  with proxy tests, CLI flag gates, and link/RDMA checks.
 - [`Dockerfile.flare-muse-glimmer-prepare`](Dockerfile.flare-muse-glimmer-prepare) —
   Ignition export/preparation image with the `littlecedar/hyperflare-recipes`
   GLP v3 Muse post-layer hook and the Muse-Glimmer build gates; local-only by
   design (not a serving image).
 - [`build-flare-muse-glimmer-images.sh`](build-flare-muse-glimmer-images.sh) —
-  builds both images on an arm64 DGX Spark, supports `--dry-run`, `--push`,
+  builds the shared serving image through `flare-glp/build.sh` and the local
+  preparation image on an arm64 DGX Spark, and supports `--dry-run`, `--push`,
   and `--distribute-hosts`.
 - [`export-flare-muse-glimmer-core.sh`](export-flare-muse-glimmer-core.sh) —
   verifies the cached GLP GGUF SHA-256, runs TP=1 `ignition export` with the

@@ -22,6 +22,7 @@ the DS4 arms:
 
 from __future__ import annotations
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -30,6 +31,7 @@ from tests.test_ds4_recipes import _section, _strip_comment_lines, _unquote
 from tests.test_weightless_recipes import check_weightless_recipe, lane_docs_for
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+PIN = json.loads((REPO_ROOT / "flare-glp" / "pin.json").read_text(encoding="utf-8"))
 LANE = REPO_ROOT / "recipes" / "mistral"
 RECIPE = LANE / "nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless.yaml"
 DEBLOAT_RECIPE = LANE / "nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless-debloat-safe.yaml"
@@ -148,8 +150,11 @@ def check_recipe_contract(
         issues.append(f"model must be {MODEL_REPO}")
     if _scalar(clean, "model_revision") != MODEL_REVISION:
         issues.append(f"model_revision must be {MODEL_REVISION}")
-    if not image_re.match(_scalar(clean, "container")):
+    container = _scalar(clean, "container")
+    if not image_re.match(container):
         issues.append("container must be a digest-pinned ghcr.io/littlecedar/littlecedar-flare image")
+    elif PIN.get("image") and image_re is IMAGE_RE and container != PIN["image"]:
+        issues.append("container must match the shared flare-glp/pin.json image digest")
     if re.search(r"(?m)^\s+prestaged:\s*true\s*$", clean):
         issues.append("TP=1 solo recipe must not set prestaged: true")
     if _package_path(clean):
@@ -209,6 +214,7 @@ def check_recipe_contract(
         "allow_alpha_override": "true",
         "offline": "true",
         "no_advertise": "true",
+        "no_log_path": "[/metrics, /health, /v1/models]",
     }
     for key, value in expected_defaults.items():
         if defaults.get(key) != value:
@@ -308,6 +314,23 @@ class MistralRecipeNegativeControls(unittest.TestCase):
     def test_guard_fires_on_unpinned_image(self):
         mutated = re.sub(r"(?m)^container: .*$", "container: littlecedar-flare:mistral5-weightless-tag", self.BASE)
         self.assertTrue(any("container" in issue for issue in check_recipe_contract(mutated)))
+
+    def test_guard_fires_on_wrong_shared_image_digest(self):
+        mutated = re.sub(
+            r"(?m)^container: .*$",
+            "container: ghcr.io/littlecedar/littlecedar-flare@sha256:" + "0" * 64,
+            self.BASE,
+        )
+        self.assertTrue(any("pin.json" in issue for issue in check_recipe_contract(mutated)))
+
+    def test_guard_fires_on_missing_or_wrong_no_log_path(self):
+        mutated = self.BASE.replace("  no_log_path: [/metrics, /health, /v1/models]\n", "")
+        self.assertTrue(any("no_log_path" in issue for issue in check_recipe_contract(mutated)))
+        mutated = self.BASE.replace(
+            "  no_log_path: [/metrics, /health, /v1/models]\n",
+            "  no_log_path: [/metrics, /health]\n",
+        )
+        self.assertTrue(any("no_log_path" in issue for issue in check_recipe_contract(mutated)))
 
     def test_guard_fires_on_wrong_memory_default(self):
         mutated = self.BASE.replace('  memory_limit: "-7.9GiB"\n', "")

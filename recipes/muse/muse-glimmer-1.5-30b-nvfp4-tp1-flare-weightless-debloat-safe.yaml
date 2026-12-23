@@ -12,7 +12,7 @@ flare_glp:
     publisher_name: Little Cedar Group
 runtime: flare-glp
 executor: flare-glp-docker
-container: ghcr.io/littlecedar/littlecedar-flare@sha256:ecf8b56274fd620e314a14cea3d514d77c143fc4a5fe5e9e0f143dc8486efa92
+container: ghcr.io/littlecedar/littlecedar-flare@sha256:36caded5f9b72a9662e49fd84bf77dc889415dc1c59831c4d8004017ea190f17
 distribution_config:
   models:
     entries:

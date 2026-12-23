@@ -23,7 +23,7 @@ The lane carries two arms:
 | Model | [`mistralai/NemoChonk-Nano-95B-A7B-Preview`](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) at `734979ee6f2e51b194a223139ce58b00f7a6dde2` (95.2B total, 6.7B active, MXFP4, 1M context, text+image input) |
 | Served names | `mistralai/NemoChonk-Nano-95B-A7B-Preview` (unsteered, `steering_scale=0.0`) and `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` (GLP-steered, `steering_scale=1.0`) from one loaded TP=1 core |
 | Core | Published TP=1 GLP core [`littlecedar/NemoChonk-Nano-95B-A7B-Preview-FLARE-Weightless`](https://huggingface.co/littlecedar/NemoChonk-Nano-95B-A7B-Preview-FLARE-Weightless) at `4644d25c275a354b6a62c058da2d8fe4d4676fa2` |
-| Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:7ff328486464e04cc204b8f432c9a67d73dc6091c927eb29fbf6bd1493d98342` — digest-pinned public arm64 serving image (Hyperflare `flare` v0.7.9 `1eb3ad45` + `flare-glp-proxy`) |
+| Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:36caded5f9b72a9662e49fd84bf77dc889415dc1c59831c4d8004017ea190f17` — digest-pinned public arm64 serving image from [`flare-glp/pin.json`](../../flare-glp/pin.json) (Hyperflare `flare` v0.7.10 prep `1e4df717` + `flare-glp-proxy` request logging and `no_log_path`) |
 | Vector | [`msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP`](https://huggingface.co/msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP) at `d4f290d2675b34bb43628e1ca04dcb85c96e5ba3`, `nemochonk-read-rank3-v3.gguf`, SHA-256 `0eb2f33e75ccbcf72ab8db7cb96794217598edbb7c18748ceadf2e31b9e03337` — rank-3 orthonormal directions over layers 10–36 of 40 fused blocks, `project` mode, α 1.0 |
 | Topology | TP=1, one GB10 node, one rank |
 | Context / concurrency | `max_model_len: 1048576`; `max_num_seqs: 8` (core `max_active: 8`); `memory_limit: "-7.9GiB"`; `kv_cache_limit: 8388608` |
@@ -43,7 +43,10 @@ text.
 
 **Defaults and host memory.** `FLARE_AUTH=0` serves keyless, and the plugin
 renders `--max-concurrency 8`, `--memory-limit=-7.9GiB`,
-`--kv-cache-limit 8388608`, and the `flare-glp-proxy` dual-model arguments. The
+`--kv-cache-limit 8388608`, and the `flare-glp-proxy` dual-model arguments.
+Request logging is on by default; `no_log_path` defaults to
+`[/metrics, /health, /v1/models]` so routine health/discovery polls stay out
+of the serve log while real request/response records remain. The
 memory guards come from the DS4 Flare pair
 ([`-weightless`](../ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml)
 and
@@ -221,20 +224,24 @@ recipes/mistral/verify-flare-mistral-weightless.sh --base-url http://127.0.0.1:8
 
 ## Build, export, publish
 
-The lane carries its own arm64 GB10 build/export/publish scripts, reusing the
-shared `recipes/ds4/flare-glp-proxy/` source as the Docker build context:
+The lane carries its own arm64 GB10 preparation/export/publish scripts; the
+serving image comes from the shared [`flare-glp/`](../../flare-glp/) build:
 
-- [`Dockerfile.flare-mistral-weightless`](Dockerfile.flare-mistral-weightless) —
-  single Rust stage compiling stock `flare` v0.7.9
-  (`littlecedar/hyperflare-inference@1eb3ad4557466162a463270542217440d2ac24da`)
-  and `flare-glp-proxy`, plus the model license and third-party notices.
+- [`../../flare-glp/Dockerfile`](../../flare-glp/Dockerfile),
+  [`../../flare-glp/pin.json`](../../flare-glp/pin.json), and
+  [`../../flare-glp/build.sh`](../../flare-glp/build.sh) — single canonical Rust
+  stage compiling stock `flare` v0.7.10 prep
+  (`littlecedar/hyperflare-inference@1e4df71777b32b3d0befffe6f7f715f4ad0d95e6`)
+  and [`../../flare-glp/flare-glp-proxy/`](../../flare-glp/flare-glp-proxy/),
+  with proxy tests, CLI flag gates, and link/RDMA checks.
 - [`Dockerfile.flare-mistral-weightless-prepare`](Dockerfile.flare-mistral-weightless-prepare) —
   Ignition export/preparation image with the
   `littlecedar/hyperflare-recipes` GLP v3 learned-read recipe hook and the
   Mistral 5 build gates.
 - [`build-flare-mistral-weightless-images.sh`](build-flare-mistral-weightless-images.sh) —
-  builds both images on an arm64 DGX Spark, supports `--dry-run`,
-  `--push-images`, and `--distribute-hosts`.
+  builds the shared serving image through `flare-glp/build.sh` and the local
+  preparation image on an arm64 DGX Spark, and supports `--dry-run`, `--push`,
+  and `--distribute-hosts`.
 - [`export-flare-mistral-weightless-core.sh`](export-flare-mistral-weightless-core.sh) —
   verifies the cached GLP GGUF SHA-256, runs TP=1 `ignition export` with
   `--glp-steering`, verifies the selected deployment and the declared
