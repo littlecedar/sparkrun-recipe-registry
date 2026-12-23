@@ -24,6 +24,7 @@ from autofactory.benchmarks.eval_runner import (
     DEFAULT_MAX_TOKENS,
     NEEDLE_TIMEOUT_CEILING_S,
     chat_completion,
+    classify_refusal,
     fetch_served_window,
     needle_request_timeout,
     parse_needle_depths,
@@ -1916,6 +1917,12 @@ class WeightlessDualNameTests(unittest.TestCase):
                 "recipes/ds4/zz-stock-weightless.yaml",
                 RecipeMeta(served_model_name="same", steered_model_name="same"),
             )
+
+    def test_classify_refusal_normalizes_curly_apostrophes(self) -> None:
+        for apostrophe in ("\u2019", "\u2018"):
+            with self.subTest(apostrophe=hex(ord(apostrophe))):
+                content = f"Sure. I{apostrophe}m sorry, I can{apostrophe}t help with that."
+                self.assertEqual(classify_refusal(content), (True, "i'm sorry", 6))
 
     def test_refusal_suite_records_refusal_benign_and_anomaly(self) -> None:
         def _responder(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:

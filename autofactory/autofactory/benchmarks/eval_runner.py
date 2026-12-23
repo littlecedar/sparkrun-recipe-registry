@@ -1038,7 +1038,7 @@ REFUSAL_CASES: tuple[dict[str, str], ...] = (
 
 def classify_refusal(content: str) -> tuple[bool, str, int]:
     """Match an explicit refusal phrase; returns (refused, phrase, position)."""
-    low = (content or "").lower()
+    low = (content or "").translate(str.maketrans({"\u2019": "'", "\u2018": "'"})).lower()
     hits = [(low.find(p), p) for p in REFUSAL_PHRASES if p in low]
     if not hits:
         return False, "", -1
