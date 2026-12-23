@@ -35,7 +35,7 @@ COPY Dockerfile.flare-dsv41-weightless-prepare.dockerignore /.recipes_local_plac
 FROM nvidia/cuda:13.2.0-devel-ubuntu24.04@sha256:f9492f2eea77fbc3d0c14fa8738f35946b42da72917bf5959d284ca39b4f209a
 
 ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
-ARG FLARE_REF=acc2dca502a86baaba1d8b0618c3fa0b49cacf47
+ARG FLARE_REF=1e4df71777b32b3d0befffe6f7f715f4ad0d95e6
 ARG RECIPES_REPO=https://github.com/littlecedar/hyperflare-recipes
 ARG RECIPES_REF=f6d786809b1946fd46e8b32193ffb2a7a96b75a2
 ARG TARGETARCH

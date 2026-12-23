@@ -19,15 +19,20 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 HOSTS_CSV=""
 RENDEZVOUS_IP=""
 RENDEZVOUS_PORT="29630"
 
-SERVE_IMAGE="littlecedar-flare:dsv41-weightless-acc2dca5-request-logging"
 PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-acc2dca5"
-FLARE_REPO="https://github.com/littlecedar/hyperflare-inference"
-FLARE_REF="acc2dca502a86baaba1d8b0618c3fa0b49cacf47"
+read -r FLARE_REPO FLARE_REF < <(
+  python3 - "${REPO_ROOT}/flare-glp/pin.json" <<'PY'
+import json, sys
+pin = json.load(open(sys.argv[1], encoding="utf-8"))
+print(pin["flare_repo"], pin["flare_ref"])
+PY
+)
 RECIPES_REPO="https://github.com/littlecedar/hyperflare-recipes"
 RECIPES_REF="f6d786809b1946fd46e8b32193ffb2a7a96b75a2"
 RECIPES_DIR=""
@@ -86,16 +91,13 @@ Phase control:
   --dry-run                  Preview every phase without executing
 
 Image build options (Phase 1):
-  --serve-image REF          Serving image tag
-                             (default: littlecedar-flare:dsv41-weightless-acc2dca5-request-logging)
   --prepare-image REF        Preparation image tag
                              (default: littlecedar-flare-prepare:dsv41-weightless-acc2dca5)
-  --flare-repo URL           Hyperflare inference repo URL
-                             (default: https://github.com/littlecedar/hyperflare-inference)
-  --flare-ref REF            Hyperflare inference Git SHA or branch
-                             (default: acc2dca502a86baaba1d8b0618c3fa0b49cacf47)
-                             Steer at upstream after the fix lands with:
-                             --flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main
+                             Serving image builds from flare-glp/pin.json.
+  --flare-repo URL           Hyperflare inference repo URL for the preparation image
+                             (default: from flare-glp/pin.json)
+  --flare-ref REF            Hyperflare inference Git SHA or branch for the preparation image
+                             (default: from flare-glp/pin.json)
   --recipes-repo URL         Hyperflare recipes repo URL
                              (default: https://github.com/littlecedar/hyperflare-recipes)
   --recipes-ref REF          Hyperflare recipes Git SHA or branch
@@ -150,7 +152,6 @@ while [[ $# -gt 0 ]]; do
     --hosts) HOSTS_CSV="${2:?--hosts requires H0,H1,H2,H3}"; shift 2 ;;
     --rendezvous-ip) RENDEZVOUS_IP="${2:?--rendezvous-ip requires IPV4}"; shift 2 ;;
     --rendezvous-port) RENDEZVOUS_PORT="${2:?--rendezvous-port requires a port}"; shift 2 ;;
-    --serve-image) SERVE_IMAGE="${2:?--serve-image requires a value}"; shift 2 ;;
     --prepare-image) PREPARE_IMAGE="${2:?--prepare-image requires a value}"; shift 2 ;;
     --flare-repo) FLARE_REPO="${2:?--flare-repo requires a value}"; shift 2 ;;
     --flare-ref) FLARE_REF="${2:?--flare-ref requires a value}"; shift 2 ;;
@@ -206,7 +207,6 @@ SSH_FORWARD=()
 if [[ "${SKIP_IMAGES}" != "1" ]]; then
   IMG_ARGS=(
     --only all
-    --serve-image "${SERVE_IMAGE}"
     --prepare-image "${PREPARE_IMAGE}"
     --flare-repo "${FLARE_REPO}"
     --flare-ref "${FLARE_REF}"

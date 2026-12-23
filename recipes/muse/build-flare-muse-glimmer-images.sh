@@ -5,8 +5,8 @@
 #
 # Build (and optionally push or distribute over SSH) the arm64 DGX Spark images
 # for Muse-Glimmer 1.5 30B NVFP4 Flare + GLP v3 post-layer residual steering:
-#   1. Serving image (Dockerfile.flare-muse-glimmer):
-#      stock `flare` v0.7.9 + Rust `flare-glp-proxy`
+#   1. Shared serving image (flare-glp/Dockerfile via flare-glp/build.sh):
+#      stock `flare` + Rust `flare-glp-proxy`
 #   2. Preparation image (Dockerfile.flare-muse-glimmer-prepare):
 #      `ignition` + `littlecedar/hyperflare-recipes` (Muse-Glimmer GLP v3) + `flare`
 set -euo pipefail
@@ -16,8 +16,14 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 BUILD_CONTEXT="${REPO_ROOT}/recipes/ds4"
 DOCKER_BIN="${DOCKER_BIN:-docker}"
 
-DEFAULT_FLARE_REPO="https://github.com/littlecedar/hyperflare-inference"
-DEFAULT_FLARE_REF="1eb3ad4557466162a463270542217440d2ac24da"
+PIN_FILE="${REPO_ROOT}/flare-glp/pin.json"
+read -r DEFAULT_FLARE_REPO DEFAULT_FLARE_REF SERVE_IMAGE < <(
+  python3 - "${PIN_FILE}" <<'PY'
+import json, sys
+pin = json.load(open(sys.argv[1], encoding="utf-8"))
+print(pin["flare_repo"], pin["flare_ref"], pin["build_tag"])
+PY
+)
 DEFAULT_RECIPES_REPO="https://github.com/littlecedar/hyperflare-recipes"
 DEFAULT_RECIPES_REF="5a963165c3c02c3cb22a909759a1cfb9cf024157"
 
@@ -28,7 +34,6 @@ RECIPES_REF="${DEFAULT_RECIPES_REF}"
 RECIPES_DIR=""
 
 ONLY="all"
-SERVE_IMAGE="littlecedar-flare:muse-glimmer-v0.7.9"
 PREPARE_IMAGE="littlecedar-flare-prepare:muse-glimmer-v0.7.9"
 NO_CACHE=0
 PUSH=0
@@ -48,14 +53,13 @@ Muse-Glimmer 1.5 30B NVFP4 with GLP v3 post-layer residual steering.
 
 Options:
   --only MODE                all | serve | prepare (default: all)
-  --serve-image REF          Serving image tag
-                             (default: littlecedar-flare:muse-glimmer-v0.7.9)
   --prepare-image REF        Preparation image tag
                              (default: littlecedar-flare-prepare:muse-glimmer-v0.7.9)
+                             The serving image builds from flare-glp/pin.json.
   --flare-repo URL           Hyperflare inference Git URL
-                             (default: https://github.com/littlecedar/hyperflare-inference)
+                             (default: from flare-glp/pin.json)
   --flare-ref REF            Hyperflare inference Git SHA or branch
-                             (default: 1eb3ad4557466162a463270542217440d2ac24da, v0.7.9)
+                             (default: from flare-glp/pin.json)
   --recipes-repo URL         Hyperflare recipes Git URL
                              (default: https://github.com/littlecedar/hyperflare-recipes)
   --recipes-ref REF          Hyperflare recipes Git SHA or branch
@@ -81,7 +85,6 @@ die() { printf '[flare-muse-images] FATAL: %s\n' "$*" >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --only) ONLY="${2:?--only requires all|serve|prepare}"; shift 2 ;;
-    --serve-image) SERVE_IMAGE="${2:?--serve-image requires a value}"; shift 2 ;;
     --prepare-image) PREPARE_IMAGE="${2:?--prepare-image requires a value}"; shift 2 ;;
     --flare-repo) FLARE_REPO="${2:?--flare-repo requires a value}"; shift 2 ;;
     --flare-ref) FLARE_REF="${2:?--flare-ref requires a value}"; shift 2 ;;
@@ -124,10 +127,9 @@ if [[ "${DRY_RUN}" != "1" ]]; then
   command -v "${DOCKER_BIN}" >/dev/null || die "${DOCKER_BIN} not found on PATH"
 fi
 
-SERVE_DOCKERFILE="${REPO_ROOT}/recipes/muse/Dockerfile.flare-muse-glimmer"
 PREPARE_DOCKERFILE="${REPO_ROOT}/recipes/muse/Dockerfile.flare-muse-glimmer-prepare"
-[[ -f "${SERVE_DOCKERFILE}" ]] || die "missing ${SERVE_DOCKERFILE}"
 [[ -f "${PREPARE_DOCKERFILE}" ]] || die "missing ${PREPARE_DOCKERFILE}"
+[[ -f "${REPO_ROOT}/flare-glp/build.sh" ]] || die "missing ${REPO_ROOT}/flare-glp/build.sh"
 
 TMP_RECIPES_CTX=""
 cleanup() {
@@ -270,20 +272,20 @@ distribute_image() {
 }
 
 BUILT_IMAGES=()
+SERVE_PUSHED=0
 
 if [[ "${BUILD_SERVE}" == "1" ]]; then
-  SERVE_ARGS=(
-    "${DOCKER_BIN}" build
-    -f "${SERVE_DOCKERFILE}"
-    --build-arg "FLARE_REPO=${FLARE_REPO}"
-    --build-arg "FLARE_REF=${FLARE_REF}"
-    -t "${SERVE_IMAGE}"
-  )
-  [[ "${NO_CACHE}" == "1" ]] && SERVE_ARGS+=(--no-cache)
-  SERVE_ARGS+=("${BUILD_CONTEXT}")
+  SHARED_SERVE_ARGS=()
+  [[ "${NO_CACHE}" == "1" ]] && SHARED_SERVE_ARGS+=(--no-cache)
+  [[ "${ALLOW_NON_ARM64}" == "1" ]] && SHARED_SERVE_ARGS+=(--allow-non-arm64)
+  [[ "${DRY_RUN}" == "1" ]] && SHARED_SERVE_ARGS+=(--dry-run)
+  if [[ "${PUSH}" == "1" ]]; then
+    SHARED_SERVE_ARGS+=(--push)
+    SERVE_PUSHED=1
+  fi
 
-  log "building serving image: ${SERVE_IMAGE}"
-  DOCKER_BUILDKIT=1 run_cmd "${SERVE_ARGS[@]}"
+  log "building unified serving image: ${SERVE_IMAGE}"
+  "${REPO_ROOT}/flare-glp/build.sh" "${SHARED_SERVE_ARGS[@]}"
   BUILT_IMAGES+=("${SERVE_IMAGE}")
 fi
 
@@ -314,6 +316,9 @@ fi
 
 if [[ "${PUSH}" == "1" ]]; then
   for img in "${BUILT_IMAGES[@]}"; do
+    if [[ "${img}" == "${SERVE_IMAGE}" && "${SERVE_PUSHED}" == "1" ]]; then
+      continue
+    fi
     log "pushing ${img}"
     run_cmd "${DOCKER_BIN}" push "${img}"
   done

@@ -18,6 +18,7 @@ booting hardware:
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import tempfile
@@ -25,11 +26,12 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+PIN = json.loads((REPO_ROOT / "flare-glp" / "pin.json").read_text(encoding="utf-8"))
+SHARED_DOCKERFILE = REPO_ROOT / "flare-glp" / "Dockerfile"
 LANE = REPO_ROOT / "recipes" / "muse"
 README = LANE / "README.md"
 BUILD = LANE / "build-flare-muse-glimmer-images.sh"
 VERIFY = LANE / "verify-flare-muse-glimmer.sh"
-SERVE_DOCKERFILE = LANE / "Dockerfile.flare-muse-glimmer"
 PREPARE_DOCKERFILE = LANE / "Dockerfile.flare-muse-glimmer-prepare"
 RECIPE_STANDARD = LANE / "muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless.yaml"
 RECIPE_DEBLOAT = LANE / "muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless-debloat-safe.yaml"
@@ -104,7 +106,6 @@ class MuseScripts(unittest.TestCase):
         for expected in (
             "build-flare-muse-glimmer-images.sh",
             "--only",
-            "--serve-image",
             "--prepare-image",
             "--recipes-dir",
             "--push",
@@ -112,15 +113,17 @@ class MuseScripts(unittest.TestCase):
             "--dry-run",
         ):
             self.assertIn(expected, result.stdout)
+        self.assertNotIn("--serve-image", result.stdout)
 
-    def test_build_dry_run_uses_muse_dockerfiles_and_shared_context(self):
+    def test_build_dry_run_uses_shared_serving_build_and_muse_prepare(self):
         serve = _run(str(BUILD), "--dry-run", "--only", "serve")
         self.assertEqual(serve.returncode, 0, serve.stderr)
         serve_output = serve.stdout + serve.stderr
-        self.assertIn(str(SERVE_DOCKERFILE), serve_output)
-        self.assertIn("littlecedar-flare:muse-glimmer-v0.7.9", serve_output)
-        self.assertIn(f"FLARE_REF={_dockerfile_arg(SERVE_DOCKERFILE, 'FLARE_REF')}", serve_output)
-        self.assertIn(str(REPO_ROOT / "recipes" / "ds4"), serve_output)
+        self.assertIn(str(SHARED_DOCKERFILE), serve_output)
+        self.assertIn(PIN["build_tag"], serve_output)
+        self.assertIn(f"FLARE_REF={PIN['flare_ref']}", serve_output)
+        self.assertIn(f"PROXY_REVISION={PIN['proxy_revision']}", serve_output)
+        self.assertIn(str(REPO_ROOT / "flare-glp"), serve_output)
 
         prepare = _run(str(BUILD), "--dry-run", "--only", "prepare")
         self.assertEqual(prepare.returncode, 0, prepare.stderr)
@@ -130,6 +133,7 @@ class MuseScripts(unittest.TestCase):
         self.assertIn(
             f"FLARE_REF={_dockerfile_arg(PREPARE_DOCKERFILE, 'FLARE_REF')}", prepare_output
         )
+        self.assertEqual(_dockerfile_arg(PREPARE_DOCKERFILE, "FLARE_REF"), PIN["flare_ref"])
         self.assertIn(
             f"RECIPES_REF={_dockerfile_arg(PREPARE_DOCKERFILE, 'RECIPES_REF')}", prepare_output
         )

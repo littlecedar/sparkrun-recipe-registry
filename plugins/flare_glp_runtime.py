@@ -39,13 +39,15 @@ SPARKRUN_PLUGIN_API_VERSION = 1
 
 _DEFAULT_NO_LOG_PATH = ("/metrics", "/health", "/v1/models")
 
-# Serving options follow NVIDIA/hyperflare-inference v0.7.9 (1eb3ad45), flare-cli/src/cli.rs.
+# Serving options follow littlecedar/hyperflare-inference v0.7.10 prep (1e4df717),
+# flare-cli/src/cli.rs.
 _FLAGS = {
     "deployment": "--deployment",
     "tensor_parallel": "--tensor-parallel",
     "host": "--host",
     "port": "--port",
     "served_model_name": "--served-model-name",
+    "allow_origin": "--allow-origin",
     "max_num_seqs": "--max-concurrency",
     "memory_limit": "--memory-limit",
     "kv_cache_limit": "--kv-cache-limit",
@@ -65,20 +67,14 @@ _FLAGS = {
     "publisher_keys": "--publisher-keys",
     "dangerously_approve_key": "--dangerously-approve-key",
     "dangerously_accept_publisher": "--dangerously-accept-publisher",
-    "pool_vram_memory": "--pool-vram-memory",
-    "pool_ram_memory": "--pool-ram-memory",
+    "pool_vram_memory": "--pool-vram",
+    "pool_ram_memory": "--pool-ram",
     "roce_switch_only": "--roce-switch-only",
     "no_advertise": "--no-advertise",
     "bypass_performance_check": "--bypass-performance-check",
-    "scheduler_terminal_value": "--scheduler-terminal-value",
-    "scheduler_terminal_age_price": "--scheduler-terminal-age-price",
-    "scheduler_checkpoint_extra_work_fraction": "--scheduler-checkpoint-extra-work-fraction",
     "no_embedding_table_resident_scales": "--no-embedding-table-resident-scales",
     "no_embedding_table_prefetch": "--no-embedding-table-prefetch",
     "embedding_table_workers": "--embedding-table-workers",
-    "mtp_verification_token_budget": "--mtp-verification-token-budget",
-    "mtp_max_verification_token_budget": "--mtp-max-verification-token-budget",
-    "mtp_adaptive_verification_alpha": "--mtp-adaptive-verification-alpha",
     "lossless_kv_compression": "--lossless-kv-compression",
     "prefix_cache_drain_on_shutdown": "--prefix-cache-drain-on-shutdown",
     "prefix_cache_max_age": "--prefix-cache-max-age",
@@ -104,13 +100,7 @@ _BOOLS = frozenset(
         "prestaged",
     }
 )
-_POSITIVE_INTS = {"tensor_parallel", "max_num_seqs", "mtp_verification_token_budget", "mtp_max_verification_token_budget", "embedding_table_workers"}
-_FLOATS = {
-    "scheduler_terminal_value",
-    "scheduler_terminal_age_price",
-    "scheduler_checkpoint_extra_work_fraction",
-    "mtp_adaptive_verification_alpha",
-}
+_POSITIVE_INTS = {"tensor_parallel", "max_num_seqs", "embedding_table_workers"}
 _SIZES = {
     "memory_limit",
     "pool_vram_memory",
@@ -120,9 +110,16 @@ _SIZES = {
     "embedding_table_cache_size",
 }
 _EQUAL_FLAGS = {"memory_limit", "pool_vram_memory", "pool_ram_memory", "prefix_cache_drain_on_shutdown"}
-_HEAD_ONLY = {"host", "port", "served_model_name", "api_key_file", "no_advertise", "scheduler_policy", "bypass_performance_check"} | (
-    _FLOATS - {"mtp_adaptive_verification_alpha"}
-)
+_HEAD_ONLY = {
+    "host",
+    "port",
+    "served_model_name",
+    "api_key_file",
+    "allow_origin",
+    "no_advertise",
+    "scheduler_policy",
+    "bypass_performance_check",
+}
 _PARALLELISM = ("tensor_parallel", "pipeline_parallel", "data_parallel", "expert_parallel", "context_parallel", "ep_size")
 _UNSUPPORTED = {
     "prefix_cache_disk_transport": "upstream removed this option; omit it to use native disk cache transport",
@@ -135,7 +132,7 @@ _UNSUPPORTED = {
     "max_concurrency": "use the portable max_num_seqs setting",
 }
 _CHOICES = {
-    "scheduler_policy": {"balanced", "throughput"},
+    "scheduler_policy": {"balanced", "throughput", "interactive"},
     "embedding_table_storage": {"disk", "ram"},
     "lossless_kv_compression": {"cpu", "gpu", "off"},
     "embedding_table_workers": {1, 2, 4, 8},
@@ -859,6 +856,18 @@ def _text(value, key: str) -> str:
     return value
 
 
+def _browser_origin(value, key: str = "allow_origin") -> str:
+    origin = _text(value, key)
+    match = re.fullmatch(
+        r"(https?)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?",
+        origin,
+        flags=re.IGNORECASE,
+    )
+    if not match or (match.group(3) and not 1 <= int(match.group(3)) <= 65535):
+        raise ValueError(f"{key} must be an exact http:// or https:// origin")
+    return origin
+
+
 def _integer(value, key: str, minimum: int = 1) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise ValueError(f"{key} must be an integer >= {minimum}")
@@ -1212,6 +1221,13 @@ class FlareGlpRuntime(RuntimePlugin):
             if any(config.get(key) is not None for key in _GLP_KEYS if key != "steered_model_name"):
                 raise ValueError("steered_model_name is required when GLP proxy settings are set")
 
+        origins = values.get("allow_origin")
+        if origins is not None:
+            if isinstance(origins, str):
+                origins = [origins]
+            if not isinstance(origins, list):
+                raise ValueError("allow_origin must be an origin or list of origins")
+            values["allow_origin"] = [_browser_origin(origin) for origin in origins]
         values["host"] = values["host"] if values["host"] is not None else "0.0.0.0"
         values["port"] = _integer(values["port"] if values["port"] is not None else 8000, "port")
         if values["port"] > 65535:
@@ -1233,7 +1249,6 @@ class FlareGlpRuntime(RuntimePlugin):
         for first, second in (
             ("mtp_adaptive_verification", "no_mtp_adaptive_verification"),
             ("embedding_table_resident_scales", "no_embedding_table_resident_scales"),
-            ("mtp_verification_token_budget", "mtp_max_verification_token_budget"),
         ):
             if values[first] and values[second]:
                 raise ValueError(f"{first} and {second} conflict")
@@ -1251,21 +1266,6 @@ class FlareGlpRuntime(RuntimePlugin):
                 raise ValueError("resident embedding scales require disk table storage; RAM storage already retains all planes")
             if values["embedding_table_workers"] is not None:
                 raise ValueError("embedding table workers require disk storage")
-        for key in _FLOATS:
-            value = values[key]
-            if value is None:
-                continue
-            try:
-                number = float(value)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"{key} must be a finite number") from exc
-            if isinstance(value, bool) or not math.isfinite(number) or number < 0:
-                raise ValueError(f"{key} must be a finite nonnegative number")
-            if key == "mtp_adaptive_verification_alpha" and number == 0:
-                raise ValueError(f"{key} must be greater than zero")
-            if key == "scheduler_checkpoint_extra_work_fraction" and number > 1:
-                raise ValueError(f"{key} must be between zero and one")
-            values[key] = number
         fraction = config.get("gpu_memory_utilization")
         if fraction is not None:
             if values["memory_limit"] is not None:
@@ -1297,7 +1297,7 @@ class FlareGlpRuntime(RuntimePlugin):
             if (
                 value is not None
                 and key not in _BOOLS
-                and key not in (_POSITIVE_INTS | _FLOATS | {"port", "mtp_draft_tokens", "publisher_keys"})
+                and key not in (_POSITIVE_INTS | {"port", "mtp_draft_tokens", "publisher_keys", "allow_origin"})
             ):
                 if key in _SIZES and isinstance(value, (int, float)) and not isinstance(value, bool):
                     values[key] = str(value)
@@ -1357,9 +1357,9 @@ class FlareGlpRuntime(RuntimePlugin):
             if key in _BOOLS:
                 if value:
                     argv.append(flag)
-            elif key == "publisher_keys":
-                for path in value:
-                    argv.extend([flag, path])
+            elif key in {"publisher_keys", "allow_origin"}:
+                for entry in value:
+                    argv.extend([flag, entry])
             elif key in _EQUAL_FLAGS:
                 argv.append(f"{flag}={value}")
             else:

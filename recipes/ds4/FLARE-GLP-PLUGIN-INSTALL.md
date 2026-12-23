@@ -107,6 +107,17 @@ a `peer`/`client` discrepancy. The full format, caps, and precedence rules are
 in
 [`LITTLECEDAR-HYPERFLARE-GLP.md`](LITTLECEDAR-HYPERFLARE-GLP.md#request-logging).
 
+## Browser origin policy
+
+Flare v0.7.10 enforces browser `Origin` and `Sec-Fetch-Site` checks on serving
+endpoints. Set `allow_origin` in recipe defaults to one exact origin or a list
+of exact `http://`/`https://` origins; the plugin validates them and renders
+repeated `--allow-origin` flags on rank-0 Flare only. There is no default
+allowlist: API clients that send no `Origin` header are unaffected, while
+browser or WebSocket clients need their exact origin listed. The
+`flare-glp-proxy` forwards the client `Origin` header, so allowlisting happens
+on Flare behind the proxy.
+
 ## Troubleshooting
 
 - **`Unknown runtime: flare-glp`.** Check `sparkrun plugins list --all` in the

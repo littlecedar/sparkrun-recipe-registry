@@ -12,7 +12,7 @@
 #
 # Build context is recipes/ so ds4/check_flare_prepare_dependencies.py is shared:
 #   docker build -f recipes/mistral/Dockerfile.flare-mistral-weightless-prepare \
-#     --build-arg FLARE_REF=1eb3ad4557466162a463270542217440d2ac24da \
+#     --build-arg FLARE_REF=1e4df71777b32b3d0befffe6f7f715f4ad0d95e6 \
 #     --build-arg RECIPES_REF=12ccb8a24310e9ac5748944479a4d78f763ed9e9 \
 #     -t littlecedar-flare-prepare:mistral5-weightless-12ccb8a2 recipes/
 #
@@ -30,7 +30,7 @@ COPY mistral/Dockerfile.flare-mistral-weightless-prepare.dockerignore /.recipes_
 FROM nvidia/cuda:13.2.0-devel-ubuntu24.04@sha256:f9492f2eea77fbc3d0c14fa8738f35946b42da72917bf5959d284ca39b4f209a
 
 ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
-ARG FLARE_REF=1eb3ad4557466162a463270542217440d2ac24da
+ARG FLARE_REF=1e4df71777b32b3d0befffe6f7f715f4ad0d95e6
 ARG RECIPES_REPO=https://github.com/littlecedar/hyperflare-recipes
 ARG RECIPES_REF=12ccb8a24310e9ac5748944479a4d78f763ed9e9
 ARG TARGETARCH

@@ -253,7 +253,7 @@ DGX Spark (GB10, SM121), with baked GLP v3 learned-read steering.
 
 - **Source checkpoint:** \`${MODEL_REPO}\` @ \`${MODEL_REVISION}\`
 - **GLP control vector:** \`${GLP_REPO}\` @ \`${GLP_REVISION}\` (\`${GLP_FILE}\`, SHA-256 \`${GLP_SHA256}\`, spec v3, \`project\` mode, rank-3 orthonormal \`residual_stream_post_layer\`, layers 10–36 of 40 fused blocks)
-- **Serving stack:** Hyperflare \`flare\` v0.7.9 (1eb3ad45) + \`flare-glp-proxy\`
+- **Serving stack:** Hyperflare \`flare\` v0.7.10 prep (1e4df717) + \`flare-glp-proxy\`
 - **Publisher profile:** \`publisher.json\` at repository root (namespace \`${NAMESPACE}\`)
 
 ## Runtime contract
