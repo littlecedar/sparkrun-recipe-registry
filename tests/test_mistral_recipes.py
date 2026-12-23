@@ -205,7 +205,7 @@ def check_recipe_contract(
         "tensor_parallel": "1",
         "max_model_len": "1048576",
         "max_num_seqs": "8",
-        "memory_limit": "-7.9GiB",
+        "memory_limit": "-12GiB",
         "kv_cache_limit": KV_CAPS[variant],
         "served_model_name": PRIMARY,
         "steered_model_name": STEERED,
@@ -333,7 +333,7 @@ class MistralRecipeNegativeControls(unittest.TestCase):
         self.assertTrue(any("no_log_path" in issue for issue in check_recipe_contract(mutated)))
 
     def test_guard_fires_on_wrong_memory_default(self):
-        mutated = self.BASE.replace('  memory_limit: "-7.9GiB"\n', "")
+        mutated = self.BASE.replace('  memory_limit: "-12GiB"\n', "")
         self.assertTrue(any("memory_limit" in issue for issue in check_recipe_contract(mutated)))
 
     def test_guard_fires_on_invented_embedding_cache(self):
