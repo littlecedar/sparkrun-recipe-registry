@@ -429,15 +429,17 @@ def _consumer_build_workspace(
     checkout: Callable[[Item], IsolatedWorkspace] | None,
 ) -> tuple[IsolatedWorkspace, bool]:
     """The consumer's checkout/workspace for a build; True when we may delete it."""
-    if consumer.track is Track.SUPPORT:
-        support = consumer.spec.get("support") if isinstance(consumer.spec, dict) else {}
+    # Prefer the retained authoring workspace recorded on the consumer's spec;
+    # production preprod stores it at spec.workspace_path, support at
+    # spec.support.workspace_path.
+    consumer_spec = consumer.spec if isinstance(consumer.spec, dict) else {}
+    workspace_path = str(consumer_spec.get("workspace_path") or "").strip()
+    if not workspace_path:
+        support = consumer_spec.get("support")
         support = support if isinstance(support, dict) else {}
         workspace_path = str(support.get("workspace_path") or "").strip()
-        if not workspace_path or not Path(workspace_path).is_dir():
-            raise ContainerBuildError(
-                f"support consumer {consumer.id} has no retained authoring workspace to build from"
-            )
-        merge_fix = consumer.spec.get("merge_fix") if isinstance(consumer.spec, dict) else None
+    if workspace_path and Path(workspace_path).is_dir():
+        merge_fix = consumer_spec.get("merge_fix")
         branch = (
             str(merge_fix.get("head_branch") or "").strip()
             if isinstance(merge_fix, dict)
@@ -454,6 +456,10 @@ def _consumer_build_workspace(
             gh_bin=cfg.app.github.gh_binary,
         )
         return ws, False
+    if consumer.track is Track.SUPPORT:
+        raise ContainerBuildError(
+            f"support consumer {consumer.id} has no retained authoring workspace to build from"
+        )
     if checkout is not None:
         return checkout(consumer), True
     return _branch_checkout(cfg, consumer), True

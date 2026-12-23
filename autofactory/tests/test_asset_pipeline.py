@@ -343,6 +343,84 @@ class AssetRequirementIdentityTests(unittest.TestCase):
         self.assertEqual(result.exec_status, "invalid_build_requirement")
         self.assertEqual(result.error_class, "ContainerBuildError")
         self.assertEqual(self.db.list_items(kind=ItemKind.ASSET), [])
+    def test_preprod_defers_declared_new_build_requirement(self) -> None:
+        """A fit declaring new_recipe:true defers build admission until after authoring."""
+        import subprocess
+
+        item = self._consumer(
+            "Cyber-Frost EXL3 vLLM arm",
+            model_repo="Mia-AiLab/Cyber-Frost-35B-EXL3-16GB",
+            model_revision="914f7cdc0c3fb365809c3186b3d2234442fe4e6c",
+            runtime_name="vllm",
+            fit={
+                "needs_download": False,
+                "needs_container_build": True,
+                "container_build": {
+                    "package": "littlecedar-vllm",
+                    "dockerfile": "recipes/cybersec/Dockerfile.vllm-exl3",
+                    "tag": "vllm-exl3",
+                    "recipe_path": "recipes/cybersec/cyber-frost-35b-exl3-vllm.yaml",
+                    "new_recipe": True,
+                    "build_args": {
+                        "MODEL_NAME": "Mia-AiLab/Cyber-Frost-35B-EXL3-16GB"
+                    },
+                },
+            },
+        )
+        # Set up a minimal git repo so the workspace clone succeeds.
+        bare = self.root / "origin.git"
+        bare.mkdir()
+        subprocess.run(
+            ["git", "init", "--bare", "-b", "main"],
+            cwd=bare, check=True, capture_output=True,
+        )
+        src = self.root / "source"
+        subprocess.run(
+            ["git", "clone", str(bare), str(src)],
+            cwd=self.root, check=True, capture_output=True,
+        )
+        (src / "README.md").write_text("# test\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=src, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "init"],
+            cwd=src, check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["git", "push", "-u", "origin", "main"],
+            cwd=src, check=True, capture_output=True,
+        )
+
+        omp = mock.Mock()
+        omp.transcript_path.return_value = self.root / "transcript" / "t.jsonl"
+        omp.run_stage.return_value = SimpleNamespace(
+            ok=False,
+            error_class="TestError",
+            error_detail="intentional test failure",
+            cost_usd=0.0,
+            tokens_in=0,
+            tokens_out=0,
+            model="test",
+            provider="test",
+            transcript_path=str(self.root / "transcript" / "t.jsonl"),
+        )
+        result = run_preprod_stage(
+            self.db,
+            omp,
+            self.db.get_item(item.id),
+            source_repo=src,
+            workspaces_root=self.root / "workspaces",
+            transcript_dir=self.root / "transcript",
+            asset_checker=lambda _item: AssetCheckResult(
+                needs_download=False,
+                needs_container_build=True,
+                details={},
+            ),
+            actor="test",
+        )
+        # The declared-new recipe must NOT be rejected at admission time with
+        # invalid_build_requirement. The omp failure is expected.
+        self.assertNotEqual(result.exec_status, "invalid_build_requirement")
+        self.assertEqual(self.db.list_items(kind=ItemKind.ASSET), [])
 
     def test_vector_and_runtime_mismatches_are_rejected(self) -> None:
         consumer = self._consumer(
@@ -1309,6 +1387,84 @@ class AssetStageTests(unittest.TestCase):
             self.assertEqual(seen["source_dir"], support_workspace)
             self.assertEqual(seen["workspace_path"], support_workspace)
             self.assertTrue(support_workspace.is_dir())
+
+    def test_runtime_build_acquirer_reuses_production_workspace(self) -> None:
+        """A production consumer with spec.workspace_path builds from the retained workspace."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            prod_workspace = root / "prod-workspace"
+            prod_workspace.mkdir()
+            paths = SimpleNamespace(
+                repo_dir=root / "repo",
+                state_dir=root / "state",
+                workspaces_dir=root / "state" / "workspaces",
+                receipts_dir=root / "state" / "receipts",
+            )
+            cfg = SimpleNamespace(
+                app=SimpleNamespace(
+                    paths=paths,
+                    sparkrun=SimpleNamespace(binary="sparkrun", home_override=None),
+                    github=SimpleNamespace(gh_binary="gh"),
+                ),
+                fleet=make_test_fleet_config(),
+            )
+            requirement = {
+                "kind": "build",
+                "package": "demo-image",
+                "dockerfile": "Dockerfile",
+                "tag": "v1",
+                "recipe_path": "recipes/x/arm.yaml",
+            }
+            consumer = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="Production build consumer",
+                track=Track.PRODUCTION,
+                stage=Stage.PERFORMANCE_ASSESSMENT,
+                spec={"workspace_path": str(prod_workspace)},
+            )
+            asset = ensure_asset_for_consumer(
+                self.db, consumer, kind="build", requirements=[requirement], actor="test"
+            ).asset
+            seen = {}
+
+            class _Builder:
+                def build(self, item, spec, *, source_dir, workspace, actor):
+                    seen.update(
+                        item_id=item.id,
+                        source_dir=Path(source_dir),
+                        workspace_path=Path(workspace.path),
+                        actor=actor,
+                    )
+                    return SimpleNamespace(
+                        digest="sha256:" + "e" * 64,
+                        node_id="node-31",
+                        reused=False,
+                        log_path="/tmp/build.log",
+                        receipt_id="rcpt-1",
+                        pinned_paths=(),
+                        pin_commit="",
+                    )
+
+            acquirer = make_head_asset_acquirer(
+                cfg,
+                mock.Mock(),
+                db=self.db,
+                lease_manager=LeaseManager(self.db, make_test_fleet_config()),
+                builder=_Builder(),
+                checkout=lambda item: (_ for _ in ()).throw(
+                    AssertionError("production build cloned a new checkout")
+                ),
+            )
+            info = AssetCheckResult(
+                False,
+                True,
+                details={"requirements": [requirement], "build": requirement},
+            )
+            acquirer(asset, info)
+            self.assertEqual(seen["item_id"], consumer.id)
+            self.assertEqual(seen["source_dir"], prod_workspace)
+            self.assertEqual(seen["workspace_path"], prod_workspace)
+            self.assertTrue(prod_workspace.is_dir())
 
 
 class AssetDownloadSizeTests(unittest.TestCase):

@@ -528,6 +528,8 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
                     raise OmpSchemaError(
                         "fit container_build 'min_free_gb' must be a positive integer"
                     )
+            if "new_recipe" in block and not isinstance(block["new_recipe"], bool):
+                raise OmpSchemaError("fit container_build 'new_recipe' must be a boolean")
         return payload
 
     if stage == "preprod":
