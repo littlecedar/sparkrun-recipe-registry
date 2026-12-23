@@ -338,6 +338,7 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `liquidai/zz-liquidai-lfm3-vl-2b-llamacpp.yaml` | `recipe-metadata` |
   | `media/audio8-realistic-air-0.6b-bf16-transformers-tts.yaml` | `restated-managed-path` |
   | `media/idol-1.8b-bf16-3dgs-script.yaml` | `restated-managed-path` |
+  | `media/inworld-voice-isolator-gpu-script.yaml` | `restated-managed-path` |
   | `media/kokoro-82m-tts-cpu.yaml` | `unpinned-model-revision` |
   | `media/kromoss-mossimage-5b-bf16-diffusers-script.yaml` | `unpinned-model-revision`, `restated-managed-path` |
   | `media/ltx-2.5-22b-nvfp4-t2v-comfyui-script.yaml` | `restated-managed-path` |
@@ -345,7 +346,6 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `media/phonon-31m-tts-cpu.yaml` | `recipe-metadata`, `restated-managed-path` |
   | `media/qwen-image-2.1-turbo-7b-bf16-diffusers-script.yaml` | `restated-managed-path` |
   | `media/viggle-remake-h3-lora-v2v-comfyui-script.yaml` | `restated-managed-path` |
-  | `media/zz-inworld-voice-isolator-gpu-script.yaml` | `restated-managed-path` |
   | `ornith/ornith-1.5-35b-a3b-nvfp4-dflash2-sglang.yaml` | 2× `restated-managed-path` |
   | `ornith/ornith-1.5-35b-a3b-nvfp4-yarn-1m-sglang.yaml` | `restated-managed-path` |
   | `ornith/zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml` | `restated-managed-path` |

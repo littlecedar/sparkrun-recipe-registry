@@ -18,8 +18,8 @@
     "shipped": 7
    },
    "explore": {
-    "attic": 44,
-    "shipped": 21
+    "attic": 45,
+    "shipped": 20
    },
    "glm": {
     "attic": 7,
@@ -75,8 +75,8 @@
    }
   },
   "by_status": {
-   "attic": 203,
-   "shipped": 102
+   "attic": 204,
+   "shipped": 101
   }
  },
  "counts": {
@@ -2155,7 +2155,7 @@
    ]
   },
   {
-   "attic": 1,
+   "attic": 2,
    "family": "ripple-preview",
    "quants": [
     "bfloat16",
@@ -2164,7 +2164,7 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 2,
+   "shipped": 1,
    "shipped_path": "recipes/explore/ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
    "sizes": [
     "65B"
@@ -2347,7 +2347,7 @@
     "vllm"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/media/zz-inworld-voice-isolator-gpu-script.yaml",
+   "shipped_path": "recipes/media/inworld-voice-isolator-gpu-script.yaml",
    "sizes": [
     "64.0M"
    ]
@@ -3516,34 +3516,6 @@
   },
   {
    "base_model": "",
-   "container": "vllm/vllm-openai:nightly@sha256:ce30ed09dd797dc3f846891fc6d87fafa2fe4251be4e2ed0d3d0f6fce1885026",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "ripple-preview",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "ricursiveAI/Ripple-65B-Preview-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "65B",
-   "model_revision": "b4b4e36de43b5401f95c8e467cb3d1a355fd1e9f",
-   "path": "recipes/explore/zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "ricursiveAI/Ripple-65B-Preview-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "tools",
-    "large_context",
-    "agent"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56",
    "draft_model": "",
    "eval_only": false,
@@ -4142,6 +4114,34 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "voice-isolator",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "Apache-2.0",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "inworld/voice-isolator",
+   "model_dtype": "fp32",
+   "model_params": "64.0M",
+   "model_revision": "9b0285b3fe8403aa8e2f1dbb2165a80a4294c970",
+   "path": "recipes/media/inworld-voice-isolator-gpu-script.yaml",
+   "quant": "fp32",
+   "runtime": "vllm",
+   "served": "inworld/voice-isolator",
+   "status": "shipped",
+   "tags": [
+    "media",
+    "audio",
+    "voice-isolation",
+    "denoising",
+    "streaming"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/remsky/kokoro-fastapi-cpu@sha256:f54c5960c2b9387f6349080a9944f8bc7e8cdb98a4ef9238cb0b0f9ff9795f44",
    "draft_model": "",
    "eval_only": false,
@@ -4516,35 +4516,6 @@
     "multimodal",
     "moe",
     "nvfp4"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "voice-isolator",
-   "kv_dtype": "",
-   "lane": "media",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "inworld/voice-isolator",
-   "model_dtype": "fp32",
-   "model_params": "64.0M",
-   "model_revision": "9b0285b3fe8403aa8e2f1dbb2165a80a4294c970",
-   "path": "recipes/media/zz-inworld-voice-isolator-gpu-script.yaml",
-   "quant": "fp32",
-   "runtime": "vllm",
-   "served": "inworld/voice-isolator",
-   "status": "shipped",
-   "tags": [
-    "media",
-    "audio",
-    "voice-isolation",
-    "denoising",
-    "streaming",
-    "draft"
    ]
   },
   {
@@ -7471,6 +7442,34 @@
    "quant": "bfloat16",
    "runtime": "vllm",
    "served": "ricursiveAI/Ripple-65B-Preview",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "reasoning",
+    "tools",
+    "large_context",
+    "agent"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:nightly@sha256:ce30ed09dd797dc3f846891fc6d87fafa2fe4251be4e2ed0d3d0f6fce1885026",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "ripple-preview",
+   "kv_dtype": "bf16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "ricursiveAI/Ripple-65B-Preview-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "65B",
+   "model_revision": "b4b4e36de43b5401f95c8e467cb3d1a355fd1e9f",
+   "path": "attic/explore/zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "ricursiveAI/Ripple-65B-Preview-NVFP4",
    "status": "attic",
    "tags": [
     "explore",
@@ -10500,6 +10499,6 @@
    ]
   }
  ],
- "source_commit": "db508ff0831de5d4702f179d9ea88fdac40c99b5",
+ "source_commit": "07035ccd2f149a794e877b923922309679b7e01b",
  "version": 1
 }

@@ -7,9 +7,8 @@ or whose job is to transform text rather than answer — lives here. Everything 
 1 node, and the CPU serves cost no GPU.
 
 The lane's recipe count is derived by `tools/doc-census.py` rather than restated here; the arms
-group as measured arms (drama TTS, Kokoro TTS, phonon TTS, Qwen-Image on both routes, LTX-2.5,
-humanizer Q6_K, Kromoss image, and the Unlimited-SVG BF16 image-to-SVG control), probe/draft arms
-(`zz-inworld-voice-isolator-gpu-script`),
+group as measured arms (drama TTS, Kokoro TTS, phonon TTS, Inworld voice isolation, Qwen-Image on
+both routes, LTX-2.5, humanizer Q6_K, Kromoss image, and the Unlimited-SVG BF16 image-to-SVG control),
 the archived pyannote diarizer and the retired MiniMax-H3 T2VA, MiniMax-H3 TP4 and Qwen-Image 4-step probes, and authored-not-booted arms — eval-only
 (`idol-1.8b-bf16-3dgs-script`, image to 3D Gaussian splats, 2026-11-08 — see its prerequisites; and
 `viggle-remake-h3-lora-v2v-comfyui-script`, MiniMax-H3 video remake through ComfyUI, 2026-11-16),
@@ -53,7 +52,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [LTX-2.5 measured cells (runbook)](#ltx-25-measured-cells-runbook)
 - [humanizer-12b-q6k-llamacpp](#humanizer-12b-q6k-llamacpp)
 - [zz-pyannote-community-1-diarization-cpu](#zz-pyannote-community-1-diarization-cpu)
-- [zz-inworld-voice-isolator-gpu-script](#zz-inworld-voice-isolator-gpu-script)
+- [inworld-voice-isolator-gpu-script](#inworld-voice-isolator-gpu-script)
 - [phonon-31m-tts-cpu](#phonon-31m-tts-cpu)
 - [unlimited-svg-3.3b-mxfp4-image-to-svg-vllm](#unlimited-svg-33b-mxfp4-image-to-svg-vllm)
 - [unlimited-svg-3.3b-bf16-image-to-svg-vllm (BF16 quality control)](#unlimited-svg-33b-bf16-image-to-svg-vllm-bf16-quality-control)
@@ -130,6 +129,7 @@ below are by design, not missing measurements.
 | `zz-pyannote-community-1-diarization-cpu` | **TTR 9.56 s**, RTF **0.247** (real two-voice dialogue) / 0.62 (30 s synthetic) on 5 cores, no GPU | 8.1M params, 33.7 MB repo, CPU only | **DER = JER 2.83 %** on `tier-b-two-voice.wav` (real speech, correct 2-speaker count, deterministic); **one speaker** on 2- and 3-voice synthetic tonal files (DER 50.0 / 69.9 %) | `.35:~/benchmarks-pyannote/` |
 | `whistle-asr-cpu` (probe, no recipe yet) | **WER 0.000** on c1/c2/c3/t0/para renders, **0.0118** on the 85-word long render (1 sub: "Rita"→"Reader"); transcripts **byte-identical 11/11** across runs; silence/−60 dBFS noise hard-rejected (exit 1, no hallucination) | 16.9 MB `whistle.cact` + 1.4 MB vendor `linux-arm64` needle binary, CPU only | vendor binary runs unmodified on GB10 aarch64; depth A/B (depth 2 = 2.6× faster, costs accuracy) | `~/benchmarks/tp4-lane-20261024/whistle/` |
 | `phonon-31m-tts-cpu` (probe, no recipe yet) | **RTF ~0.17** (4.56 s audio / 0.755 s wall, q8, CPU); **WER 0.000** through the whistle instrument on all four renders | 64.5 MB q8 gguf + tokenizer, ~1 ptts wheel install | `ptts` aarch64 wheel exists (0.4.1, no source fallback); **not byte-deterministic per invocation** (same seed/text/threads differs in PCM) | `~/benchmarks/tp4-lane-20261024/phonon/` |
+| `inworld-voice-isolator-gpu-script` | **RTF 0.2314** (1 s fixture, 0.255 s wall) | 489 MB checkpoint · 0.49 GB | `POST /v1/audio/isolate` on the tracked fixture: HTTP 200, 192,080 B 48 kHz mono float32 WAV, `/health` offline/cuda; **quality unscored** — no isolation-quality instrument or clean reference; 10 s-clip falsifier not separately measured | `head:~/benchmarks/campaign-20261122/inworld-voice-isolator-first-boot/run.md`; PIN-CVE-C PASS `head:~/benchmarks/media-boot-20261202/` |
 
 **What is not here.** indra-ocr remains a research-only entry in `mad-science/TODO.md`
 (no recipe, no download, no boot). MOSS-Image ships twice: `kromoss-mossimage-5b-bf16-diffusers-script`
@@ -960,13 +960,14 @@ pyannote.audio on CPU + [`attic/media/mods/pyannote-diarize-server`](../../attic
 - **License:** CC-BY-4.0, gated (auto-approve form), so preparing the snapshot needs an HF token
   with the conditions accepted on the launching host.
 
-## [zz-inworld-voice-isolator-gpu-script](zz-inworld-voice-isolator-gpu-script.yaml)
+## [inworld-voice-isolator-gpu-script](inworld-voice-isolator-gpu-script.yaml)
 
 `inworld-voice-isolation` (PyPI SDK) on the lane's CUDA base +
 [`recipes/media/mods/voice-isolator-server`](mods/voice-isolator-server) ·
-**1 node, GPU** · **authored 2026-11-20, never booted** — the kokoro/phonon/pyannote shape
-(`runtime: vllm` as the launcher contract, `readiness.inference: false`, `entrypoint: ""` because
-the base declares `ENTRYPOINT ["vllm","serve"]`).
+**1 node, GPU** · **booted 2026-11-22 (`.30`)** · **PIN-CVE-C PASS 2026-12-01 (`.32`)** — the
+kokoro/phonon/pyannote shape (`runtime: vllm` as the launcher contract,
+`readiness.inference: false`, `entrypoint: ""` because the base declares
+`ENTRYPOINT ["vllm","serve"]`).
 
 - **Model:** `inworld/voice-isolator` (pinned `9b0285b3…`, 489 MB) — Apache-2.0 48 kHz voice
   isolation as two checkpoints of one band-split dual-path net: 64.0M offline (`denoiser.safetensors`,
@@ -991,7 +992,13 @@ the base declares `ENTRYPOINT ["vllm","serve"]`).
   fixture needed 15.8 s for 1 s of audio on an idle host and 64.2 s on the same host under load, and
   a streaming-mode fixture had not finished after 60 s. That is why the arm is GPU-served and why the
   lane's CPU co-tenants are TTS and diarization, not this: a CPU serve here would be tens of seconds
-  per clip. **No GPU number exists yet** — the boot gate below is what produces it.
+  per clip. **Booted 2026-11-22 on `.30`** (boot `528419911f17a8a2_4abda6196abf`, port 8891;
+  receipt `head:~/benchmarks/campaign-20261122/inworld-voice-isolator-first-boot/run.md`): `/health`
+  ok, mode `offline`, device `cuda`, 48 kHz; `POST /v1/audio/isolate` on the tracked 1.0 s fixture
+  returned HTTP 200, 192,080 B 48 kHz mono float32 WAV in 0.255 s, `requests 1 failed 0`,
+  `last_rtf 0.2314`. Quality is **unscored** — no clean reference and no registry isolation-quality
+  instrument exists, so the arm's gate is the fixture round-trip plus RTF (the card's VIBE board is
+  distribution-scored), and the old 10 s-clip RTF falsifier was not separately measured.
 - **Fixture:** [`mods/voice-isolator-server/fixture-noisy.wav`](mods/voice-isolator-server/fixture-noisy.wav)
   (96 KB, 1.0 s, 48 kHz mono PCM_16): a synthetic harmonic voice stack (F0 132 Hz with a slow glide,
   12 harmonics falling as 1/k, two syllable envelopes) under broadband noise + a 440 Hz tone + 50 Hz
@@ -1000,13 +1007,18 @@ the base declares `ENTRYPOINT ["vllm","serve"]`).
   wrong. On the CPU probe it also dropped the fixture's noise-only gap by −43.3 dB (and the 10 s
   synthetic bench clip by −68.3 dB), which is a sanity signal, not a metric. `voice + background`
   reconstructs the input exactly (max error 0.0).
-- **Boot gate (next window, `.30`/`.35` once the drain clears — `.31`–`.34` are a protected production
-  serve):** one node, `docker image` present for the pinned base, then `POST /v1/audio/isolate` with
-  the tracked fixture and with a 10 s copy of it. The receipt must carry HTTP-ready seconds, the
-  `/health` RTF fields, and `X-RTF` per request. **Falsifiers:** `X-RTF` ≳ 0.5 on the 10 s clip, or a
-  startup fixture that misses `health_timeout_s` → the GPU route is also too slow and the arm retires;
-  `torch.version.cuda` empty or the fixture run failing at import → the venv inherited the wrong
-  torch and the mod's gate is the thing to fix, not the recipe.
+- **Boot receipt (2026-11-22, `.30`):** boot `528419911f17a8a2_4abda6196abf`, port 8891, `/health`
+  ok, mode `offline`, device `cuda`, 48 kHz; `POST /v1/audio/isolate` on the tracked 1.0 s fixture
+  returned HTTP 200, 192,080 B 48 kHz mono float32 WAV in 0.255 s, `requests 1 failed 0`,
+  `last_rtf 0.2314`; receipt
+  `head:~/benchmarks/campaign-20261122/inworld-voice-isolator-first-boot/run.md`.
+- **PIN-CVE-C PASS (2026-12-01, `.32`):** the same argument fixture on the pinned base
+  `vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e`
+  returned a 192,080 B WAV; receipt `head:~/benchmarks/media-boot-20261202/` (in the inworld arm
+  directory), corroborated by `mad-science/PIN-CVE-C-VLLM-MAINTENANCE-20261206.md` row 2.
+- **Quality-instrument gap:** quality is unscored — there is no clean reference and no registry
+  isolation-quality instrument, so the arm's gate is fixture round-trip plus RTF (the card's VIBE
+  board is distribution-scored); the old 10 s-clip RTF falsifier was not separately measured.
 
 ## [phonon-31m-tts-cpu](phonon-31m-tts-cpu.yaml)
 
@@ -1173,7 +1185,7 @@ to the recipe (`core/mods.py` rule 2):
 | [`qwen-image-2.1-turbo-launcher`](mods/qwen-image-2.1-turbo-launcher) | the shipped Qwen-Image recipe and its 4-step probe |
 | [`kromoss-launcher`](mods/kromoss-launcher) | the Kromoss image recipe and the MOSS-Image-SFT arm (diffusers custom-pipeline venv + the `/health`, `/v1/models`, `/generate` server) |
 | [`audio8-tts-server`](mods/audio8-tts-server) | the Audio8 TTS recipe (transformers 4.57 venv + the `/health`, `/v1/models`, `/v1/audio/speech` server) |
-| [`voice-isolator-server`](mods/voice-isolator-server) | the `zz-inworld-voice-isolator-gpu-script` arm (SDK venv + the tracked fixture) |
+| [`voice-isolator-server`](mods/voice-isolator-server) | the `inworld-voice-isolator-gpu-script` arm (SDK venv + the tracked fixture; RTF 0.2314, quality unscored) |
 | [`vllm-omni-metrics-bridge`](mods/vllm-omni-metrics-bridge) | the Qwen-Image vLLM-OMNI recipe (the wrapper its `command:` runs through) |
 | [`unlimited-svg-deepseek-ocr-patch`](mods/unlimited-svg-deepseek-ocr-patch) | the Unlimited-SVG BF16, MXFP4 and NVFP4 recipes (rewrites vLLM's DeepSeek-OCR image processor to one 2048×2048 global view before launch) |
 
