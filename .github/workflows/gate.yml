@@ -21,7 +21,8 @@
 #    (`tools/ci-shard-times.tsv`). The roster is the tracked tree, not the table, so a
 #    new test module still runs (with a median weight and a warning); a stale table can
 #    only mis-balance. One shard is one `python -m unittest` over its units, so the
-#    interpreter starts once per shard.
+#    interpreter starts once per shard. Stateful classes excluded from method
+#    splitting (e.g. WebdjangoBoardTests) stay whole as their class unit.
 #
 # The same diff drives pull_request, merge_group and branch pushes. A base we cannot
 # fetch (a tag push, workflow_dispatch, or a rewritten/gone base) selects every
@@ -426,9 +427,11 @@ jobs:
           echo "::endgroup::"
           $PY -B -m unittest $ids
 
-  # The autofactory suite: 8 shards. The Django checks ride shard 2 (they need the web
-  # extra, cost 8 s, and are not per-test work; shard 1 carries the slowest module, so
-  # putting them there would widen the critical path by their whole cost).
+  # The autofactory suite: 8 shards over modules, with slow modules split by class
+  # and still-slow classes split by test method (see tools/ci-shard-times.tsv).
+  # The Django checks ride shard 2 (they need the web extra, cost 8-12 s, and are not
+  # per-test work; the weights are rebalanced around them, and a separate job would add
+  # another fleet allocation).
   autofactory:
     needs: select
     if: needs.select.outputs.autofactory == 'true'

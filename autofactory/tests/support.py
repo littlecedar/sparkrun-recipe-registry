@@ -506,6 +506,8 @@ class FactoryTestServer:
                         stop_event.wait(sse_poll)
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     return
+                finally:
+                    api.db.close_thread_connection()
 
             def _serve_log_sse(self) -> None:
                 parsed = urlparse(self.path)
@@ -560,8 +562,14 @@ class FactoryTestServer:
                     ).encode("utf-8")
                     self._send_bytes(400, "application/json; charset=utf-8", payload)
                     return
-                resp = api.handle(method, self.path, body, dict(self.headers))
-                self._send_bytes(resp.status, resp.content_type, resp.encode())
+                try:
+                    resp = api.handle(method, self.path, body, dict(self.headers))
+                    self._send_bytes(resp.status, resp.content_type, resp.encode())
+                finally:
+                    # ThreadingHTTPServer gives each request a fresh thread, so its
+                    # thread-local SQLite connection must be closed like the Django
+                    # ThreadDBCloseMiddleware does; otherwise every request leaks fds.
+                    api.db.close_thread_connection()
 
             def do_GET(self) -> None:  # noqa: N802
                 parsed = urlparse(self.path)
