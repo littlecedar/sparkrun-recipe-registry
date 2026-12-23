@@ -2762,21 +2762,29 @@ def _apply_authoring(
                             "build requirement is not executable; name package, "
                             "dockerfile, tag and recipe_path"
                         )
-                    results.append(
-                        ensure_asset_for_consumer(
-                            db,
-                            item,
-                            kind="build",
-                            requirements=[dict(req)],
-                            extra_spec={
-                                "asset": {
-                                    "consumer_workspace": str(ws.path),
-                                    "consumer_branch": ws.branch_name,
-                                }
-                            },
-                            actor=actor,
+                    from autofactory.containerbuild import ContainerBuildError
+
+                    try:
+                        results.append(
+                            ensure_asset_for_consumer(
+                                db,
+                                item,
+                                kind="build",
+                                requirements=[dict(req)],
+                                extra_spec={
+                                    "asset": {
+                                        "consumer_workspace": str(ws.path),
+                                        "consumer_branch": ws.branch_name,
+                                    }
+                                },
+                                actor=actor,
+                                repo_dir=root,
+                            )
                         )
-                    )
+                    except ContainerBuildError as exc:
+                        raise SupportStageError(
+                            f"build requirement invalid: {exc}"
+                        ) from exc
                 else:
                     raise SupportStageError(
                         f"asset requirement kind {req_kind!r} is not handled here"

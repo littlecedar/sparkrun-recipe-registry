@@ -97,7 +97,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 # A pull request's record state: the reconcile pass's last observation of it.
 # ``merged``/``closed`` are terminal and never regress to a live state.
 PR_STATES: frozenset[str] = frozenset({"open", "conflicted", "green", "merged", "closed"})
@@ -339,6 +339,9 @@ CREATE INDEX IF NOT EXISTS idx_items_delegated_gate
   ON items(json_extract(spec_json, '$.delegation.source_gate_id'));
 CREATE UNIQUE INDEX IF NOT EXISTS idx_items_live_asset_key
   ON items(json_extract(spec_json, '$.asset.key'))
+  WHERE kind = 'asset' AND stage NOT IN ('done','retired');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_items_live_asset_requirement_key
+  ON items(json_extract(spec_json, '$.asset.requirement_key'))
   WHERE kind = 'asset' AND stage NOT IN ('done','retired');
 
 CREATE TABLE IF NOT EXISTS dependencies (
@@ -2582,6 +2585,17 @@ class FactoryDB:
                     39,
                     now_iso,
                     "add awaiting_merge item status and landing truth",
+                ),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    40,
+                    now_iso,
+                    "content-address live asset requirement keys across consumers",
                 ),
             )
 
@@ -6867,6 +6881,95 @@ class FactoryDB:
         ).fetchone()
         return _row_to_item(row) if row is not None else None
 
+    @staticmethod
+    def _asset_matches_requirement(
+        spec_json: str,
+        keys: set[str],
+        digests: set[str],
+        legacy_digests: set[str] | None = None,
+    ) -> bool:
+        try:
+            spec = json.loads(spec_json or "{}")
+        except (TypeError, ValueError):
+            return False
+        asset = spec.get("asset") if isinstance(spec, dict) else None
+        if not isinstance(asset, dict):
+            return False
+        key = str(asset.get("key") or "").strip()
+        requirement_key = str(asset.get("requirement_key") or "").strip()
+        requirement_digest = str(asset.get("requirement_digest") or "").strip()
+        if key in keys or (requirement_key and requirement_key in keys):
+            return True
+        if requirement_key or requirement_digest:
+            # A content-addressed card matches by its full requirement digest;
+            # a changed Dockerfile is a new requirement, not a digest alias.
+            return bool(requirement_digest and requirement_digest in digests)
+        suffix = key.rsplit(":", 1)[-1] if ":" in key else ""
+        if suffix and (suffix in digests or suffix in (legacy_digests or set())):
+            return True
+        base = str(asset.get("requirement_digest_base") or "").strip()
+        return bool(base and base in (legacy_digests or set()))
+
+    def find_live_asset_for_requirement(
+        self,
+        *,
+        keys: set[str] | None = None,
+        digests: set[str] | None = None,
+        legacy_digests: set[str] | None = None,
+    ) -> Item | None:
+        """Live asset card matching any canonical key or requirement digest.
+
+        ``legacy_digests`` matches legacy consumer-prefixed keys
+        ``build:<consumer>:<digest>``, so a pre-content-addressed card is
+        reused instead of duplicated.
+        """
+        key_set = {str(k) for k in (keys or set()) if str(k or "").strip()}
+        digest_set = {str(d) for d in (digests or set()) if str(d or "").strip()}
+        legacy_set = {
+            str(d) for d in (legacy_digests or set()) if str(d or "").strip()
+        }
+        rows = self._conn().execute(
+            """
+            SELECT * FROM items
+            WHERE kind = 'asset'
+              AND stage NOT IN ('done', 'retired')
+            ORDER BY created_at ASC, rowid ASC
+            """
+        ).fetchall()
+        for row in rows:
+            if self._asset_matches_requirement(
+                row["spec_json"], key_set, digest_set, legacy_set
+            ):
+                return _row_to_item(row)
+        return None
+
+    def find_latest_asset_for_requirement(
+        self,
+        *,
+        keys: set[str] | None = None,
+        digests: set[str] | None = None,
+        legacy_digests: set[str] | None = None,
+    ) -> Item | None:
+        """Newest asset card matching a requirement regardless of stage."""
+        key_set = {str(k) for k in (keys or set()) if str(k or "").strip()}
+        digest_set = {str(d) for d in (digests or set()) if str(d or "").strip()}
+        legacy_set = {
+            str(d) for d in (legacy_digests or set()) if str(d or "").strip()
+        }
+        rows = self._conn().execute(
+            """
+            SELECT * FROM items
+            WHERE kind = 'asset'
+            ORDER BY created_at DESC, rowid DESC
+            """
+        ).fetchall()
+        for row in rows:
+            if self._asset_matches_requirement(
+                row["spec_json"], key_set, digest_set, legacy_set
+            ):
+                return _row_to_item(row)
+        return None
+
     def list_asset_consumers(self, asset_id: str) -> list[Item]:
         """Return items that depend on the given asset card."""
         rows = self._conn().execute(
@@ -6893,38 +6996,83 @@ class FactoryDB:
         priority_tier: int = 5,
         estimate_h: float = 1.0,
         actor: str = "system",
+        requirement_key: str = "",
+        requirement_digest: str = "",
+        requirement_digest_base: str = "",
     ) -> tuple[Item, bool]:
         """Find or open the live asset card for ``key`` and link it as a blocker.
 
         Returns ``(asset_item, created)``. The dependency and both link events
         are written only when the edge is new, so repeated calls for the same
-        consumer are idempotent.
+        consumer are idempotent. Requirement keys/digests dedupe the same
+        content across consumers, including legacy consumer-prefixed keys.
         """
         clean_key = str(key or "").strip()
         if not clean_key:
             raise ValueError("asset key must be non-empty")
+        lookup_keys = {clean_key}
+        if str(requirement_key or "").strip():
+            lookup_keys.add(str(requirement_key).strip())
+        lookup_digests = {
+            str(value).strip()
+            for value in (requirement_digest,)
+            if str(value or "").strip()
+        }
+        legacy_digests = {
+            str(value).strip()
+            for value in (requirement_digest_base,)
+            if str(value or "").strip()
+        }
         with self.transaction() as conn:
             consumer = conn.execute(
                 "SELECT * FROM items WHERE id = ?", (consumer_id,)
             ).fetchone()
             if consumer is None:
                 raise NotFoundError(f"item {consumer_id!r} not found")
-            row = conn.execute(
-                """
-                SELECT * FROM items
-                WHERE kind = 'asset'
-                  AND stage NOT IN ('done', 'retired')
-                  AND json_extract(spec_json, '$.asset.key') = ?
-                ORDER BY created_at ASC, rowid ASC
-                LIMIT 1
-                """,
-                (clean_key,),
-            ).fetchone()
+            row = None
+            if lookup_digests or legacy_digests:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM items
+                    WHERE kind = 'asset'
+                      AND stage NOT IN ('done', 'retired')
+                    ORDER BY created_at ASC, rowid ASC
+                    """
+                ).fetchall()
+                for candidate in rows:
+                    if self._asset_matches_requirement(
+                        candidate["spec_json"],
+                        lookup_keys,
+                        lookup_digests,
+                        legacy_digests,
+                    ):
+                        row = candidate
+                        break
+            if row is None:
+                row = conn.execute(
+                    """
+                    SELECT * FROM items
+                    WHERE kind = 'asset'
+                      AND stage NOT IN ('done', 'retired')
+                      AND json_extract(spec_json, '$.asset.key') = ?
+                    ORDER BY created_at ASC, rowid ASC
+                    LIMIT 1
+                    """,
+                    (clean_key,),
+                ).fetchone()
             created = False
             if row is None:
                 raw_spec = dict(spec) if spec else {}
                 raw_asset = dict(raw_spec.get("asset") or {})
                 raw_asset["key"] = clean_key
+                if str(requirement_key or "").strip():
+                    raw_asset["requirement_key"] = str(requirement_key).strip()
+                if str(requirement_digest or "").strip():
+                    raw_asset["requirement_digest"] = str(requirement_digest).strip()
+                if str(requirement_digest_base or "").strip():
+                    raw_asset["requirement_digest_base"] = str(
+                        requirement_digest_base
+                    ).strip()
                 raw_spec["asset"] = raw_asset
                 raw_spec.setdefault(
                     "no_pr_reason", "asset acquisition; no repository change"

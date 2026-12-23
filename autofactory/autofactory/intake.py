@@ -287,17 +287,29 @@ def _blocked_reason(
 def _candidate(item: Item) -> dict[str, Any]:
     """The card as the scout's screen reads a candidate."""
     spec = _spec(item)
-    return {
+    candidate: dict[str, Any] = {
         "title": item.title,
         "kind": item.kind.value,
         "model_repo": item.model_repo,
+        "model_revision": item.model_revision,
         "runtime_name": item.runtime_name,
         "quantization": str(spec.get("quantization") or ""),
         "license": str(spec.get("license") or ""),
         "source_urls": list(spec.get("source_urls") or []),
         "existing_recipe": str(spec.get("existing_recipe") or ""),
         "why_not_duplicate": str(spec.get("why_not_duplicate") or ""),
+        "rationale": str(spec.get("rationale") or ""),
     }
+    for key in (
+        "vector_repo",
+        "vector_revision",
+        "glp_vector",
+        "capability",
+        "plugin",
+    ):
+        if spec.get(key):
+            candidate[key] = spec[key]
+    return candidate
 
 
 def _screen(

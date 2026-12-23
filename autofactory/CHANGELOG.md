@@ -9,6 +9,19 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Discovery and asset admission now carry capability identity, not just model names: `recipe_index`
+  extracts weightless/steering/GLP vector/plugin capability (model family, checkpoint, vector
+  repo/revision, runtime) from live recipes and the attic; `discovery_screen` compares every
+  candidate's full `source_urls` set and capability against live arms, archived arms, active items
+  and refusals, refuses feature cards without structured identity (`identity_required`), refuses
+  duplicate capabilities (`duplicate_capability`) when `why_not_duplicate` claims a new vector or
+  checkpoint the facts do not prove, rejects archived capability matches, and routes a new runtime
+  route for an already-served model+vector capability to an owner gate (`owner_gate_required`)
+  instead of auto-creating an asset. Build asset cards are content-addressed across consumers
+  (`build:<sha256(BuildSpec + Dockerfile content)>` with `spec.asset.requirement_key` unique among
+  live cards, schema 40; legacy consumer-prefixed keys stay reusable by digest), validate
+  `recipe_path` existence (or `new_recipe`) and checkpoint/vector/runtime consistency at admission,
+  and link support cards to an existing requirement card instead of duplicating it.
 - Performance Assessment now detects engine-core stalls and benchmark silence
   instead of passing them through as measured: vLLM's `EngineLoopWatchdog`
   warnings (`Engine core has spent ... blocked, not idle`) and llama-benchy

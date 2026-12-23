@@ -289,16 +289,32 @@ def run_preprod_stage(
                     error_class="MissingAssetIdentity",
                 )
         if asset_info.needs_container_build:
-            for requirement in build_requirements_for_asset(asset_info, item):
-                results.append(
-                    ensure_asset_for_consumer(
-                        db,
-                        item,
-                        kind="build",
-                        requirements=[requirement],
-                        extra_spec=extra_spec,
-                        actor=actor,
+            from autofactory.containerbuild import ContainerBuildError
+
+            try:
+                requirements = build_requirements_for_asset(
+                    asset_info, item, repo_dir=source_repo
+                )
+                for requirement in requirements:
+                    results.append(
+                        ensure_asset_for_consumer(
+                            db,
+                            item,
+                            kind="build",
+                            requirements=[requirement],
+                            extra_spec=extra_spec,
+                            actor=actor,
+                            repo_dir=source_repo,
+                        )
                     )
+            except ContainerBuildError as exc:
+                return PreProdStageResult(
+                    ok=False,
+                    item=db.get_item(item.id) or item,
+                    error=f"build requirement invalid: {exc}",
+                    detail=str(exc),
+                    exec_status="invalid_build_requirement",
+                    error_class="ContainerBuildError",
                 )
         if results:
             fresh = db.get_item(item.id) or item

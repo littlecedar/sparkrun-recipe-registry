@@ -47,6 +47,7 @@ from autofactory.models import (
     GateType,
     GateViolationError,
     InvalidTransitionError,
+    Item,
     ItemKind,
     ItemSource,
     ItemStatus,
@@ -1603,7 +1604,6 @@ class FactoryAPI:
             if kind is ItemKind.ASSET:
                 from autofactory.pipeline.asset import (
                     MissingAssetIdentity,
-                    build_key,
                     download_key,
                     normalize_model_repo,
                 )
@@ -1644,10 +1644,42 @@ class FactoryAPI:
                         raise ValueError(
                             "a build asset needs spec.asset.requirements with a build requirement"
                         )
-                    if not key:
-                        consumer_hint = str(asset_spec.get("consumer_item_id") or "operator")
-                        key = build_key(consumer_hint, requirements[0])
+                    from autofactory.pipeline.asset import (
+                        build_requirement_identity,
+                        validate_build_requirement,
+                    )
+
+                    transient = Item(
+                        id="asset-request",
+                        kind=kind,
+                        title=str(data["title"]),
+                        model_repo=str(data.get("model_repo", "")),
+                        model_revision=str(data.get("model_revision", "")),
+                        runtime_name=str(data.get("runtime_name", "")),
+                        spec=spec_payload,
+                    )
+                    validate_build_requirement(
+                        requirements[0], transient, repo_dir=self.repo_dir
+                    )
+                    identity = build_requirement_identity(
+                        requirements[0], repo_dir=self.repo_dir
+                    )
+                    key = str(identity["key"])
                     asset_spec["key"] = key
+                    asset_spec["requirement_key"] = identity["key"]
+                    asset_spec["requirement_digest"] = identity["digest"]
+                    asset_spec["requirement_digest_base"] = identity["base_digest"]
+                    if identity.get("dockerfile_sha256"):
+                        asset_spec["dockerfile_sha256"] = identity["dockerfile_sha256"]
+                    existing = self.db.find_live_asset_for_requirement(
+                        keys={key},
+                        digests={identity["digest"]},
+                        legacy_digests={identity["base_digest"]},
+                    )
+                    if existing is not None:
+                        raise ConflictError(
+                            f"live asset {existing.id} already satisfies this requirement"
+                        )
                 asset_spec.setdefault(
                     "requirements",
                     [

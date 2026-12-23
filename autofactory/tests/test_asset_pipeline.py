@@ -31,13 +31,15 @@ import autofactory.pipeline.support as support_mod
 from autofactory.pipeline.asset import (
     MissingAssetIdentity,
     build_key,
+    build_requirement_identity,
     download_key,
     ensure_asset_for_consumer,
     missing_asset_from_preflight,
     resolve_download_size,
     run_asset_stage,
+    validate_build_requirement,
 )
-from autofactory.pipeline.preprod import AssetCheckResult
+from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
 from autofactory.runtime import make_head_asset_acquirer
 from autofactory.ssh import SSHResult
 from autofactory.scheduler import (
@@ -91,7 +93,7 @@ class AssetKeyAndPreflightTests(unittest.TestCase):
         with self.assertRaises(MissingAssetIdentity):
             download_key("", REVISION)
 
-    def test_build_key_is_consumer_bound_and_canonical(self) -> None:
+    def test_build_key_is_content_addressed_and_canonical(self) -> None:
         requirement = {
             "kind": "build",
             "package": "demo-image",
@@ -100,12 +102,15 @@ class AssetKeyAndPreflightTests(unittest.TestCase):
             "recipe_path": "recipes/x/arm.yaml",
             "summary": "build it",
         }
-        first = build_key("item-a", requirement)
-        same = build_key("item-a", {**requirement, "summary": "different prose"})
-        other = build_key("item-b", requirement)
+        first = build_key(requirement)
+        same = build_key({**requirement, "summary": "different prose"})
+        same_again = build_key(dict(requirement))
+        different = build_key({**requirement, "tag": "v2"})
         self.assertEqual(first, same)
-        self.assertNotEqual(first, other)
-        self.assertTrue(first.startswith("build:item-a:"))
+        self.assertEqual(first, same_again)
+        self.assertNotEqual(first, different)
+        self.assertTrue(first.startswith("build:"))
+        self.assertEqual(first.count(":"), 1)
 
     def test_missing_asset_from_preflight_only_for_downloadable_snapshots(self) -> None:
         def result(status: str, preflight_status: str, snaps: list[str]):
@@ -167,6 +172,328 @@ class AssetKeyAndPreflightTests(unittest.TestCase):
         )
         self.assertIsNone(resolve_download_size("Org/Model", REVISION, None))
         self.assertIsNone(resolve_download_size("", REVISION, inspector))
+
+
+class AssetRequirementIdentityTests(unittest.TestCase):
+    """Content-addressed asset admission: validation, dedupe, legacy reuse."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        (self.root / "recipes" / "ds4").mkdir(parents=True)
+        (self.root / "recipes" / "ds4" / "arm.yaml").write_text(
+            "model: deepseek-ai/DeepSeek-V4.1-Flash-1214\nruntime: vllm\n",
+            encoding="utf-8",
+        )
+        (self.root / "recipes" / "ds4" / "Dockerfile.vllm").write_text(
+            "FROM scratch\n", encoding="utf-8"
+        )
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _requirement(self, **overrides: object) -> dict:
+        requirement = {
+            "kind": "build",
+            "package": "littlecedar-llamacpp",
+            "dockerfile": "recipes/ds4/Dockerfile.vllm",
+            "tag": "vllm-test",
+            "recipe_path": "recipes/ds4/arm.yaml",
+            "build_args": {"MODEL_NAME": "deepseek-ai/DeepSeek-V4.1-Flash-1214"},
+        }
+        requirement.update(overrides)
+        return requirement
+
+    def _consumer(self, title: str = "Consumer", **fields: object):
+        data = {
+            "kind": ItemKind.MODEL,
+            "title": title,
+            "stage": Stage.PRE_PRODUCTION,
+            "status": ItemStatus.QUEUED,
+        }
+        data.update(fields)
+        return self.db.create_item(**data)
+
+    def test_recipe_path_must_exist_or_be_declared_new(self) -> None:
+        consumer = self._consumer("Recipe path consumer")
+        missing = self._requirement(recipe_path="recipes/ds4/missing.yaml")
+        with self.assertRaises(Exception) as raised:
+            ensure_asset_for_consumer(
+                self.db,
+                consumer,
+                kind="build",
+                requirements=[missing],
+                actor="test",
+                repo_dir=self.root,
+            )
+        self.assertIn("does not exist", str(raised.exception))
+        self.assertEqual(self.db.list_items(kind=ItemKind.ASSET), [])
+
+        declared = self._requirement(
+            recipe_path="recipes/ds4/missing.yaml", new_recipe=True
+        )
+        ensured = ensure_asset_for_consumer(
+            self.db,
+            consumer,
+            kind="build",
+            requirements=[declared],
+            actor="test",
+            repo_dir=self.root,
+        )
+        self.assertTrue(ensured.created)
+        self.assertEqual(
+            ensured.asset.spec["asset"]["requirement_key"],
+            build_key(declared, repo_dir=self.root),
+        )
+
+    def test_duplicate_fit_payload_is_rejected_for_missing_path_and_mismatches(self) -> None:
+        consumer = self._consumer(
+            "weightless-steer GLP v3 vLLM plugin with DeepSeek-V4.1-Flash-1214 GLP-L40 vector",
+            model_repo="",
+            runtime_name="vllm",
+            spec={
+                "source_urls": [
+                    "https://github.com/msuiche/weightless",
+                    "https://weightle.ss/",
+                    "https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
+                ],
+                "rationale": "1214 GLP-L40 vector",
+                "existing_recipe": "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
+            },
+        )
+        bad = self._requirement(
+            tag="vllm-glp-steer",
+            recipe_path="recipes/ds4/deepseek-v4.1-flash-1017-vllm-weightless.yaml",
+            build_args={
+                "MODEL_NAME": "deepseek-ai/DeepSeek-V4.1-Flash",
+                "WEIGHTLESS_STEER_PATH": "/vectors/glp-v3.gguf",
+            },
+        )
+        with self.assertRaises(Exception) as raised:
+            ensure_asset_for_consumer(
+                self.db,
+                consumer,
+                kind="build",
+                requirements=[bad],
+                actor="test",
+                repo_dir=self.root,
+            )
+        self.assertIn("does not exist", str(raised.exception))
+
+        # Even when the recipe path exists, checkpoint/vector contradictions refuse it.
+        bad_path = self.root / bad["recipe_path"]
+        bad_path.write_text("model: deepseek-ai/DeepSeek-V4.1-Flash-1017\n", encoding="utf-8")
+        with self.assertRaises(Exception) as mismatch:
+            ensure_asset_for_consumer(
+                self.db,
+                consumer,
+                kind="build",
+                requirements=[bad],
+                actor="test",
+                repo_dir=self.root,
+            )
+        message = str(mismatch.exception)
+        self.assertTrue(
+            "checkpoint mismatch" in message or "build arg MODEL_NAME" in message,
+            message,
+        )
+        self.assertEqual(self.db.list_items(kind=ItemKind.ASSET), [])
+
+    def test_preprod_rejects_invalid_duplicate_fit_without_creating_an_asset(self) -> None:
+        item = self._consumer(
+            "weightless-steer GLP v3 vLLM plugin with DeepSeek-V4.1-Flash-1214 GLP-L40 vector",
+            model_repo="",
+            runtime_name="vllm",
+            spec={
+                "source_urls": [
+                    "https://github.com/msuiche/weightless",
+                    "https://weightle.ss/",
+                    "https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
+                ],
+                "rationale": "1214 GLP-L40 vector",
+                "existing_recipe": "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
+            },
+        )
+        bad = self._requirement(
+            tag="vllm-glp-steer",
+            recipe_path="recipes/ds4/deepseek-v4.1-flash-1017-vllm-weightless.yaml",
+            build_args={
+                "MODEL_NAME": "deepseek-ai/DeepSeek-V4.1-Flash",
+                "WEIGHTLESS_STEER_PATH": "/vectors/glp-v3.gguf",
+            },
+        )
+        result = run_preprod_stage(
+            self.db,
+            None,  # type: ignore[arg-type]
+            self.db.get_item(item.id),
+            source_repo=self.root,
+            workspaces_root=self.root / "workspaces",
+            transcript_dir=self.root / "transcript",
+            asset_checker=lambda _item: AssetCheckResult(
+                needs_download=False,
+                needs_container_build=True,
+                details={"build": bad},
+            ),
+            actor="test",
+        )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.exec_status, "invalid_build_requirement")
+        self.assertEqual(result.error_class, "ContainerBuildError")
+        self.assertEqual(self.db.list_items(kind=ItemKind.ASSET), [])
+
+    def test_vector_and_runtime_mismatches_are_rejected(self) -> None:
+        consumer = self._consumer(
+            "GLP-L40 steering plugin with DeepSeek-V4.1-Flash-1214",
+            runtime_name="vllm",
+            spec={
+                "rationale": "GLP-L40 vector",
+                "source_urls": [
+                    "https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40"
+                ],
+            },
+        )
+        wrong_vector = self._requirement(
+            build_args={
+                "MODEL_NAME": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+                "WEIGHTLESS_STEER_PATH": "/vectors/glp-v3.gguf",
+            }
+        )
+        with self.assertRaises(Exception) as vector_raised:
+            validate_build_requirement(wrong_vector, consumer, repo_dir=self.root)
+        self.assertIn("vector", str(vector_raised.exception).lower())
+
+        wrong_runtime = self._requirement(
+            recipe_path="recipes/ds4/arm.yaml",
+            build_args={"MODEL_NAME": "deepseek-ai/DeepSeek-V4.1-Flash-1214"},
+        )
+        consumer = self.db.update_item(
+            consumer.id,
+            expected_version=consumer.version,
+            runtime_name="sglang",
+            actor="test",
+        )
+        with self.assertRaises(Exception) as runtime_raised:
+            validate_build_requirement(wrong_runtime, consumer, repo_dir=self.root)
+        self.assertIn("runtime", str(runtime_raised.exception).lower())
+
+    def test_content_addressed_dedupe_across_consumers_and_support_cards(self) -> None:
+        requirement = self._requirement()
+        first = self._consumer("Build consumer")
+        support = self._consumer(
+            "Technical support: Build container image for Build consumer",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+        )
+        ensured = ensure_asset_for_consumer(
+            self.db,
+            first,
+            kind="build",
+            requirements=[requirement],
+            actor="test",
+            repo_dir=self.root,
+        )
+        attached = ensure_asset_for_consumer(
+            self.db,
+            support,
+            kind="build",
+            requirements=[requirement],
+            actor="test",
+            repo_dir=self.root,
+        )
+        self.assertTrue(ensured.created)
+        self.assertFalse(attached.created)
+        self.assertEqual(attached.asset.id, ensured.asset.id)
+        cards = self.db.list_items(kind=ItemKind.ASSET)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(
+            sorted(self.db.get_blocked(ensured.asset.id)),
+            sorted([first.id, support.id]),
+        )
+        self.assertTrue(
+            ensured.asset.spec["asset"]["key"].startswith("build:")
+        )
+        self.assertEqual(
+            ensured.asset.spec["asset"]["key"].count(":"), 1
+        )
+
+    def test_legacy_consumer_prefixed_key_is_reused_by_requirement_digest(self) -> None:
+        requirement = self._requirement(tag="legacy-tag")
+        identity = build_requirement_identity(requirement, repo_dir=self.root)
+        legacy_key = f"build:item-old-consumer:{identity['base_digest']}"
+        legacy = self.db.create_item(
+            kind=ItemKind.ASSET,
+            title="Legacy build card",
+            spec={
+                "asset": {
+                    "key": legacy_key,
+                    "kind": "build",
+                    "requirements": [requirement],
+                    "consumer_item_id": "item-old-consumer",
+                },
+                "no_pr_reason": "asset acquisition; no repository change",
+            },
+        )
+        consumer = self._consumer("New consumer")
+        ensured = ensure_asset_for_consumer(
+            self.db,
+            consumer,
+            kind="build",
+            requirements=[requirement],
+            actor="test",
+            repo_dir=self.root,
+        )
+        self.assertFalse(ensured.created)
+        self.assertEqual(ensured.asset.id, legacy.id)
+        self.assertEqual(self.db.get_blockers(consumer.id), [legacy.id])
+        self.assertEqual(len(self.db.list_items(kind=ItemKind.ASSET)), 1)
+
+    def test_done_asset_result_is_reused_across_consumers(self) -> None:
+        requirement = self._requirement(tag="done-tag")
+        first = self._consumer("Done consumer")
+        asset = ensure_asset_for_consumer(
+            self.db,
+            first,
+            kind="build",
+            requirements=[requirement],
+            actor="test",
+            repo_dir=self.root,
+        ).asset
+        asset = self.db.transition_item(
+            asset.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        with tempfile.TemporaryDirectory() as td:
+            store = AutonomyStore(Path(td) / "gate-autonomy.json")
+            self.db.gate_creation_policy = lambda: GatePolicySnapshot(
+                store.resolve(), store.resolve_classes(), None
+            )
+            result = run_asset_stage(
+                self.db,
+                self.db.get_item(asset.id),
+                asset_checker=None,
+                asset_acquirer=lambda item, info: [
+                    {"package": "littlecedar-llamacpp", "digest": "sha256:" + "d" * 64}
+                ],
+                actor="test",
+            )
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(self.db.get_item(asset.id).stage, Stage.DONE)
+
+        second = self._consumer("Second done consumer")
+        reused = ensure_asset_for_consumer(
+            self.db,
+            second,
+            kind="build",
+            requirements=[requirement],
+            actor="test",
+            repo_dir=self.root,
+        )
+        self.assertTrue(reused.satisfied)
+        self.assertEqual(reused.asset.id, asset.id)
+        self.assertEqual(self.db.get_blockers(second.id), [asset.id])
+        self.assertEqual(len(self.db.list_items(kind=ItemKind.ASSET)), 1)
 
 
 class AssetSchemaAndDbTests(unittest.TestCase):
@@ -337,13 +664,13 @@ class AssetSchemaAndDbTests(unittest.TestCase):
             migrated = FactoryDB(path)
             migrated.initialize()
             try:
-                self.assertEqual(SCHEMA_VERSION, 39)
-                self.assertEqual(migrated.pragma_info()["schema_version"], 39)
+                self.assertEqual(SCHEMA_VERSION, 40)
+                self.assertEqual(migrated.pragma_info()["schema_version"], 40)
                 self.assertEqual(
                     migrated._conn()
                     .execute("SELECT MAX(version) FROM schema_migrations")
                     .fetchone()[0],
-                    39,
+                    40,
                 )
                 asset = migrated.create_item(
                     kind=ItemKind.ASSET,
@@ -676,10 +1003,10 @@ class AssetStageTests(unittest.TestCase):
             "package": "littlecedar-llamacpp",
             "dockerfile": "recipes/ds4/Dockerfile.vllm",
             "tag": "vllm-glp-steer",
-            "recipe_path": "recipes/ds4/deepseek-v4.1-flash-1017-vllm-weightless.yaml",
+            "recipe_path": "recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml",
             "build_args": {
-                "MODEL_NAME": "deepseek-ai/DeepSeek-V4.1-Flash",
-                "WEIGHTLESS_STEER_PATH": "/vectors/glp-v3.gguf",
+                "MODEL_NAME": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+                "WEIGHTLESS_STEER_PATH": "/vectors/glp-l40.gguf",
             },
         }
         consumer = self.db.create_item(
@@ -784,7 +1111,8 @@ class AssetStageTests(unittest.TestCase):
         self.assertEqual(build.kind, ItemKind.ASSET)
         self.assertEqual(build.spec["asset"]["kind"], "build")
         self.assertEqual(build.spec["asset"]["consumer_item_id"], consumer.id)
-        # Live-build dedup per consumer; another consumer gets its own card.
+        # Content-addressed dedup: the same requirement reuses one live card
+        # across consumers instead of spawning a per-consumer duplicate.
         again = ensure_asset_for_consumer(
             self.db, consumer, kind="build", requirements=[requirement], actor="test"
         )
@@ -795,7 +1123,11 @@ class AssetStageTests(unittest.TestCase):
         other_card = ensure_asset_for_consumer(
             self.db, other, kind="build", requirements=[requirement], actor="test"
         )
-        self.assertNotEqual(other_card.asset.id, build.id)
+        self.assertEqual(other_card.asset.id, build.id)
+        self.assertFalse(other_card.created)
+        self.assertEqual(
+            sorted(self.db.get_blocked(build.id)), sorted([consumer.id, other.id])
+        )
 
         build = self.db.transition_item(
             build.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED

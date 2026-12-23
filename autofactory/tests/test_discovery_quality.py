@@ -197,8 +197,9 @@ class ScreenRefusalTests(unittest.TestCase):
         candidate = _model(
             title="Qwen4 35B",
             model_repo="acme/qwen4-35b",
-            why_not_duplicate="NVFP4 variant",
-            rationale="beats the shipped arm by 2x; measured in the benchmark, NVFP4 weights",
+            quantization="mxfp4",
+            why_not_duplicate="MXFP4 variant",
+            rationale="beats the shipped arm by 2x; measured in the benchmark, MXFP4 weights",
         )
         _quality, verdict = self._verdict(candidate)
         self.assertTrue(verdict.accepted, verdict)

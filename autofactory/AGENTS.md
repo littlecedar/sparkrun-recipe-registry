@@ -18,15 +18,19 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   (research, development, updates, troubleshooting) has its own queue and four states:
   `backlog → researching → authoring → verifying → done|retired`. Both tracks share the terminal states.
 - One asset card = one content-keyed acquisition: downloads key on
-  `download:<normalized repo>@<revision>` (de-duplicated across consumers), builds/pulls on
-  `build:<consumer id>:<sha256(BuildSpec)>` (consumer-bound). Consumers never acquire inline: they
-  call `ensure_asset_for_consumer`, which creates/dedups the card and adds the dependency
-  `asset → consumer`; the scheduler skips the consumer `blocked_by:<asset>` and requeues it queued at
-  its current stage with no attempt consumed. A download card missing a checkpoint size (support
-  cards carry no fit payload) resolves it from Hugging Face metadata before storage admission;
-  unknown metadata leaves the size unset and admission refuses `size-unknown`. Done asset cards
-  stamp `shipped_at`, count in Shipped and the daily report, and carry `spec.no_pr_reason` (no
-  repository change).
+  `download:<normalized repo>@<revision>` and builds/pulls on a consumer-independent content key
+  `build:<sha256(BuildSpec + Dockerfile content)>` (schema 40's live
+  `spec.asset.requirement_key` index), deduplicated across consumers and support cards; legacy
+  `build:<consumer>:<digest>` cards remain reusable by base-digest lookup. Build admission validates
+  the fit requirement against the consumer: `recipe_path` must exist in the checkout (or declare
+  `new_recipe: true`) and checkpoint, GLP vector label/repo and runtime must not contradict the
+  card. Consumers never acquire inline: they call `ensure_asset_for_consumer`, which creates/reuses
+  the card and adds the dependency `asset → consumer`; the scheduler skips the consumer
+  `blocked_by:<asset>` and requeues it queued at its current stage with no attempt consumed. A
+  download card missing a checkpoint size (support cards carry no fit payload) resolves it from
+  Hugging Face metadata before storage admission; unknown metadata leaves the size unset and
+  admission refuses `size-unknown`. Done asset cards stamp `shipped_at`, count in Shipped and the
+  daily report, and carry `spec.no_pr_reason` (no repository change).
 - Every item records a `source` — `discovery` (landed by the discovery sweep), `operator` (manual
   UI/API/CLI request), or `maintenance` (pin moves, refreshes, updates) — set at creation and shown as
   the card's origin on the Work DAG.
@@ -282,32 +286,38 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   /api/scheduler/limits` are views over it); `autofactory scheduler limits reseed [--apply]` is the
   only re-apply of the one-time support-cap seed, and `scheduler-limits.json` is never read again
   after the document exists.
-- Discovery candidates are keyed by `model_repo`, or by the first `source_urls` http(s) URL when a
-  runtime has no repo (its identity); the sweep adds the same fallback identity for existing items,
-  so an hourly run does not re-land a runtime. A deterministic `schema_error` is recorded `failed`
-  but is not retried on the 60 s backoff; it waits the task interval, while transient failures keep
-  the existing bounded backoff.
+- Discovery candidates are keyed by `model_repo`, or by every `source_urls` http(s)/HF repo identity
+  when a runtime has no repo; the sweep compares every URL against existing items and refusals, so
+  an hourly run does not re-land a runtime through a different first URL. A deterministic
+  `schema_error` is recorded `failed` but is not retried on the 60 s backoff; it waits the task
+  interval, while transient failures keep the existing bounded backoff.
 - Every candidate is also matched against `recipes/**` and `attic/**` (`recipe_index.py`) by
-  org-stripped model repo, served model name, normalized model family, and exact repo+revision pair.
-  A shipped match is suppressed unless the run names a new quant, route, or size in
-  `why_not_duplicate`, and then `spec.existing_recipe` names the shipped path; an archived-only
-  match is rejected as `deprecated_attic` (a retired arm is not a new recommendation).
+  org-stripped model repo, served model name, normalized model family, exact repo+revision pair,
+  and steering capability (model family + checkpoint + GLP vector repo/revision). A feature card
+  (weightless/steer/GLP/plugin) needs structured identity (`model_repo` or named model, runtime,
+  vector repo/revision); missing or ambiguous identity is refused `identity_required`. A shipped
+  capability match is refused `duplicate_capability` unless the candidate facts prove a new vector
+  repo@revision, checkpoint or quant against every matching arm; a new runtime route for an
+  already-served model+vector capability opens one pending owner `post_fit` gate
+  (`owner_gate_required`, `spec.owner_gate_required`, details boundary cutover) instead of
+  creating an asset. An archived capability match is rejected `deprecated_attic`.
 - A deterministic screen (`discovery_screen.py`) runs before any candidate reaches the queue and
   records one reason code per rejection in the sweep's `screen_report` (also a `screened out: …`
   progress line): `already_published` (same recipe stem or model id/served name in `recipes/`),
-  `in_pipeline` (a non-terminal item matches its model repo or title; retired/done are terminal),
-  `ring_topology` (the candidate text names a switchless/ring fabric, which the six-node switched
-  CX7 fleet cannot build), `exceeds_tp6` (computed in `minimum_tp_nodes` from the parameter count at
-  `FLEET_USABLE_GIB_PER_NODE`/4-bit weight density/`RUNTIME_OVERHEAD_FACTOR`, or a stated TP above
-  6), `superseded_by` (a live recipe of the same family carries a higher version token; the reason
-  names the successor), `duplicate_variant` (normalized `(family, size, quant, runtime)` equality
-  against a shipped arm, a queued card, or an unlanded authored arm; it cannot be overridden),
-  `low_confidence` (`discovery_quality.py::score_candidate` >= 50, naming every signal),
-  `existing_better` (a same-family shipped arm plus an evidence/math/availability signal),
-  `supersede_required` (that arm's checkpoint token is older than the candidate's trailing 4-digit
-  token, so a later build needs an accepted supersedes link), and `deprecated_attic`. A rejected
-  candidate writes no item, and an exact published match cannot be overridden by
-  `why_not_duplicate`; the family-level `why_not_duplicate` judgement is otherwise unchanged.
+  `in_pipeline` (a non-terminal item matches its model repo, title, URLs or steering capability;
+  retired/done are terminal), `ring_topology` (the candidate text names a switchless/ring fabric,
+  which the six-node switched CX7 fleet cannot build), `exceeds_tp6` (computed in
+  `minimum_tp_nodes` from the parameter count at `FLEET_USABLE_GIB_PER_NODE`/4-bit weight density/
+  `RUNTIME_OVERHEAD_FACTOR`, or a stated TP above 6), `superseded_by` (a live recipe of the same
+  family carries a higher version token; the reason names the successor), `duplicate_variant`
+  (normalized `(family, size, quant, runtime)` equality against a shipped arm, a queued card, or an
+  unlanded authored arm; it cannot be overridden), `duplicate_capability`, `identity_required`,
+  `owner_gate_required`, `low_confidence` (`discovery_quality.py::score_candidate` >= 50, naming
+  every signal), `existing_better` (a same-family shipped arm plus an evidence/math/availability
+  signal), `supersede_required` (the newest matching arm's checkpoint token is older than the
+  candidate's trailing 4-digit token, so a later build needs an accepted supersedes link), and
+  `deprecated_attic`. A rejected candidate writes no item; `why_not_duplicate` is verified against
+  the candidate's structured facts on every matching arm, never accepted as free prose.
 - A refusal in `REVIEWABLE_REASONS` (`existing_better`, `low_confidence`, `supersede_required`)
   may be adjudicated once by `discovery_review.review_refusal` (stage
   `discovery_screen_review`, prompt `prompts/discovery_review.md`, tools `read`): one bounded turn

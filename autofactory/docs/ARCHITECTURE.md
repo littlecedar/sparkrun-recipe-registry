@@ -139,10 +139,12 @@ stateDiagram-v2
 
 Missing checkpoints and container images are separate deterministic production cards
 (`kind=asset`, stage `asset_acquisition`): consumers call `ensure_asset_for_consumer`, which
-creates or reuses the card keyed by `download:<repo>@<revision>` (shared across consumers) or
-`build:<consumer id>:<sha256(BuildSpec)>` (consumer-bound), and adds the dependency
-`asset -> consumer`. Consumer stages (preprod/perf preflight, support authoring requires and
-support verifying pre-lease probe) requeue `queued` at their current stage; the scheduler skips
+creates or reuses the card keyed by `download:<repo>@<revision>` or the consumer-independent
+content key `build:<sha256(BuildSpec + Dockerfile content)>` (matching legacy consumer-prefixed keys
+by requirement digest), and adds the dependency `asset -> consumer`. Build admission validates the
+fit requirement's `recipe_path` existence (or explicit `new_recipe`) and checkpoint/vector/runtime
+consistency with the consumer. Consumer stages (preprod/perf preflight, support authoring requires
+and support verifying pre-lease probe) requeue `queued` at their current stage; the scheduler skips
 them `blocked_by:<asset>` until the card reaches `done` or `retired`. The asset stage runs
 deterministically: probe the head snapshot, open the owner `asset_acquisition` gate on the asset
 card (autonomy may approve at creation), acquire (head `hf download` after storage admission, or

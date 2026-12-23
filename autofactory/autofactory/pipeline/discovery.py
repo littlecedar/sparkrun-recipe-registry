@@ -11,7 +11,7 @@ supersedes a shipped arm — an accepted ``supersedes`` link for a newer checkpo
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import re
@@ -21,12 +21,14 @@ from autofactory.config import DISCOVERY_REVIEW_PER_SWEEP
 from autofactory.db import FactoryDB
 from autofactory.discovery_screen import (
     ScreenReportRow,
+    capability_matches_for_candidate,
     screen_candidate,
     validate_supersede,
 )
 from autofactory.discovery_sources import DiscoverySourcesError, load_sources
 from autofactory.models import (
     ConflictError,
+    GateType,
     Item,
     ItemKind,
     ItemSource,
@@ -52,7 +54,12 @@ from autofactory.recipe_census import (
     snapshot_source_commit,
     summarised_census,
 )
-from autofactory.recipe_index import match_candidate, scan_recipe_arms
+from autofactory.recipe_index import (
+    capability_of_candidate,
+    is_feature_candidate,
+    match_candidate,
+    scan_recipe_arms,
+)
 from autofactory.workspace import scan_text_hygiene
 
 
@@ -133,11 +140,14 @@ def collect_known_item_keys(db: FactoryDB) -> set[str]:
     """Identities of items already tracked in SQLite; the recipe tree is matched separately."""
     keys: set[str] = set()
     for item in db.list_items(include_dismissed=True):
-        identity = _candidate_identity(
-            item.model_repo, (getattr(item, "spec", None) or {}).get("source_urls")
-        )
-        if identity:
-            keys.add(identity)
+        repo = str(item.model_repo or "").strip().lower()
+        if repo:
+            keys.add(repo)
+        spec = getattr(item, "spec", None) or {}
+        for url in http_urls(spec.get("source_urls") if isinstance(spec, dict) else None):
+            clean = str(url or "").strip().lower().rstrip("/")
+            if clean:
+                keys.add(clean)
     return keys
 
 
@@ -336,9 +346,10 @@ def run_discovery_sweep(
             refused=refused_keys,
         )
         review: dict[str, Any] | None = None
+        owner_gate = not verdict.accepted and verdict.reason == "owner_gate_required"
         # A card that supersedes a shipped arm replaces it, so it lands as a re-pin.
         repin = False
-        if not verdict.accepted and not (
+        if not verdict.accepted and not owner_gate and not (
             verdict.reason in {"already_published", "supersede_required"}
             and link is not None
             and link.accepted
@@ -407,30 +418,42 @@ def run_discovery_sweep(
             skipped.append(key)
             continue
         seen_batch.add(key)
+        feature = is_feature_candidate(cand)
         matches = match_candidate(cand, arms)
-        shipped = next((arm for arm in matches if not arm.archived), None)
-        archived = next((arm for arm in matches if arm.archived), None)
+        cap_matches = (
+            capability_matches_for_candidate(cand, arms) if feature else []
+        )
+        all_matches: list[Any] = []
+        seen_paths: set[str] = set()
+        for arm in [*matches, *cap_matches]:
+            if arm.path in seen_paths:
+                continue
+            seen_paths.add(arm.path)
+            all_matches.append(arm)
+        shipped = next((arm for arm in all_matches if not arm.archived), None)
         raw_why = cand.get("why_not_duplicate")
         why = raw_why.strip() if isinstance(raw_why, str) else ""
-        if shipped is not None:
-            if link is not None and link.accepted:
-                # The valid supersede link is what makes the shipped match acceptable.
-                pass
-            elif review is not None and review["decision"] in {"admit", "supersede"}:
-                # The reviewer's verdict is what makes the shipped match acceptable.
-                pass
-            elif not why:
-                reject(title, model_repo, "already_published", f"already ships in {shipped.path}")
-                skipped.append(key)
-                continue
-            else:
-                extra.update(
-                    {"existing_recipe": shipped.path, "why_not_duplicate": why}
-                )
-        elif archived is not None:
-            reject(title, model_repo, "deprecated_attic", f"only variant is retired: {archived.path}")
-            skipped.append(key)
-            continue
+        if all_matches:
+            extra["matched_recipes"] = [arm.path for arm in all_matches]
+        if cap_matches:
+            extra["capability_matches"] = [arm.path for arm in cap_matches]
+        capability_identity = (
+            asdict(capability_of_candidate(cand)) if feature else {}
+        )
+        if capability_identity:
+            extra["capability"] = capability_identity
+        if shipped is not None and why:
+            extra.update(
+                {"existing_recipe": shipped.path, "why_not_duplicate": why}
+            )
+        if owner_gate:
+            extra["owner_gate_required"] = {
+                "reason": verdict.reason,
+                "detail": verdict.detail,
+                "runtime_name": str(cand.get("runtime_name") or "").strip(),
+                "matched_recipes": [arm.path for arm in all_matches],
+                "capability": capability_identity,
+            }
         kind = ItemKind.REPIN if repin else ItemKind(cand["kind"])
         route_track, route_stage = holding_route_for(kind, ItemSource.DISCOVERY)
         item = db.create_item(
@@ -457,6 +480,37 @@ def run_discovery_sweep(
             },
             actor=actor,
         )
+        if owner_gate:
+            runtime_name = str(cand.get("runtime_name") or "").strip() or "new"
+            question = (
+                f"Approve {runtime_name} route for already-served steering capability?"
+            )
+            db.open_gate(
+                item.id,
+                GateType.POST_FIT,
+                "New runtime route for already-served capability",
+                details={
+                    "decision_kind": "cutover",
+                    "boundary": "cutover",
+                    "boundary_kind": "cutover",
+                    "requires_owner_authority": True,
+                    "question": question,
+                    "why": verdict.detail,
+                    "matched_recipes": [arm.path for arm in all_matches],
+                    "capability": capability_identity,
+                },
+                actor=actor,
+                pause_item=True,
+                owner_only=True,
+                force_pending=True,
+            )
+            item = db.get_item(item.id) or item
+            created.append(item)
+            report.append(
+                ScreenReportRow(title, model_repo, "accepted", "owner_gate_required", verdict.detail)
+            )
+            emit(f"candidate owner gate: {item.title} ({verdict.reason}: {verdict.detail})")
+            continue
         created.append(item)
         report.append(ScreenReportRow(title, model_repo, "accepted"))
         emit(f"candidate accepted: {item.title} ({model_repo or key})")
