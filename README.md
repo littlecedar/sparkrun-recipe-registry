@@ -101,10 +101,10 @@ The Flare weightless recipe needs the registry's `flare-glp` runtime plugin: [in
 
 | Recipe                                          | Flags  | C1 t/s | C2 t/s | C5 t/s | C10 t/s | Size | Mem% | TP | Model Cards                                     |
 |:------------------------------------------------|:-------|-------:|-------:|-------:|--------:|------|-----:|---:|:------------------------------------------------|
-| muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless | 🚚👀🧠🦾🔧📜 |      — |      — |      — |       — |    — |    — | 1  | [Model][meta-models/Muse-Glimmer-1.5-30B-NVFP4] |
+| muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless | 🚚👀🧠🦾🔧📜 |  137.6 |  123.1 |   87.8 |    76.2 |    — |    — | 1  | [Model][meta-models/Muse-Glimmer-1.5-30B-NVFP4] |
 | muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless-debloat-safe | 🚚👀🧠🦾🔧📜 | — | — | — | — | — | — | 1 | [Model][meta-models/Muse-Glimmer-1.5-30B-NVFP4] |
 
-* _The two Muse Glimmer arms publish the same signed TP=1 GLP core and digest-pinned serving image: `-weightless` is the desktop-full host arm (`kv_cache_limit: 8388608`), and `-debloat-safe` is the debloated production sibling (`kv_cache_limit: 10485760`); both use `memory_limit: "-7.9GiB"` and `max_num_seqs: 4`, and have no Engram embedding-table cache because the TP=1 core has `engram_tables: 0`. A GB10 dual-name boot, protocol checks, and decode/quality measurements have not been run yet, so the speed, size, and memory cells are `—`. `📜` marks the gated GLP vector repository and private core access._
+* _The two Muse Glimmer arms publish the same signed TP=1 GLP core and digest-pinned serving image: `-weightless` is the desktop-full host arm (`kv_cache_limit: 8388608`), and `-debloat-safe` is the debloated production sibling (`kv_cache_limit: 10485760`); both use `memory_limit: "-7.9GiB"` and `max_num_seqs: 4`, and have no Engram embedding-table cache because the TP=1 core has `engram_tables: 0`. The 2026-12-22 GB10 dual-name boot measured both served names; the `-weightless` row's C1-C10 cells are the preheated pass-2 means on the unsteered name (`d0/pp2048/tg128`, n=5, `llama-benchy 0.4.0`; pass 1 and the separately measured steered ladder are in [`recipes/muse/README.md`](recipes/muse/README.md)). Both arms were booted on `.30`; the `-debloat-safe` row keeps `—` because no standalone ladder was run with its higher KV cap, and Size/Mem% remain `—` because no engine footprint or budget figure was captured. `📜` marks the gated GLP vector repository and private core access._
 
 ## Ornith 1.5
 
