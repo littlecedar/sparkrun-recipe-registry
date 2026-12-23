@@ -1179,8 +1179,15 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Testing & QA
 
 - **CI runs the gate in path-scoped, duration-balanced bundles.** `.github/workflows/gate.yml`
-  diffs a PR's merge commit against its base and turns the changed paths into four booleans
-  (repo, autofactory, validate, syntax); a bundle whose paths did not change runs nothing.
+  diffs a PR's merge commit against its base, a merge-queue combined commit against
+  `merge_group.base_sha`, and a branch push against `github.event.before`, turning the
+  changed paths into five booleans (repo, autofactory, validate, syntax, docs); a bundle
+  whose paths did not change runs nothing. Pure prose (`.md` docs under `autofactory/`,
+  `mods/`, `tools/`, `benchmarking/`, `tuning/`, `plugins/`, `.githooks/`) selects no code
+  suite; the consumed docs select the small non-matrix `docs` job, which runs the tests
+  that read tracked docs (`README.md`, `AGENTS.md`, the PR template, recipe/lane/mod docs,
+  `recipes/MECHANICS.md`, and the cache-audit policy docs). Runtime prompt templates under
+  `autofactory/autofactory/prompts/` remain autofactory inputs.
   The three repo-wide guards — `test_doc_hygiene`, `test_tracked_address_hygiene`,
   `test_no_sync_conflict_copies` — always run, because their facts are counts over the whole
   tracked tree and no path list can scope them. The repo suite (16 shards), the autofactory
@@ -1196,8 +1203,8 @@ explanation, and the next session re-derives work that is already done. Mitigati
   binary is not named in that predicate. The only required check
   is the `gate` job, an `if: always()` aggregator that fails when a selected bundle did not
   pass and prints why every other bundle did not run — a skipped job never reads as green.
-  A merge queue entry and a push to `main` select every bundle, so the combined tree is
-  always gated in full; the PR run is a fast pre-filter, the queue is the backstop.
+  A base we cannot fetch (a tag push, `workflow_dispatch`, or a rewritten/gone base) selects
+  every bundle: slow is safe, a gap is not.
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` runs it; the
   suite total is derived by discovery (`unittest.defaultTestLoader.discover("tests").countTestCases()`)
   and stated nowhere, so a new test never edits a document. 6 skipped in CI and 5 in this clone on

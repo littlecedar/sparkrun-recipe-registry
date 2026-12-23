@@ -101,6 +101,20 @@ def pr_body_concurrency_findings(text):
 #: Workflows whose job is a required branch-protection check.
 REQUIRED_CHECK_WORKFLOWS = ("gate.yml", "pr-body.yml")
 
+#: Tests that read tracked prose/spec docs. A docs-only change must run all of these
+#: in the small docs bundle, never the full repo or autofactory matrices.
+DOC_GUARD_MODULES = (
+    "tests.test_readme_links",        # README.md
+    "tests.test_ci_workflows",        # AGENTS.md, workflow files
+    "tests.test_aneda_doc",           # recipes/ds4/ANEDA-WEIGHTLESS-PICOM.md
+    "tests.test_check_pr_body",       # .github/pull_request_template.md
+    "tests.test_mistral_recipes",     # recipes/mistral/README.md + root README
+    "tests.test_weightless_recipes",  # weightless lanes' README.md docs
+    "tests.test_qwen4_ple_local_mod",  # recipes/qwen4/.../README.md
+    "tests.test_cache_audit",         # mad-science/STORAGE-POLICY.md + README.md
+    "tests.test_mechanics_cites",     # recipes/MECHANICS.md
+)
+
 
 def required_check_cancel_findings(text, workflow):
     """A required-check workflow must not cancel a per-PR run (the newest run still decides)."""
@@ -164,6 +178,11 @@ def run_body(text, name_fragment):
             break
         body.append(line[indent:] if line.strip() else "")
     return "\n".join(body)
+
+
+def docs_job_modules(text):
+    """Test module ids named by the docs job."""
+    return set(re.findall(r"tests\.test_[a-z0-9_]+", job_block(text, "docs")))
 
 
 def job_block(text, name):
@@ -573,7 +592,7 @@ class Gate(unittest.TestCase):
     def test_the_required_check_is_one_always_run_aggregator(self):
         block = job_block(self.text, "gate")
         self.assertIn("if: always()", block)
-        for needed in ("select", "guards", "syntax", "repo", "autofactory", "validate"):
+        for needed in ("select", "guards", "syntax", "docs", "repo", "autofactory", "validate"):
             self.assertIn(needed, block, f"the aggregator does not need `{needed}`")
         self.assertIn("was selected for these changes but ended", block,
                       "a wanted bundle that did not run must be named and fatal")
@@ -581,13 +600,31 @@ class Gate(unittest.TestCase):
                       "an excluded bundle must say why it did not run")
         self.assertIn('if [ "$SELECT" != "success" ]', block,
                       "an empty selection must not read as 'nothing was wanted'")
+        self.assertIn("verdict docs", block, "the docs bundle has no verdict")
+        self.assertIn('for flag in "$REPO" "$AUTO" "$VALIDATE" "$SYNTAX" "$DOCS"', block,
+                      "the docs flag is not validated as a boolean")
 
     def test_each_bundle_is_gated_on_the_filter_and_the_guards_are_not(self):
-        for bundle in ("repo", "autofactory", "validate", "syntax"):
+        for bundle in ("repo", "autofactory", "validate", "syntax", "docs"):
             block = job_block(self.text, bundle)
             self.assertIn(f"needs.select.outputs.{bundle} == 'true'", block, bundle)
         guards = job_block(self.text, "guards")
         self.assertNotIn("if: needs.select", guards, "the repo-wide guards must always run")
+
+    def test_the_docs_job_is_non_matrix_and_runs_every_doc_consumer(self):
+        block = job_block(self.text, "docs")
+        self.assertNotIn("matrix:", block, "the docs bundle must stay one small job")
+        self.assertEqual(docs_job_modules(self.text), set(DOC_GUARD_MODULES))
+        for module in DOC_GUARD_MODULES:
+            path = REPO_ROOT / "tests" / f"{module.rsplit('.', 1)[1]}.py"
+            self.assertTrue(path.is_file(), f"missing doc guard module {module}")
+        broken = self.text.replace("            tests.test_mechanics_cites\n", "")
+        self.assertNotEqual(broken, self.text)
+        self.assertEqual(
+            sorted(set(DOC_GUARD_MODULES) - docs_job_modules(broken)),
+            ["tests.test_mechanics_cites"],
+            "dropping a doc guard from the docs bundle must be caught",
+        )
 
     def test_the_shard_counts_match_the_declared_matrices(self):
         for bundle, count in (("repo", 16), ("autofactory", 8), ("validate", 6)):
@@ -598,8 +635,14 @@ class Gate(unittest.TestCase):
             self.assertEqual(declared, list(range(1, count + 1)), bundle)
             self.assertIn(f"--shards {count}", block, bundle)
 
-    def test_a_pr_diff_against_its_base_and_every_other_event_runs_everything(self):
+    def test_a_scoped_diff_uses_pr_merge_group_or_push_base_and_falls_back_to_all(self):
         block = job_block(self.text, "select")
+        self.assertIn("github.event.pull_request.base.sha", block)
+        self.assertIn("github.event.merge_group.base_sha", block)
+        self.assertIn("github.event.before", block)
+        self.assertIn('if [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]', block)
+        self.assertIn('elif [ "$EVENT" = push ] && [ "${REF_TYPE:-}" != tag ]', block)
+        self.assertIn('git fetch --no-tags --quiet --depth=1 origin "$BASE_SHA"', block)
         self.assertIn('git diff --name-only "$BASE_SHA" HEAD', block)
         self.assertIn("changed=$(git ls-files)", block)
         self.assertIn("every bundle", block)
@@ -609,7 +652,7 @@ class Gate(unittest.TestCase):
         # ~/.local/share/uv/tools and left a shim with no tool env. A per-job dir is the
         # only safe shape on a shared-$HOME fleet.
         blocks = [b for b in step_blocks(self.text) if "uv tool install" in b]
-        self.assertEqual(len(blocks), 2, "expected the repo and validate installs")
+        self.assertEqual(len(blocks), 3, "expected the repo, docs and validate installs")
         for block in blocks:
             self.assertIn("UV_TOOL_DIR: ${{ runner.temp }}", block)
             self.assertIn("UV_TOOL_BIN_DIR: ${{ runner.temp }}", block)
@@ -621,56 +664,182 @@ class Gate(unittest.TestCase):
         # the cache; setup-uv's own cache is off so it cannot re-introduce the extract.
         self.assertNotIn("- uses: actions/cache", self.text,
                          "a cache restore over the shared $HOME corrupted it")
-        self.assertEqual(self.text.count("enable-cache: false"), 3)
+        self.assertEqual(self.text.count("enable-cache: false"), 4)
         self.assertIn("SPARKRUN_COMMIT", self.text)
 
 
 class Filter(unittest.TestCase):
     """The changed-path filter, run for real in a throwaway git repo."""
 
-    def run_filter(self, files) -> dict[str, str]:
+    def _git(self, cwd, *args):
+        env = dict(os.environ, GIT_AUTHOR_NAME="ci", GIT_AUTHOR_EMAIL="ci@example.com",
+                   GIT_COMMITTER_NAME="ci", GIT_COMMITTER_EMAIL="ci@example.com")
+        done = subprocess.run(["git", "-C", str(cwd), *args], env=env,
+                              capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    def _write(self, repo, files):
+        for name in files:
+            path = repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x\n", encoding="utf-8")
+
+    def run_filter(self, files, *, base_files=(), event="push", ref_type="",
+                   base_sha="", use_base=False) -> dict[str, str]:
         with tempfile.TemporaryDirectory() as td:
-            repo = Path(td)
-            subprocess.run(["git", "init", "-q", str(repo)], check=True)
-            for name in files:
-                path = repo / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("x\n", encoding="utf-8")
-            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            repo = Path(td) / "repo"
+            repo.mkdir()
+            self._git(repo, "init", "-q")
+            self._write(repo, base_files)
+            self._git(repo, "add", "-A")
+            self._git(repo, "commit", "--allow-empty", "-q", "-m", "base")
+            base = self._git(repo, "rev-parse", "HEAD")
+            self._write(repo, files)
+            self._git(repo, "add", "-A")
+            self._git(repo, "commit", "--allow-empty", "-q", "-m", "change")
+            if use_base:
+                origin = Path(td) / "origin.git"
+                self._git(Path(td), "init", "-q", "--bare", "origin.git")
+                self._git(repo, "remote", "add", "origin", str(origin))
+                self._git(repo, "push", "-q", "origin", "HEAD~1:refs/heads/main")
+                if not base_sha:
+                    base_sha = base
             out = repo / "gh_output"
-            env = dict(os.environ, GITHUB_OUTPUT=str(out), EVENT="push", BASE_SHA="")
+            env = dict(os.environ, GITHUB_OUTPUT=str(out), EVENT=event,
+                       REF_TYPE=ref_type, BASE_SHA=base_sha)
             script = run_body(_text(GATE), "Bundle selection")
             done = subprocess.run(["bash", "-c", script], cwd=str(repo), env=env,
                                   capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             return dict(line.split("=", 1) for line in out.read_text().splitlines())
 
-    def test_a_docs_only_change_selects_nothing(self):
-        self.assertEqual(self.run_filter(["attic/ds4/README.md"]),
-                         {"repo": "false", "autofactory": "false",
-                          "validate": "false", "syntax": "false"})
+    def assertBundle(self, flags, repo="false", autofactory="false", validate="false",
+                     syntax="false", docs="false"):
+        self.assertEqual(flags, {"repo": repo, "autofactory": autofactory,
+                                 "validate": validate, "syntax": syntax, "docs": docs})
+
+    def test_an_attic_doc_change_selects_nothing(self):
+        self.assertBundle(self.run_filter(["attic/ds4/README.md"]))
+
+    def test_docs_consumed_by_tests_select_only_docs(self):
+        docs = (
+            "README.md",
+            "AGENTS.md",
+            ".github/pull_request_template.md",
+            "recipes/MECHANICS.md",
+            "recipes/ds4/ANEDA-WEIGHTLESS-PICOM.md",
+            "recipes/mistral/README.md",
+            "recipes/qwen4/mods/stage-qwen38-ple-local/README.md",
+            "mad-science/STORAGE-POLICY.md",
+            "mad-science/README.md",
+        )
+        for path in docs:
+            with self.subTest(path=path):
+                self.assertBundle(
+                    self.run_filter([path], use_base=True, event="pull_request"),
+                    docs="true")
+
+    def test_pure_docs_under_code_dirs_select_nothing(self):
+        paths = (
+            "autofactory/docs/ARCHITECTURE.md",
+            "autofactory/AGENTS.md",
+            "autofactory/APPMAP.md",
+            "autofactory/CHANGELOG.md",
+            "autofactory/autofactory/web/static/vendor/dagr/PROVENANCE.md",
+            "mods/README.md",
+            "mods/drop-caches/README.md",
+            "tools/README.md",
+            "benchmarking/README.md",
+            "tuning/README.md",
+            "plugins/README.md",
+            ".githooks/README.md",
+            "attic/ds4/README.md",
+            "mad-science/TODO.md",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertBundle(
+                    self.run_filter([path], use_base=True, event="pull_request"))
+
+    def test_autofactory_runtime_prompts_still_select_autofactory(self):
+        self.assertBundle(
+            self.run_filter(["autofactory/autofactory/prompts/discovery.md"],
+                            use_base=True, event="pull_request"),
+            autofactory="true")
+
+    def test_code_paths_still_select_their_bundles(self):
+        cases = {
+            "autofactory/autofactory/watch/x.py": dict(autofactory="true", syntax="true"),
+            "tools/some-tool.py": dict(repo="true", autofactory="true", syntax="true"),
+            "mods/foo/run.sh": dict(repo="true", syntax="true"),
+            "benchmarking/profile.json": dict(repo="true", autofactory="true"),
+            "recipes/ds4/arm.yaml": dict(repo="true", validate="true"),
+            "plugins/aneda_runtime.py": dict(repo="true", validate="true", syntax="true"),
+            "tests/fixtures/pin-drift-issue-1.md": dict(repo="true"),
+            ".github/workflows/gate.yml": dict(repo="true"),
+            ".github/scripts/sweep-marker.py": dict(repo="true", syntax="true"),
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertBundle(
+                    self.run_filter([path], use_base=True, event="pull_request"), **expected)
 
     def test_an_autofactory_change_selects_autofactory_and_syntax(self):
-        flags = self.run_filter(["autofactory/autofactory/watch/x.py"])
-        self.assertEqual((flags["autofactory"], flags["syntax"]), ("true", "true"))
-        self.assertEqual((flags["repo"], flags["validate"]), ("false", "false"))
+        self.assertBundle(
+            self.run_filter(["autofactory/autofactory/watch/x.py"],
+                            use_base=True, event="pull_request"),
+            autofactory="true", syntax="true")
 
     def test_a_recipe_selects_repo_and_validate(self):
-        flags = self.run_filter(["recipes/ds4/arm.yaml"])
-        self.assertEqual((flags["repo"], flags["validate"]), ("true", "true"))
-        self.assertEqual((flags["autofactory"], flags["syntax"]), ("false", "false"))
+        self.assertBundle(
+            self.run_filter(["recipes/ds4/arm.yaml"], use_base=True, event="pull_request"),
+            repo="true", validate="true")
 
     def test_a_plugin_selects_repo_validate_and_syntax(self):
-        flags = self.run_filter(["plugins/aneda_runtime.py"])
-        self.assertEqual((flags["repo"], flags["validate"], flags["syntax"]),
-                         ("true", "true", "true"))
+        self.assertBundle(
+            self.run_filter(["plugins/aneda_runtime.py"], use_base=True, event="pull_request"),
+            repo="true", validate="true", syntax="true")
 
     def test_the_plugin_manifest_selects_repo(self):
         # plugin.toml is the managed-install manifest; tests/test_plugin_manifest.py
         # guards it, so a root-only edit must still run the repo bundle.
-        self.assertEqual(self.run_filter(["plugin.toml"]),
-                         {"repo": "true", "autofactory": "false",
-                          "validate": "false", "syntax": "false"})
+        self.assertBundle(
+            self.run_filter(["plugin.toml"], use_base=True, event="pull_request"),
+            repo="true")
+
+    def test_a_pr_diff_scopes_to_its_base(self):
+        flags = self.run_filter(["README.md"], base_files=["tools/base.py"],
+                                use_base=True, event="pull_request")
+        self.assertBundle(flags, docs="true")
+        flags = self.run_filter(["recipes/ds4/arm.yaml"], base_files=["tools/base.py"],
+                                use_base=True, event="pull_request")
+        self.assertBundle(flags, repo="true", validate="true")
+
+    def test_merge_group_and_branch_push_scope_to_their_base(self):
+        for event, ref_type in (("merge_group", "branch"), ("push", "branch")):
+            with self.subTest(event=event):
+                flags = self.run_filter(["AGENTS.md"], base_files=["tools/base.py"],
+                                        use_base=True, event=event, ref_type=ref_type)
+                self.assertBundle(flags, docs="true")
+                flags = self.run_filter(["autofactory/autofactory/watch/x.py"],
+                                        base_files=["tools/base.py"],
+                                        use_base=True, event=event, ref_type=ref_type)
+                self.assertBundle(flags, autofactory="true", syntax="true")
+
+    def test_workflow_dispatch_tag_push_and_missing_base_fall_back_to_every_path(self):
+        files = ["README.md", "recipes/ds4/arm.yaml",
+                 "autofactory/autofactory/watch/x.py", "plugins/aneda_runtime.py"]
+        cases = (
+            dict(event="workflow_dispatch", ref_type="branch"),
+            dict(event="push", ref_type="tag", use_base=True),
+            dict(event="push", ref_type="branch", base_sha="0" * 40),
+            dict(event="pull_request", ref_type="branch", base_sha=""),
+        )
+        for kwargs in cases:
+            with self.subTest(**kwargs):
+                flags = self.run_filter(files, **kwargs)
+                self.assertBundle(flags, repo="true", autofactory="true",
+                                  validate="true", syntax="true", docs="true")
 
     def test_the_filter_never_pipes_into_grep_q(self):
         # merge-group run 48464237905: 1194 paths through `printf | grep -q` under
@@ -696,8 +865,9 @@ class Aggregator(unittest.TestCase):
             self.skipTest("no bash on this host")
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "SELECT": "success",
                "REPO": "false", "AUTO": "false", "VALIDATE": "false", "SYNTAX": "false",
-               "GUARDS_R": "success", "SYNTAX_R": "skipped", "REPO_R": "skipped",
-               "AUTO_R": "skipped", "VALIDATE_R": "skipped"}
+               "DOCS": "false", "GUARDS_R": "success", "SYNTAX_R": "skipped",
+               "DOCS_R": "skipped", "REPO_R": "skipped", "AUTO_R": "skipped",
+               "VALIDATE_R": "skipped"}
         env.update(flags)
         out = subprocess.run([bash, "-c", self.script()], env=env,
                              capture_output=True, text=True)
@@ -707,6 +877,7 @@ class Aggregator(unittest.TestCase):
         rc, printed = self.run_with()
         self.assertEqual(rc, 0, printed)
         self.assertIn("bundle repo: not selected by the path filter", printed)
+        self.assertIn("bundle docs: not selected by the path filter", printed)
 
     def test_a_selected_bundle_that_did_not_run_is_fatal(self):
         rc, printed = self.run_with(REPO="true", REPO_R="skipped")
@@ -718,10 +889,20 @@ class Aggregator(unittest.TestCase):
         self.assertEqual(rc, 0, printed)
         self.assertIn("bundle repo: ran (result=success)", printed)
 
-    def test_a_non_boolean_flag_is_fatal(self):
-        rc, printed = self.run_with(REPO="1")
+    def test_a_selected_docs_bundle_is_gated_and_fatal_when_not_run(self):
+        rc, printed = self.run_with(DOCS="true", DOCS_R="success")
+        self.assertEqual(rc, 0, printed)
+        self.assertIn("bundle docs: ran (result=success)", printed)
+        rc, printed = self.run_with(DOCS="true", DOCS_R="skipped")
         self.assertNotEqual(rc, 0, printed)
-        self.assertIn("not 'true' or 'false'", printed)
+        self.assertIn("bundle docs was selected for these changes but ended 'skipped'", printed)
+
+    def test_a_non_boolean_flag_is_fatal(self):
+        for flag in ("REPO", "DOCS"):
+            with self.subTest(flag=flag):
+                rc, printed = self.run_with(**{flag: "1"})
+                self.assertNotEqual(rc, 0, printed)
+                self.assertIn("not 'true' or 'false'", printed)
 
     def test_a_failed_selection_is_fatal(self):
         rc, printed = self.run_with(SELECT="failure")

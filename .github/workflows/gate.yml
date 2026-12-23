@@ -7,10 +7,12 @@
 #
 # Two ideas hold this file together.
 #
-# 1. PATH-SCOPED BUNDLES. `select` diffs the PR's merge commit against its base and
-#    turns that file list into four booleans. A bundle whose paths did not change runs
-#    nothing; the three repo-wide guards always run. The `gate` job is the only
-#    required check: it reads every bundle's result and fails when a bundle was
+# 1. PATH-SCOPED BUNDLES. `select` diffs the run's commit against its base (the PR
+#    base, a merge-queue base_sha, or a push's `before`) and turns that file list into
+#    five booleans. A bundle whose paths did not change runs nothing; the three
+#    repo-wide guards always run. Documentation changes select the small docs bundle
+#    (the tests that read tracked prose), never the full suites. The `gate` job is the
+#    only required check: it reads every bundle's result and fails when a bundle was
 #    selected and did not pass, printing why each other bundle did not run. A skipped
 #    job can therefore never pass as a green check.
 #
@@ -21,10 +23,9 @@
 #    only mis-balance. One shard is one `python -m unittest` over its units, so the
 #    interpreter starts once per shard.
 #
-# The merge queue and a push to main select every bundle: the combined tree is always
-# gated in full, in the same parallel shape. A PR run is a fast pre-filter; the queue
-# is the backstop for a path the filter cannot see (a deleted lane README, an attic
-# edit).
+# The same diff drives pull_request, merge_group and branch pushes. A base we cannot
+# fetch (a tag push, workflow_dispatch, or a rewritten/gone base) selects every
+# bundle: slow is safe, a gap is not.
 #
 # x86 only, on purpose: GitHub-hosted ubuntu-latest does text validation and the
 # stdlib suite. Nothing here boots an engine, pulls a model, or builds an arm64 image —
@@ -79,6 +80,7 @@ jobs:
       autofactory: ${{ steps.filter.outputs.autofactory }}
       validate: ${{ steps.filter.outputs.validate }}
       syntax: ${{ steps.filter.outputs.syntax }}
+      docs: ${{ steps.filter.outputs.docs }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -88,19 +90,29 @@ jobs:
         id: filter
         env:
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REF_TYPE: ${{ github.ref_type }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           set -euo pipefail
-          # actions/checkout leaves a PR at its merge commit, so base-tree vs HEAD is
-          # exactly the PR's delta and needs no merge base. A base we cannot fetch (or
-          # any other event) selects every bundle: slow is safe, a gap is not.
-          if [ "$EVENT" = pull_request ] && [ -n "${BASE_SHA:-}" ] \
+          # actions/checkout leaves a PR at its merge commit and a merge-queue run at
+          # its combined commit, so base-tree vs HEAD is exactly the run's delta and
+          # needs no merge base. A push uses the previous head (`before`). A base we
+          # cannot fetch (tag push, workflow_dispatch, or a gone/rewritten base)
+          # selects every bundle: slow is safe, a gap is not.
+          event_scoped=false
+          if [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; then
+            event_scoped=true
+          elif [ "$EVENT" = push ] && [ "${REF_TYPE:-}" != tag ]; then
+            event_scoped=true
+          fi
+          if [ "$event_scoped" = true ] && [ -n "${BASE_SHA:-}" ] \
+             && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] \
              && git fetch --no-tags --quiet --depth=1 origin "$BASE_SHA" \
              && changed=$(git diff --name-only "$BASE_SHA" HEAD); then
-            why="pull_request: git diff $BASE_SHA HEAD"
+            why="$EVENT: git diff $BASE_SHA HEAD"
           else
             changed=$(git ls-files)
-            why="event $EVENT (or the PR base was unavailable): every bundle"
+            why="event $EVENT (or base ${BASE_SHA:-unset} was unavailable): every bundle"
           fi
           echo "selection: $why"
           echo "changed paths: $(printf '%s\n' "$changed" | wc -l)"
@@ -108,40 +120,66 @@ jobs:
           # its match first closes the pipe, printf dies of SIGPIPE, and the pipeline
           # reports failure. Measured on merge-group run 48464237905: `git ls-files`
           # matched repo and validate but not autofactory or syntax, which skipped.
+          nonmd=$(grep -Ev '\.md$' <<< "$changed" || true)
           matches() { grep -Eq "$1" <<< "$changed"; }
+          # Pure markdown docs under these trees do not select the code suites; the
+          # runtime prompt templates, code and config files still do.
+          matches_code() { grep -Eq "$1" <<< "$nonmd"; }
           # Booleans, not 1/0: every consumer compares against the literal `true`, and
           # the aggregator rejects a flag that is neither `true` nor `false`.
-          repo=false autofactory=false validate=false syntax=false
-          if matches '^(tests|tools|mods|tuning|benchmarking|plugins|\.github|\.githooks)/' \
-             || matches '^recipes/.*\.(ya?ml|py|sh|json|toml)$' \
-             || matches '^recipes/.*/Dockerfile' \
-             || matches '^(pyproject\.toml|plugin\.toml|uv\.lock|AGENTS\.md|README\.md)$'; then
-            repo=true
-          fi
+          repo=false autofactory=false validate=false syntax=false docs=false
+          repo_pat='^tests/|^recipes/.*\.(ya?ml|py|sh|json|toml)$|^recipes/.*/Dockerfile|^(pyproject\.toml|plugin\.toml|uv\.lock)$'
+          code_dir_pat='^(tools|mods|tuning|benchmarking|plugins|\.github|\.githooks)/'
+          auto_pat='^(autofactory|tools|benchmarking|\.githooks)/'
+          prompt_pat='^autofactory/autofactory/prompts/.*\.md$'
+          validate_pat='^recipes/[^/]+/[^/]+\.ya?ml$|^plugins/.*\.py$'
+          docs_pat='^(README\.md|AGENTS\.md|\.github/pull_request_template\.md|mad-science/(STORAGE-POLICY|README)\.md)$|^recipes/.*\.md$'
+          syntax_pat='\.(py|sh)$'
+          if matches "$repo_pat" || matches_code "$code_dir_pat"; then repo=true; fi
           # autofactory's tests read the commit hook, the PR-body checker and the
-          # benchmark ladder as real files.
-          if matches '^(autofactory|tools|benchmarking|\.githooks)/'; then autofactory=true; fi
-          if matches '^recipes/[^/]+/[^/]+\.ya?ml$' || matches '^plugins/.*\.py$'; then
-            validate=true
-          fi
-          if matches '\.(py|sh)$'; then syntax=true; fi
-          report() {  # name, pattern, wanted
-            if [ "$3" = true ]; then
-              echo "bundle $1: SELECTED ($(printf '%s\n' "$changed" | grep -Ec "$2" || true) paths)"
-              printf '%s\n' "$changed" | grep -E "$2" | head -5 | sed 's/^/    /' || true
+          # benchmark ladder as real files; its prompt templates are runtime assets.
+          if matches_code "$auto_pat" || matches "$prompt_pat"; then autofactory=true; fi
+          if matches "$validate_pat"; then validate=true; fi
+          if matches "$syntax_pat"; then syntax=true; fi
+          # Docs consumed by tests: README/AGENTS, the PR template, recipe/lane/mod
+          # docs, and the cache-audit policy docs. Other prose (attic/, mad-science/
+          # notes, autofactory/docs) selects no suite; the always-on guards still run.
+          if matches "$docs_pat"; then docs=true; fi
+          selected() {  # paths that justify one bundle; used for the report line
+            case "$1" in
+              repo)
+                grep -E "$repo_pat" <<< "$changed" || true
+                grep -E "$code_dir_pat" <<< "$nonmd" || true
+                ;;
+              autofactory)
+                grep -E "$auto_pat" <<< "$nonmd" || true
+                grep -E "$prompt_pat" <<< "$changed" || true
+                ;;
+              validate) grep -E "$validate_pat" <<< "$changed" || true ;;
+              syntax) grep -E "$syntax_pat" <<< "$changed" || true ;;
+              docs) grep -E "$docs_pat" <<< "$changed" || true ;;
+            esac
+          }
+          report() {  # name, wanted
+            if [ "$2" = true ]; then
+              list=$(selected "$1" | sort -u || true)
+              echo "bundle $1: SELECTED ($(grep -c . <<< "$list" || true) paths)"
+              head -5 <<< "$list" | sed 's/^/    /' || true
             else
               echo "bundle $1: not selected"
             fi
           }
-          report repo '^(tests|tools|mods|tuning|benchmarking|plugins|\.github|\.githooks)/|^recipes/.*\.(ya?ml|py|sh|json|toml)$|^recipes/.*/Dockerfile|^(pyproject\.toml|plugin\.toml|uv\.lock|AGENTS\.md|README\.md)$' "$repo"
-          report autofactory '^(autofactory|tools|benchmarking|\.githooks)/' "$autofactory"
-          report validate '^recipes/[^/]+/[^/]+\.ya?ml$|^plugins/.*\.py$' "$validate"
-          report syntax '\.(py|sh)$' "$syntax"
+          report repo "$repo"
+          report autofactory "$autofactory"
+          report validate "$validate"
+          report syntax "$syntax"
+          report docs "$docs"
           {
             echo "repo=$repo"
             echo "autofactory=$autofactory"
             echo "validate=$validate"
             echo "syntax=$syntax"
+            echo "docs=$docs"
           } >> "$GITHUB_OUTPUT"
 
   # The three guards whose facts are repo-wide: stated counts vs the census, cluster
@@ -232,6 +270,58 @@ jobs:
 
       - name: Clean up __pycache__
         run: find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exec rm -rf {} +
+
+  # Documentation guards: one small job for the tests that read tracked prose and
+  # recipe/lane docs, so a docs-only change never buys the full repo or autofactory
+  # matrices. The always-on guards job still runs doc-census, address and conflict
+  # checks on every event.
+  docs:
+    needs: select
+    if: needs.select.outputs.docs == 'true'
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
+    steps:
+      - name: Move job temp files off /tmp
+        env:
+          JOB_TEMP: ${{ runner.temp }}
+        run: |
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$JOB_TEMP" "$JOB_TEMP" "$JOB_TEMP" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - uses: astral-sh/setup-uv@v7
+        id: uv
+        continue-on-error: true
+        with:
+          enable-cache: false
+
+      - name: Install the sparkrun build the MECHANICS cites were derived against
+        if: steps.uv.outcome == 'success'
+        env:
+          UV_TOOL_DIR: ${{ runner.temp }}/uv-tools
+          UV_TOOL_BIN_DIR: ${{ runner.temp }}/uv-bin
+        run: |
+          set -e
+          uv tool install --force "git+https://github.com/spark-arena/sparkrun@${SPARKRUN_COMMIT}"
+          echo "$UV_TOOL_BIN_DIR" >> "$GITHUB_PATH"
+          "$UV_TOOL_BIN_DIR/sparkrun" --version
+
+      - name: Documentation suite
+        env:
+          SPARKRUN_REQUIRED: ${{ steps.uv.outcome == 'success' }}
+        run: |
+          set -e
+          python3 -B -m unittest \
+            tests.test_readme_links \
+            tests.test_ci_workflows \
+            tests.test_aneda_doc \
+            tests.test_check_pr_body \
+            tests.test_mistral_recipes \
+            tests.test_weightless_recipes \
+            tests.test_qwen4_ple_local_mod \
+            tests.test_cache_audit \
+            tests.test_mechanics_cites
 
   # The repo suite: 16 duration-balanced shards over the tracked test modules (a slow
   # module is split by class — see tools/ci-shard-times.tsv). The sparkrun tool install
@@ -511,7 +601,7 @@ jobs:
   # run. `always()` is what keeps a skipped job from reading as green.
   gate:
     if: always()
-    needs: [select, guards, syntax, repo, autofactory, validate]
+    needs: [select, guards, syntax, docs, repo, autofactory, validate]
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     steps:
       - name: Per-bundle verdict
@@ -521,8 +611,10 @@ jobs:
           AUTO: ${{ needs.select.outputs.autofactory }}
           VALIDATE: ${{ needs.select.outputs.validate }}
           SYNTAX: ${{ needs.select.outputs.syntax }}
+          DOCS: ${{ needs.select.outputs.docs }}
           GUARDS_R: ${{ needs.guards.result }}
           SYNTAX_R: ${{ needs.syntax.result }}
+          DOCS_R: ${{ needs.docs.result }}
           REPO_R: ${{ needs.repo.result }}
           AUTO_R: ${{ needs.autofactory.result }}
           VALIDATE_R: ${{ needs.validate.result }}
@@ -539,12 +631,12 @@ jobs:
               echo "bundle $1: not selected by the path filter"
             fi
           }
-          echo "selection: repo=$REPO autofactory=$AUTO validate=$VALIDATE syntax=$SYNTAX"
+          echo "selection: repo=$REPO autofactory=$AUTO validate=$VALIDATE syntax=$SYNTAX docs=$DOCS"
           if [ "$SELECT" != "success" ]; then
             echo "::error::the selection job ended '$SELECT'; no bundle can be proven to have run"
             exit 1
           fi
-          for flag in "$REPO" "$AUTO" "$VALIDATE" "$SYNTAX"; do
+          for flag in "$REPO" "$AUTO" "$VALIDATE" "$SYNTAX" "$DOCS"; do
             case "$flag" in
               true|false) ;;
               *)
@@ -558,6 +650,7 @@ jobs:
           done
           verdict guards true "$GUARDS_R"
           verdict syntax "$SYNTAX" "$SYNTAX_R"
+          verdict docs "$DOCS" "$DOCS_R"
           verdict repo "$REPO" "$REPO_R"
           verdict autofactory "$AUTO" "$AUTO_R"
           verdict validate "$VALIDATE" "$VALIDATE_R"
