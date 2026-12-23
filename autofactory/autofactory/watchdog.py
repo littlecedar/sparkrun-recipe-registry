@@ -54,7 +54,10 @@ from .fleet import (
 from .models import AutofactoryError
 from .ssh import SSHTransport
 
-SERVE_PATTERN = "dsgb10_rank|dsfront|tensorfold|llama-server|sglang|vllm|python3|python"
+SERVE_PATTERN = (
+    "dsgb10_rank|dsfront|tensorfold|llama-server|sglang|vllm|python3|python"
+    "|flare run|flare-glp-proxy"
+)
 
 
 @dataclass(frozen=True)
