@@ -601,9 +601,10 @@ def _assemble_candidates(
             return None
         if merge_mod._fork_refusal(view, repo_dir, remote):
             return None
-        if str(view.get("mergeable") or "").upper() == "CONFLICTING":
-            return None
-        if str(view.get("mergeStateStatus") or "").upper() in {"DIRTY", "DRAFT"}:
+        # A DIRTY/CONFLICTING view is not disqualifying here: the batch rebase
+        # runs the ledger resolver first and drops the member only if a real
+        # (non-ledger) conflict remains.
+        if str(view.get("mergeStateStatus") or "").upper() == "DRAFT":
             return None
         if view.get("autoMergeRequest") is not None:
             return None
