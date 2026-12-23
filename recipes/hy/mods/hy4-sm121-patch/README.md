@@ -1,7 +1,7 @@
 # `hy4-sm121-patch`
 
 Stage atakann's six Hy4-flash Python files into the vendor `vllm/vllm-openai:hy4-flash`
-image tree at pre-exec, so the `zz-hy4-flash-220b-nvfp4-tp2-vllm` arm can serve
+image tree at pre-exec, so the `hy4-flash-220b-nvfp4-tp2-vllm` arm can serve
 `atakans/Hy4-flash-NVFP4` at TP=2 without building an image.
 
 ## Why a mod, not an image

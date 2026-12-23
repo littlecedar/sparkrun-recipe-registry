@@ -1,10 +1,11 @@
 # Hy lane
 
 Recipes for the **Hy** family from Tencent on NVIDIA DGX Spark (GB10, sm_121): the shipped
-**Hy-MT3-30B-A3B** translation arm, its BF16 vLLM sibling, and the **Hy4-flash** 220B multimodal
-MoE NVFP4 probe. The lane was split out of [`recipes/explore/`](../explore/) on 2026-12-16; hy-mt3's
-Q4_K_M arm was its first recipe (2026-12-05), and the Hy-MT3 BF16 route, the two Hy4-flash arms
-and the llama.cpp engine-bump vehicle joined it here. The BF16 Hy4-flash quartet arm was retired to
+**Hy-MT3-30B-A3B** translation arm, its BF16 vLLM sibling, the boot-verified **Hy4-flash** 220B
+NVFP4 TP2 arm, and its BF16 multimodal MoE probe. The lane was split out of
+[`recipes/explore/`](../explore/) on 2026-12-16; hy-mt3's Q4_K_M arm was its first recipe
+(2026-12-05), and the Hy-MT3 BF16 route, the Hy4-flash TP2 and BF16 arms and the llama.cpp
+engine-bump vehicle joined it here. The BF16 Hy4-flash quartet arm was retired to
 [`attic/hy/`](../../attic/hy/) on 2026-12-22.
 
 ## Contents
@@ -12,7 +13,7 @@ and the llama.cpp engine-bump vehicle joined it here. The BF16 Hy4-flash quartet
 - [Arms](#arms)
 - [hy-mt3-30b-a3b-q4km-llamacpp](#hy-mt3-30b-a3b-q4km-llamacpp)
 - [hy-mt3-30b-a3b-bf16-translation-vllm](#hy-mt3-30b-a3b-bf16-translation-vllm)
-- [zz-hy4-flash-220b-nvfp4-tp2-vllm](#zz-hy4-flash-220b-nvfp4-tp2-vllm)
+- [hy4-flash-220b-nvfp4-tp2-vllm](#hy4-flash-220b-nvfp4-tp2-vllm)
 - [zz-llamacpp-cuda135-engine-bump](#zz-llamacpp-cuda135-engine-bump)
 - [Attic index](#attic-index)
 
@@ -22,12 +23,11 @@ and the llama.cpp engine-bump vehicle joined it here. The BF16 Hy4-flash quartet
 |---|---|---|---|---|---|---|
 | `hy-mt3-30b-a3b-q4km-llamacpp.yaml` | llama.cpp | 1 (TP=1) | shipped, measured 2026-12-05 (`rcpt-47e1556221df`) | 19.50 GB Q4_K_M; unified 32,768 KV | ✨🚀 | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |
 | `hy-mt3-30b-a3b-bf16-translation-vllm.yaml` | vLLM 0.35.0 | 1 (TP=1) | authored, not booted | 30B BF16; 32,768 window, util 0.78 | — | [Model][tencent/Hy-MT3-30B-A3B] |
-| `zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml` | vLLM `hy4-flash` image + [`mods/hy4-sm121-patch`](mods/hy4-sm121-patch/README.md) | 2 (TP=2, expert parallel) | boot-verified 2026-11-20; ladder + house 37/37 + needle 3/3 | 153.36 GiB NVFP4 | 🧠🔧🚚 | [Model][atakans/Hy4-flash-NVFP4] |
+- [hy4-flash-220b-nvfp4-tp2-vllm](#hy4-flash-220b-nvfp4-tp2-vllm)
 | `zz-llamacpp-cuda135-engine-bump.yaml` | llama.cpp | 1 (TP=1) | probe, not shippable — standing engine-bump boot vehicle | 19.50 GB Q4_K_M | — | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |
 
-Flags are defined in [Recipe Flags](../../README.md#recipe-flags); `zz-` marks a trial probe and no
-flag is a measured capability claim beyond the boot. The Hy4-flash NVFP4 arm's lane-local patch mod
-is [`mods/hy4-sm121-patch`](mods/hy4-sm121-patch/README.md).
+Flags are defined in [Recipe Flags](../../README.md#recipe-flags); `zz-` marks a trial probe. The
+Hy4-flash NVFP4 arm's lane-local patch mod is [`mods/hy4-sm121-patch`](mods/hy4-sm121-patch/README.md).
 
 ## [hy-mt3-30b-a3b-q4km-llamacpp](hy-mt3-30b-a3b-q4km-llamacpp.yaml)
 
@@ -50,9 +50,9 @@ llama.cpp route above is the measured arm; this is the second engine route, not 
 
 ## zz-hy4-flash-220b-bf16-thinking-tools-vllm — retired 2026-12-22
 
-**Retired to [`attic/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml`](../../attic/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml) on 2026-12-22** ([manifest](../../attic/hy/ARMS-MANIFEST.md)): authored 2026-11-20 and never booted, it was superseded by the boot-verified NVFP4 TP=2 sibling (`zz-hy4-flash-220b-nvfp4-tp2-vllm`: 153.36 GiB, ladder c1 22.6 / c10 38.6 t/s, house 37/37, needle 3/3 at 262k). The BF16 arm's 410.29 GiB weights fit only a TP=4 quartet, with ~2.32 GiB left for ~51k tokens of KV, and a quartet would displace the production ds4 serve. License is Tencent Hy License 1.0, covered by the owner's 2026-11-20 ruling (`#86`) that the terms do not apply to our use; the full fit and engine notes are in the archived recipe and manifest.
+**Retired to [`attic/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml`](../../attic/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml) on 2026-12-22** ([manifest](../../attic/hy/ARMS-MANIFEST.md)): authored 2026-11-20 and never booted, it was superseded by the boot-verified NVFP4 TP=2 sibling (`hy4-flash-220b-nvfp4-tp2-vllm`: 153.36 GiB, ladder c1 22.6 / c10 38.6 t/s, house 37/37, needle 3/3 at 262k). The BF16 arm's 410.29 GiB weights fit only a TP=4 quartet, with ~2.32 GiB left for ~51k tokens of KV, and a quartet would displace the production ds4 serve. License is Tencent Hy License 1.0, covered by the owner's 2026-11-20 ruling (`#86`) that the terms do not apply to our use; the full fit and engine notes are in the archived recipe and manifest.
 
-## [zz-hy4-flash-220b-nvfp4-tp2-vllm](zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml)
+## [hy4-flash-220b-nvfp4-tp2-vllm](hy4-flash-220b-nvfp4-tp2-vllm.yaml)
 
 **Boot-verified 2026-11-20 on `.30`+`.35`; receipt `~/benchmarks/hy4-nvfp4-tp2-20261120/`.** Tencent Hunyuan Hy4 Flash in the house 4-bit class:
 `atakans/Hy4-flash-NVFP4` @ `30f201ac` is a ModelOpt build — routed experts NVFP4 (0.66 % mean weight
@@ -80,10 +80,9 @@ and the spawn worker method live in the recipe's `env:`.
 2.5 min setup with the model in cache, **12.8 GiB lowest free**, JSON 38.3 / code 36.5 / rewrite 36.1
 / explain 25.0 / story 17.3 t/s, prefill 1,110 t/s at 4K and 1,461 at 32K, 15 t/s without the drafter.
 Quality cells were unmeasured when that note was written; the 2026-11-20 house battery below reads
-37/37. License is Tencent Hy License 1.0, the same class as the
-BF16 arm and covered by the `#86` ruling; boot-verified 2026-11-20 (two passes); the `zz-` prefix now
-stands until a promotion decision, not for lack of evidence. This shape is
-why the BF16 quartet arm does not need a window for throughput.
+37/37. License is Tencent Hy License 1.0, the same class as the BF16 arm and covered by the
+`#86` ruling; boot-verified 2026-11-20 (two passes); the promotion decision is settled and the arm
+ships out of `zz-`. This shape is why the BF16 quartet arm does not need a window for throughput.
 
 **Launch — two facts a bare `sparkrun run` does not carry.** The vendor image declares
 `ENTRYPOINT ["vllm","serve"]`, which would consume sparkrun's launcher rather than run it, so the
@@ -115,7 +114,7 @@ Ladder (5 runs/cell, depth 0, pp 2048 / tg 128): c1 **1232.7 / 22.6**, c2 **1292
 **691.8 / 32.7**, c10 **704.5 / 38.6** t/s, ttfr 1680 / 3006 / 6831 / 14353 ms. House battery
 **37/37** (EASY 19/19, HARD 18/18) in 1 m 45 s — the only perfect battery of the seven — and a tool
 round trip returned `get_weather {"city":"Berlin"}` with 57 completion tokens (41 reasoning) in 2.14 s.
-Lease `session:t34-hy4-pair:zz-hy4-flash-220b-nvfp4-tp2-vllm:1795203993` was taken for the pair and
+Lease `session:t34-hy4-pair:…:1795203993` was taken for the pair and
 released after teardown; 0 containers on both nodes after.
 
 **Third pass, 2026-11-20 (thread t1) — the needle at the served window.** Receipt

@@ -325,6 +325,7 @@ Lane doc: [`recipes/hy/README.md`](recipes/hy/README.md).
 | Recipe | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s | Size | Mem% | API | TP | Model Cards |
 |:-------|:------|-------:|-------:|-------:|--------:|-----:|-----:|:----|---:|:------------|
 | hy-mt3-30b-a3b-q4km-llamacpp | ✨🚀 | 58.6 | 73.8 | 87.0 | 95.7 | — | — | /v1/chat/completions | 1 | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |
+| hy4-flash-220b-nvfp4-tp2-vllm | 🧠🔧🚚 | 22.6 | 35.4 | 32.7 | 38.6 | 153.36 GiB | 85% | /v1/chat/completions | 2 | [Model][atakans/Hy4-flash-NVFP4] |
 
 # License Policy
 
@@ -335,6 +336,7 @@ The registry carries **recipes and mods, not weights**: each recipe names a Hub 
 See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules every recipe author needs.
 
 <!-- Links -->
+[atakans/Hy4-flash-NVFP4]: https://huggingface.co/atakans/Hy4-flash-NVFP4
 [baidu/ERNIE-5.5-Flash-Base]: https://huggingface.co/baidu/ERNIE-5.5-Flash-Base
 
 [LiquidAI/LFM3-1.7B-GGUF]: https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF
