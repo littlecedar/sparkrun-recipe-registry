@@ -1,0 +1,62 @@
+recipe_version: "2"
+model: Nanbeige/Nanbeige4.2-3B:Q4_K_M
+model_revision: b82e54bd609793562a75cbf9337970a93369eab5
+runtime: llama-cpp
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Nanbeige4.2-3B looped transformer (22 layers x 2 loops) at the Q4_K_M GGUF
+  tier on ONE DGX Spark through llama.cpp. The 7.77 GiB checkpoint fits the
+  GB10 unified memory pool with room for KV cache and concurrent requests.
+  Apache-2.0 licensed; single-node, text-only arm for cybersecurity research.
+metadata:
+  model_url: https://huggingface.co/bartowski/Nanbeige_Nanbeige4.2-3B-GGUF
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "3B"
+  model_dtype: q4_k_m
+  kv_dtype: fp16
+  license: apache-2.0
+  tags: cybersec, security, gguf
+  caveats: >-
+    The hub checkpoint requires remote code for Transformers pipelines; GGUF
+    inference through llama.cpp does not use that hub code path. The model is
+    a security-capability assistant and the operator supplies guardrails.
+executor_config:
+  entrypoint: ""
+readiness:
+  port_timeout_s: 900
+  health_timeout_s: 900
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: bartowski/Nanbeige_Nanbeige4.2-3B-GGUF
+  ctx_size: 65536
+  batch: 2048
+  parallel: 10
+  n_gpu_layers: 999
+  flash_attn: auto
+  temperature: 0.6
+  top_p: 0.9
+  load_mode: none
+command: >
+  llama-server -hf {model}
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  -b {batch}
+  -ub {batch}
+  --parallel {parallel}
+  --kv-unified
+  --n-gpu-layers {n_gpu_layers}
+  --flash-attn {flash_attn}
+  --temp {temperature}
+  --top-p {top_p}
+  --jinja
+  --no-webui
+  --load-mode {load_mode}
+  --cont-batching
+  --metrics
