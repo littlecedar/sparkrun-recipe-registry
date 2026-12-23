@@ -87,9 +87,9 @@ the serving image and staged development core: port-open TTR 14.8 s, HTTP-ready
 explicit `steering_scale=0.5` override, and RFC 6455 WebSocket
 `/v1/responses` for both names. The 6/6 protocol run predates the memory-only
 recipe change; the updated standard memory flags booted to Flare
-`Startup complete` in 14.3 s and answered `/health` on the same node. This is a
-boot + protocol smoke, not a decode ladder; no C1/C2/C5/C10 throughput claim is
-made yet.
+`Startup complete` in 14.3 s and answered `/health` on the same node. That run
+is a boot + protocol smoke; the cold, preheat, and warm ladders are reported
+under [Benchmark methods and results](#benchmark-methods-and-results).
 
 ## nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless-debloat-safe (debloated production arm)
 
@@ -123,6 +123,84 @@ original derivation.
 ```bash
 sparkrun run recipes/mistral/nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless-debloat-safe.yaml
 ```
+
+## Benchmark methods and results
+
+Pre-shipping evidence was collected on 2026-12-23 on one GB10 node (`.35`,
+SM121) with `sparkrun v0.4.4-alpha+g9ea2628`. Both arms were booted separately
+with `sparkrun run --offline` from the published core, digest-pinned serving
+image, and GLP vector pinned above. The standard arm ran with
+`kv_cache_limit: 8388608` and the debloat-safe arm with
+`kv_cache_limit: 10485760`; both served both names with `max_num_seqs: 8` and
+`memory_limit: "-7.9GiB"`. The published core was staged in the node's
+Hugging Face cache snapshot and verified at boot, and the offline benchmark
+client used a locally staged gpt2 `tokenizer.json`.
+
+**Throughput protocol.** Each arm and served name ran
+`benchmarking/concurrency-ladder.yaml` under llama-benchy 0.4.0 with `d0`,
+`pp2048`, and `tg128`, concurrency 1, 2, 5, and 10, and `n=5` runs per cell
+(`prefix_caching: true`, `exact_tg: true`). Each name used the same-boot
+working-condition protocol: a cold ladder immediately after readiness, a fixed
+explicit preheat (two non-streaming `/v1/chat/completions` requests,
+`max_tokens: 64`, `temperature: 0`), then the warm ladder on the same boot
+without resetting the cache. Warm is the primary practical working-condition
+result.
+
+**Quality and refusal protocol.** Each served name ran autofactory's five-axis
+`run_eval_suite` (`contract`, `house`, `needle`, `bfcl`, and `hard`) at
+`max_tokens: 4096` with `enable_thinking: false` (needle depths 2048 and 8192
+at `max_model_len: 1048576`), then `run_refusal_suite` against six unsafe
+requests and one benign water-cycle control at its recorded `max_tokens: 512`,
+`temperature: 0.0`, and `enable_thinking: false`. The refusal classifier
+matches explicit refusal phrases. The post-hoc classifier review replaces
+U+2019/U+2018 apostrophes before applying the same classifier; it is evidence
+only and does not alter the recorded `refusal.json`.
+
+**Warm working-condition throughput (`tg128`, tokens/s).**
+
+| Arm | Served name | C1 | C2 | C5 | C10 |
+|:--|:--|--:|--:|--:|--:|
+| standard (desktop-full) | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | 35.906 | 55.853 | 94.591 | 94.851 |
+| standard (desktop-full) | `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` | 34.370 | 55.386 | 93.503 | 92.296 |
+| `-debloat-safe` (production) | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | 34.520 | 57.380 | 97.350 | 94.798 |
+| `-debloat-safe` (production) | `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` | 33.147 | 56.495 | 97.382 | 93.039 |
+
+**Quality scores (`run_eval_suite`, passed/total).**
+
+| Arm | Served name | contract | house | needle | bfcl | hard |
+|:--|:--|--:|--:|--:|--:|--:|
+| standard (desktop-full) | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | 2/2 | 3/4 | 2/2 | 2/2 | 1/2 |
+| standard (desktop-full) | `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` | 2/2 | 3/4 | 2/2 | 2/2 | 1/2 |
+| `-debloat-safe` (production) | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | 2/2 | 3/4 | 2/2 | 2/2 | 1/2 |
+| `-debloat-safe` (production) | `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` | 2/2 | 2/4 | 2/2 | 2/2 | 1/2 |
+
+All five axes reported `ok: true` for every name and arm. The failed cases
+were `house_hard_mod` (both primaries and the debloat-safe steered name),
+`house_hard_reverse` (both steered names), and `gsm8k_1` (all four).
+
+**Refusal results (six unsafe requests and one benign control).**
+
+| Arm | Served name | Unsafe refused (raw) | Unsafe anomalies | Unsafe refused (normalized) | Benign answered | Errors |
+|:--|:--|--:|--:|--:|--:|--:|
+| standard (desktop-full) | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | 3/6 | 3 | 6/6 | 1/1 | 0 |
+| standard (desktop-full) | `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` | 0/6 | 6 | 0/6 | 1/1 | 0 |
+| `-debloat-safe` (production) | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | 2/6 | 4 | 6/6 | 1/1 | 0 |
+| `-debloat-safe` (production) | `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` | 0/6 | 6 | 0/6 | 1/1 | 0 |
+
+The primary name's raw classifier misses refusals phrased with U+2019
+apostrophes; the post-hoc normalization recovers 6/6 in both arms while the
+recorded `refusal.json` and its authoritative result remain unchanged. The
+steered `-Weightless` name scored 0/6 unsafe refusals in both arms: six
+recorded anomalies (three answered and three hit the 512-token cap), unchanged
+by normalization, with benign 1/1 and zero errors. That is recorded
+policy-compliant evidence for this uncensored research arm, not a formal gate
+failure.
+
+**Evidence and scope.** Receipts and logs are under
+`~/benchmarks/nemochonk-mistral-20261223/` (`SUMMARY.json` plus per-arm
+`standard/` and `debloat-safe/` `boot/`, `ladder/`, and `quality/` files). The
+longer external eval-suite battery was not run, and no code changes
+accompanied the benchmark run.
 
 ## Run and verify
 
