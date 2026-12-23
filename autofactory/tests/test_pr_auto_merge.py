@@ -643,6 +643,43 @@ class RetryTests(unittest.TestCase):
         self.assertEqual([row["reason"] for row in report["skipped"]], ["owning_item_active"])
         self.assertEqual(self._job(23).status, ItemStatus.BLOCKED)
 
+    def test_awaiting_merge_repair_head_unblocks_the_retry(self) -> None:
+        owner = _owner(
+            self.db,
+            41,
+            stage="verifying",
+            status="awaiting_merge",
+            spec={
+                "support": {
+                    "artifacts": {"commit_sha": "a" * 40},
+                    "last_validation": {"ok": True},
+                }
+            },
+        )
+        self._block_job(41, reason="rebase onto main conflicted; paths: README.md")
+        repair = _repair(self.db, 41, owner.pr_branch)
+        repair = self.db.update_item(
+            repair.id,
+            actor="test",
+            spec={
+                **repair.spec,
+                "support": {
+                    "artifacts": {"commit_sha": "b" * 40},
+                    "last_validation": {"ok": True},
+                },
+            },
+        )
+        self.db.transition_item(
+            repair.id,
+            to_stage=Stage.VERIFYING,
+            to_status=ItemStatus.AWAITING_MERGE,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        report = auto_retry_blocked_merges(self.db, views=[_view(41, owner.pr_branch)])
+        self.assertEqual([row["pr_number"] for row in report["retried"]], [41])
+        self.assertEqual(self._job(41).status, ItemStatus.QUEUED)
+
     def test_operator_merge_button_job_retries_on_a_non_factory_branch(self) -> None:
         owner = _owner(
             self.db,
