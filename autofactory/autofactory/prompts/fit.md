@@ -63,3 +63,9 @@ the package, Dockerfile, tag and the build arguments the lane's Dockerfile heade
 invent a tag. `container_build.package` is the bare package name (for example `littlecedar-llamacpp`)
 with no `ghcr.io/` or org prefix: the factory prepends `ghcr.io/<org>/` itself. Resolve `build_args`
 from the Dockerfile/recipe you can see, not from memory.
+
+When the recipe and Dockerfile do not yet exist in the registry (a brand-new
+arm), set `new_recipe: true` inside `container_build`. Pre-production will
+author the files in an isolated workspace, validate them there, and only then
+open the build asset card. Omitting `new_recipe` for a nonexistent path fails
+pre-production with `invalid_build_requirement`.

@@ -256,6 +256,7 @@ def run_preprod_stage(
 
     # 1b. Missing assets become dependency-linked acquisition cards; the
     # consumer requeues at the same stage and resumes once the cards finish.
+    deferred_builds: list[dict[str, Any]] = []
     if asset_info.needs_download or asset_info.needs_container_build:
         details = asset_info.details or {}
         repo = str(details.get("model_repo") or item.model_repo or "").strip()
@@ -293,9 +294,24 @@ def run_preprod_stage(
 
             try:
                 requirements = build_requirements_for_asset(
-                    asset_info, item, repo_dir=source_repo
+                    asset_info, item, repo_dir=None
                 )
                 for requirement in requirements:
+                    new_declared = any(
+                        bool(requirement.get(key))
+                        for key in (
+                            "new_recipe",
+                            "declare_new_recipe",
+                            "recipe_is_new",
+                            "recipe_path_new",
+                        )
+                    )
+                    # A declared-new recipe does not exist in the base checkout yet;
+                    # its build admission is deferred until after isolated authoring
+                    # validates the authored files in the workspace.
+                    if new_declared:
+                        deferred_builds.append(requirement)
+                        continue
                     results.append(
                         ensure_asset_for_consumer(
                             db,
@@ -731,6 +747,89 @@ def run_preprod_stage(
         log_path=omp_res.transcript_path,
         actor=actor,
     )
+
+    # 4b. Build admission for declared-new recipes: now that the authored
+    # recipe/Dockerfile exist in the workspace, validate and open asset cards.
+    if deferred_builds:
+        from autofactory.containerbuild import ContainerBuildError
+
+        authoring_fit = dict(item.fit) if isinstance(item.fit, dict) else {}
+        fit_updated = False
+        for requirement in deferred_builds:
+            authored_requirement = dict(requirement)
+            authored_requirement["new_recipe"] = True
+            if str(payload.get("dockerfile_path") or "").strip():
+                authored_requirement["dockerfile"] = str(
+                    payload["dockerfile_path"]
+                ).strip()
+            authored_requirement["recipe_path"] = recipe_path
+            try:
+                results.append(
+                    ensure_asset_for_consumer(
+                        db,
+                        item,
+                        kind="build",
+                        requirements=[authored_requirement],
+                        extra_spec=extra_spec,
+                        actor=actor,
+                        repo_dir=ws.path,
+                    )
+                )
+                # Persist the corrected requirement back onto the item's fit so
+                # the asset acquirer and later stages see the authored paths.
+                cb = authoring_fit.get("container_build")
+                if isinstance(cb, dict):
+                    authoring_fit["container_build"] = {
+                        **cb,
+                        "recipe_path": recipe_path,
+                        "new_recipe": True,
+                        **(
+                            {"dockerfile": str(payload["dockerfile_path"]).strip()}
+                            if str(payload.get("dockerfile_path") or "").strip()
+                            else {}
+                        ),
+                    }
+                    fit_updated = True
+            except ContainerBuildError as exc:
+                return PreProdStageResult(
+                    ok=False,
+                    item=db.get_item(item.id) or item,
+                    error=f"authored build requirement invalid: {exc}",
+                    detail=str(exc),
+                    exec_status="invalid_build_requirement",
+                    error_class="ContainerBuildError",
+                )
+        if results:
+            fresh = db.get_item(item.id) or item
+            rejected = [res for res in results if res.rejected]
+            if rejected:
+                return PreProdStageResult(
+                    ok=True, item=fresh, gate=rejected[0].gate
+                )
+            waiting = [res for res in results if not res.satisfied]
+            if waiting:
+                asset = waiting[0].asset
+                if fit_updated:
+                    current_spec = dict(fresh.spec)
+                    current_spec["fit_correction"] = {
+                        "container_build": authoring_fit.get("container_build"),
+                    }
+                    fresh = db.update_item(
+                        fresh.id,
+                        expected_version=fresh.version,
+                        spec=current_spec,
+                        actor=actor,
+                    )
+                requeued = requeue_consumer_for_asset(
+                    db,
+                    fresh,
+                    asset_id=asset.id,
+                    stage=Stage.PRE_PRODUCTION,
+                    actor=actor,
+                )
+                return PreProdStageResult(
+                    ok=True, item=requeued, exec_status="waiting_asset"
+                )
 
     next_spec = dict(item.spec)
     next_spec.pop("last_validation_errors", None)
