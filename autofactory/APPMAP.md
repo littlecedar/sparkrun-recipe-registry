@@ -356,6 +356,8 @@ and the fence audit logs are append-only by trigger.
 
 | Table | Purpose | Owner |
 |---|---|---|
+| `active_clocks` | Durable active-time clocks for waits, TTLs, runs and watches | active_time.py, db.py |
+| `active_meta` | Factory online-cut and new-clock floor metadata | active_time.py, db.py |
 | `dependencies` | Blocker DAG with cycle-rejecting trigger | db.py |
 | `discovery_refusals` | Candidates the intake screen refused, keyed for dedupe | db.py, intake.py |
 | `events` | Monotonic audit log and SSE backbone | db.py |

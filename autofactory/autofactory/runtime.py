@@ -21,13 +21,13 @@ import traceback
 import uuid
 from typing import Any, Callable, Mapping
 
+from autofactory import active_time
 from autofactory import escalation as escalation_evidence
 from autofactory import estimates
 from autofactory import failure_classes
 from autofactory import gates, health
 from autofactory import repin
 from autofactory import storage as storage_mod
-from autofactory import waits
 from autofactory.autonomy import (
     GATE_AUTONOMY_FILE_NAME,
     AutonomyStore,
@@ -709,6 +709,10 @@ def empty_health_snapshot() -> dict[str, Any]:
     return {
         "generated_at": None,
         "scheduler_paused": False,
+        "budget_stopped": False,
+        "deploy_pending": False,
+        "free_nodes": None,
+        "factory_blocked": "",
         "deploy": None,
         "update_pending": {},
         "unhealthy": False,
@@ -1883,7 +1887,9 @@ class FactoryRuntime:
                 bounds=bounds,
             )
             return
-        if starts and time.time() - self._event_epoch(starts[0].ts) > tc.episode_deadline_s:
+        if starts and self._troubleshooting_episode_expired(
+            item, starts[0], tc.episode_deadline_s
+        ):
             self._escalate(
                 item,
                 result,
@@ -3207,6 +3213,21 @@ class FactoryRuntime:
         pause state decides, unless recovery opened a gate that needs attention.
         """
         gates_before = {gate.id for gate in self.db.list_gates()}
+        # A new daemon is a new process: the offline gap credits zero active
+        # time everywhere before recovery or any wait/lease/budget sweep reads it.
+        started_now = time.time()
+        try:
+            active_time.ActiveClock(self.db).mark_process_start(
+                started_now, reason="process_offline"
+            )
+            active_time.sync_open_runs(
+                self.db,
+                now=started_now,
+                eligible=False,
+                reason="process_offline",
+            )
+        except Exception:  # noqa: BLE001 - accounting must not stop startup recovery
+            logging.getLogger(__name__).exception("active-time process-start cut failed")
         cleared_lock = self.db.clear_stale_merge_lock(actor="startup")
         if cleared_lock:
             logging.getLogger(__name__).info(
@@ -3351,15 +3372,7 @@ class FactoryRuntime:
                 ),
             )
         try:
-            github_cfg = getattr(self.cfg.app, "github", None)
-            wait_report = waits.sweep(
-                self.db,
-                now=time.time(),
-                actor="startup",
-                document=self.budget_store.document(),
-                repo_dir=Path(self.cfg.app.paths.repo_dir),
-                gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
-            )
+            wait_report = self.scheduler.wait_deadline_pass(now=time.time())
             self._startup_wait_sweep = wait_report
             if wait_report.get("resolved"):
                 logging.getLogger(__name__).info(
@@ -3377,6 +3390,30 @@ class FactoryRuntime:
     def resolve_policy_gates(self) -> dict[str, Any]:
         """Auto-resolve switched-on owner gates with the live type, class and budget policy."""
         return self.scheduler.resolve_policy_gates()
+
+    def _troubleshooting_episode_expired(
+        self,
+        item: Any,
+        start_event: Any,
+        deadline_s: float,
+        *,
+        now: float | None = None,
+    ) -> bool:
+        """True only when the episode's active time (not downtime/pause) exceeds its bound."""
+        started = self._event_epoch(str(getattr(start_event, "ts", "") or ""))
+        if not started:
+            return False
+        blocked = self._factory_blocked_reason()
+        ts = time.time() if now is None else float(now)
+        active_s = active_time.ActiveClock(self.db).active_age(
+            "troubleshooting",
+            f"{item.id}|{getattr(start_event, 'id', '')}|{getattr(start_event, 'ts', '')}",
+            now=ts,
+            started=started,
+            eligible=not blocked,
+            reason=blocked,
+        )
+        return active_s > float(deadline_s)
 
     def _creation_policy(self) -> GatePolicySnapshot:
         """The live snapshot a gate is decided from before it is written."""
@@ -3754,8 +3791,38 @@ class FactoryRuntime:
             )
         return report
 
+    def _factory_blocked_reason(self, budget: Mapping[str, Any] | None = None) -> str:
+        """Why the factory cannot progress work now; empty when it can."""
+        if self.scheduler.paused:
+            return "scheduler_paused"
+        fence = self.scheduler.deploy_fence()
+        if fence.pending:
+            return "deploy_pending"
+        state = self.scheduler.budget_state() if budget is None else budget
+        if state.get("status") == "stop":
+            return "at_spend_budget"
+        try:
+            limits = self.scheduler.limits_report()
+        except Exception:  # noqa: BLE001 - a missing limit report is not a block
+            limits = {}
+        if limits.get("zero_caps"):
+            return "cap_zero"
+        counts = limits.get("counts") or {}
+        if counts.get("queued") and limits.get("binding"):
+            return str(limits.get("binding"))
+        try:
+            if counts.get("queued") and count_free_nodes(self.db) <= 0:
+                return "insufficient_nodes"
+        except Exception:  # noqa: BLE001 - capacity probe failure is not evidence
+            pass
+        return ""
+
     def supervise_stalls(self, *, now: float | None = None) -> dict[str, Any]:
         """Fail stale runs with recorded evidence and record why a queued item waits."""
+        try:
+            self.scheduler.sync_active_clocks(now=now)
+        except Exception:  # noqa: BLE001 - clock accounting must not stop supervision
+            logging.getLogger(__name__).exception("active-time sync failed")
         snap = self.health_snapshot(now=now)
         # Publish this sweep so the board snapshot's status build, which runs
         # later in the same tick, reuses it instead of sweeping health again.
@@ -3947,6 +4014,7 @@ class FactoryRuntime:
                 snap,
                 actor="resolver",
                 autonomy=self._autonomy_store,
+                blocked_reason=self._factory_blocked_reason(),
             )
         except Exception:  # noqa: BLE001 - the supervisor sweep must keep going
             logging.getLogger(__name__).exception("resolver sweep failed")

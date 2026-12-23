@@ -686,9 +686,21 @@ class ReservationQueueTests(unittest.TestCase):
         self.assertEqual(live.node_ids, ("node-30",))
 
     def test_expiry_releases_a_pending_hold_with_one_log_line(self) -> None:
-        for node_id in self.fleet.node_ids:
-            self._hold(node_id)
+        held = {node_id: self._hold(node_id) for node_id in self.fleet.node_ids}
         reservation = self.mgr.reserve(holder="alice", ttl_s=60.0, node_cost=2)
+        # Capacity-blocked pending time freezes the hold: 61s of wall time does
+        # not expire a reservation that could not take its nodes.
+        self.assertEqual(
+            self.mgr.expire_reservations(now=self.clock.time() + 61.0), []
+        )
+        self.assertFalse(self.db.get_reservation(reservation.id).released_at)
+        self.clock.advance(61.0)
+
+        # Free capacity fulfills it; the fulfilled hold then expires on active time.
+        self.mgr.release(held["node-30"].id, actor="test", reason="free")
+        self.mgr.release(held["node-31"].id, actor="test", reason="free")
+        fulfilled = self.db.get_reservation(reservation.id)
+        self.assertEqual(len(self._held(fulfilled)), 2)
         with self.assertLogs("autofactory.leases", level="INFO") as logs:
             expired = self.mgr.expire_reservations(now=self.clock.time() + 61.0)
         self.assertEqual(expired, [reservation.id])
@@ -772,7 +784,7 @@ class ReservationQueueTests(unittest.TestCase):
             db.close()
 
     def test_the_reservations_table_and_schema_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 40)
+        self.assertEqual(SCHEMA_VERSION, 41)
         row = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 18"
         ).fetchone()

@@ -17,6 +17,7 @@ import time
 from typing import Any, Callable
 
 from autofactory import dag
+from autofactory.active_time import ActiveClock
 from autofactory.gates import (
     classify_gate,
     delegated_owner_gate,
@@ -463,13 +464,28 @@ def queue_waits(
     return waits
 
 
-def stuck_gates(db: Any, *, now: float | None = None, stuck_s: float = 3600.0) -> list[dict[str, Any]]:
+def stuck_gates(
+    db: Any,
+    *,
+    now: float | None = None,
+    stuck_s: float = 3600.0,
+    blocked_reason: str = "",
+) -> list[dict[str, Any]]:
     ts = time.time() if now is None else float(now)
+    clock = ActiveClock(db)
     stuck: list[dict[str, Any]] = []
     for status in (GateStatus.PENDING, GateStatus.DEFERRED):
         for gate in db.list_gates(status=status):
-            age_s = max(0.0, ts - _epoch(gate.requested_at))
-            if age_s < stuck_s:
+            started = _epoch(gate.requested_at)
+            age_s = clock.active_age(
+                "stuck_gate",
+                f"{gate.id}|{gate.requested_at}",
+                now=ts,
+                started=started or None,
+                eligible=not blocked_reason,
+                reason=blocked_reason,
+            )
+            if blocked_reason or age_s < stuck_s:
                 continue
             stuck.append(
                 {
@@ -778,6 +794,7 @@ def resolver_candidates(
     grace_s: float = 900.0,
     stuck_s: float = 3600.0,
     repeat_n: int = 3,
+    blocked_reason: str = "",
 ) -> list[dict[str, Any]]:
     """Anomalies the routine triage loop structurally cannot fix.
 
@@ -787,6 +804,8 @@ def resolver_candidates(
     every key; the agent never supplies one.
     """
     ts = time.time() if now is None else float(now)
+    active_clock = ActiveClock(db)
+    active_eligible = not blocked_reason
     items = db.list_items()
     by_id = {item.id: item for item in items}
     gates = db.list_gates(status=GateStatus.PENDING)
@@ -802,9 +821,17 @@ def resolver_candidates(
             out.append(candidate)
 
     for gate in gates:
-        if not is_tier3_technical(gate):
+        if not is_tier3_technical(gate) or blocked_reason:
             continue
-        age = ts - _epoch(gate.requested_at)
+        started = _epoch(gate.requested_at)
+        age = active_clock.active_age(
+            "resolver_gate",
+            f"{gate.id}|{gate.requested_at}",
+            now=ts,
+            started=started or None,
+            eligible=active_eligible,
+            reason=blocked_reason,
+        )
         if age < grace_s:
             continue
         item = by_id.get(gate.item_id)
@@ -843,7 +870,18 @@ def resolver_candidates(
             continue
         if item.stage.value not in _RESOLVER_WORKING_STAGES:
             continue
-        if ts - _epoch(item.updated_at) < stuck_s:
+        if blocked_reason:
+            continue
+        started = _epoch(item.updated_at)
+        stuck_age = active_clock.active_age(
+            "resolver_stuck",
+            f"{item.id}|{item.updated_at}",
+            now=ts,
+            started=started or None,
+            eligible=active_eligible,
+            reason=blocked_reason,
+        )
+        if stuck_age < stuck_s:
             continue
         if item.id in gate_held or item.id in open_runs or item.id in deploy_waits:
             continue
@@ -859,7 +897,7 @@ def resolver_candidates(
                 "gate_id": "",
                 "evidence": {
                     "summary": (
-                        f"stuck at {item.stage.value} for {int(ts - _epoch(item.updated_at))}s: "
+                        f"stuck at {item.stage.value} for {int(stuck_age)}s: "
                         f"{item.last_error_sig or 'no recorded error'}"
                     ),
                     "stage": item.stage.value,
@@ -1027,6 +1065,21 @@ def snapshot(
     update = update_pending or {}
     update_flag = bool(update.get("pending"))
     runs = inspect_runs(db, now=ts, silence_s=stall_silence_s)
+    factory_blocked = (
+        "scheduler_paused"
+        if paused
+        else "deploy_pending"
+        if deploy_info is not None
+        else "at_spend_budget"
+        if budget_stopped
+        else "cap_zero"
+        if (scheduler_limits or {}).get("zero_caps")
+        else "at_limit"
+        if (scheduler_limits or {}).get("at_limit")
+        else "insufficient_nodes"
+        if free_nodes is not None and free_nodes <= 0
+        else ""
+    )
     waits = queue_waits(
         db,
         now=ts,
@@ -1041,7 +1094,9 @@ def snapshot(
     support_waits = [w for w in waits if w.track == Track.SUPPORT.value]
     starved = [w for w in waits if w.starved]
     not_yet_admitted = [w for w in waits if not w.admitted]
-    gates = stuck_gates(db, now=ts, stuck_s=gate_stuck_s)
+    gates = stuck_gates(
+        db, now=ts, stuck_s=gate_stuck_s, blocked_reason=factory_blocked
+    )
     parked = parked_items(db)
     tasks = db.list_scheduled_tasks() if hasattr(db, "list_scheduled_tasks") else []
     failing_tasks = [t for t in tasks if t.last_outcome in {"failed", "timed_out"}]
@@ -1167,6 +1222,10 @@ def snapshot(
     return {
         "generated_at": utc_now_iso(),
         "scheduler_paused": paused,
+        "budget_stopped": budget_stopped,
+        "deploy_pending": deploy_info is not None,
+        "free_nodes": free_nodes,
+        "factory_blocked": factory_blocked,
         "deploy": deploy_info,
         "update_pending": update_pending,
         "unhealthy": unhealthy,

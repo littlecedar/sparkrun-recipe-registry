@@ -648,22 +648,31 @@ class WaitDeadlineTests(unittest.TestCase):
             {"waits": {"durations": {"owner_question": 90 * 3600}}},
             actor="operator",
         )
+        now = {"ts": T0}
         scheduler = FactoryScheduler(
             self.db,
             stage_handlers={stage: (lambda _it: None) for stage in REQUIRED_PIPELINE_STAGES},
             spend_store=store,
-            clock=lambda: T0,
+            clock=lambda: now["ts"],
             initially_paused=True,
         )
         self.assertTrue(scheduler.tick().paused)
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
         self.assertEqual(self.db.get_item(item.id).stage, Stage.FIT_ASSESSMENT)
 
-        # A shorter live override is reread on the next tick and expires the wait.
+        # A shorter live override is reread, but a paused interval credits no
+        # active time: the wait stays frozen across paused ticks.
         store.update(
             {"waits": {"durations": {"owner_question": 48 * 3600}}},
             actor="operator",
         )
+        scheduler.tick()
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.FIT_ASSESSMENT)
+
+        # Active time after resume drives the expiry, not the paused wall span.
+        self.assertTrue(scheduler.resume(actor="operator", reason="test"))
+        now["ts"] = T0 + 49 * 3600
         scheduler.tick()
         self.assertEqual(self.db.get_item(item.id).stage, Stage.RETIRED)
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.REJECTED)

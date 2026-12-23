@@ -277,6 +277,43 @@ def _budget_snapshot(ctx: Any) -> dict[str, Any]:
         return {}
 
 
+def _factory_block_reason(ctx: Any, ts: float) -> str:
+    """Paused/fenced/spend-stopped/capped/no-capacity is not an item stall."""
+    if _scheduler_paused(ctx):
+        return "scheduler_paused"
+    deploy = _deploy_evidence(ctx)
+    if deploy.get("pending"):
+        return "deploy_pending"
+    store = getattr(getattr(ctx, "omp", None), "budget_store", None)
+    if store is None:
+        store = getattr(ctx, "budget_store", None)
+    if store is not None:
+        try:
+            document = store.document()
+            from autofactory.spend import budget_state as read_budget_state
+
+            state = read_budget_state(ctx.db, document, ts)
+            if state.get("status") == "stop":
+                return "at_spend_budget"
+            caps = document.get("caps") if isinstance(document, dict) else None
+            if isinstance(caps, dict):
+                if caps.get("max_parallel_runs") == 0 or caps.get("merge_repair") == 0:
+                    return "cap_zero"
+                for section in ("stages", "tracks"):
+                    values = caps.get(section)
+                    if isinstance(values, dict) and any(v == 0 for v in values.values()):
+                        return "cap_zero"
+        except Exception:  # noqa: BLE001 - a bad document is not a block fact
+            pass
+    try:
+        nodes = ctx.db.list_nodes()
+        if nodes and len(ctx.db.held_node_ids(ts)) >= len(nodes):
+            return "insufficient_nodes"
+    except Exception:  # noqa: BLE001 - capacity probe failure is not evidence
+        pass
+    return ""
+
+
 def _watch_pass_limit(ctx: Any) -> float | None:
     """The budget-owned wall clock one watch pass may spend, when one is set."""
     store = getattr(getattr(ctx, "omp", None), "budget_store", None)
@@ -347,7 +384,24 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     db = ctx.db
     ts = float(ctx.clock() if now is None else now)
     since = _iso(ts - RUN_WINDOW_S)
+    factory_blocked = _factory_block_reason(ctx, ts)
     items = [item.to_dict() for item in db.list_items(include_dismissed=True)]
+    try:
+        from autofactory.active_time import ActiveClock
+
+        active_clock = ActiveClock(db)
+        for item in items:
+            started = epoch(item.get("updated_at"))
+            item["active_age_s"] = active_clock.active_age(
+                "watch_item",
+                f"{item.get('id')}|{item.get('updated_at')}",
+                now=ts,
+                started=started or None,
+                eligible=not factory_blocked,
+                reason=factory_blocked,
+            )
+    except Exception:  # noqa: BLE001 - missing active age falls back to wall age
+        pass
     all_runs = [run.to_dict() for run in db.list_stage_runs()]
     runs = [run for run in all_runs if str(run.get("started_at") or "") >= since]
     open_runs = [run for run in all_runs if not run.get("finished_at")]
@@ -423,6 +477,7 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
         "scheduled": [task.to_dict() for task in db.list_scheduled_tasks()],
         "nodes": [node.to_dict() for node in nodes],
         "scheduler": _scheduler_state(Path(ctx.state_dir)),
+        "factory_blocked": factory_blocked,
         "deploy": _deploy_evidence(ctx),
         "queue": {
             "depth": len(queued),

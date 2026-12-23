@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import gates as gate_rules
+from .active_time import ActiveClock
 from .pipeline import merge_blockers as mb
 from .models import (
     GateStatus,
@@ -540,6 +541,23 @@ def resolve_merge_wait(
     }
 
 
+WaitGate = Any
+
+
+def _wait_gate(
+    gate: WaitGate | None, item: Item, state: str, started: float
+) -> tuple[bool, str]:
+    if gate is None:
+        return True, ""
+    try:
+        result = gate(item, state, started)
+    except Exception:  # noqa: BLE001 - a broken gate freezes, never expires
+        return False, "active_gate_error"
+    if isinstance(result, tuple) and len(result) == 2:
+        return bool(result[0]), str(result[1] or "")
+    return bool(result), ""
+
+
 def _row(
     item: Item,
     state: str,
@@ -552,9 +570,26 @@ def _row(
     expired: bool | None = None,
     gate_id: str = "",
     extra: Mapping[str, Any] | None = None,
+    clock: ActiveClock,
+    eligible: bool = True,
+    freeze_reason: str = "",
 ) -> dict[str, Any]:
+    key = f"{item.id}|{state}|{_iso(started)}"
+    active = clock.observe(
+        "wait",
+        key,
+        now=now,
+        eligible=eligible,
+        started=started,
+        budget_s=float(duration),
+        reason=freeze_reason,
+    )
+    active_s = float(active.accrued_s)
+    age_expired = active_s >= float(duration)
+    if duration <= 0:
+        age_expired = True
     deadline = started + duration
-    is_expired = now >= deadline if expired is None else bool(expired)
+    is_expired = (age_expired if expired is None else bool(expired)) and eligible
     row = {
         "item_id": item.id,
         "title": item.title,
@@ -563,9 +598,13 @@ def _row(
         "since": started,
         "deadline": _iso(deadline),
         "deadline_ts": deadline,
-        "age_s": max(0.0, now - started),
+        "age_s": active_s,
+        "active_s": active_s,
+        "wall_age_s": max(0.0, now - started),
         "duration_s": duration,
         "expired": is_expired,
+        "frozen": not eligible,
+        "freeze_reason": freeze_reason,
         "outcome": outcome,
         "reason": reason,
         "gate_id": gate_id,
@@ -581,10 +620,12 @@ def wait_rows(
     *,
     durations: Mapping[str, Any] | None = None,
     document: Mapping[str, Any] | None = None,
+    active_gate: WaitGate | None = None,
 ) -> list[dict[str, Any]]:
-    """Every current wait with its clock start, deadline and expired verdict."""
+    """Every current wait with its active-time start, deadline and expired verdict."""
     ts = float(now) if now is not None else datetime.now(timezone.utc).timestamp()
     lengths = resolve_durations(document, overrides=durations)
+    clock = ActiveClock(db)
     rows: list[dict[str, Any]] = []
     items = db.list_items(include_dismissed=True)
     for item in items:
@@ -608,6 +649,9 @@ def wait_rows(
                     continue
             started = _merge_wait_started(merge, item, ts)
             paused_by = _merge_progress_active(db, item, merge)
+            eligible, gate_reason = _wait_gate(active_gate, item, "merge_blocked", started)
+            if paused_by:
+                eligible, gate_reason = False, paused_by
             blocker = merge.get("blocker") if isinstance(merge.get("blocker"), dict) else {}
             rows.append(
                 _row(
@@ -624,6 +668,9 @@ def wait_rows(
                         "paused_by": paused_by,
                         "blocker_class": str(blocker.get("class") or "unknown"),
                     },
+                    clock=clock,
+                    eligible=eligible,
+                    freeze_reason=gate_reason,
                 )
             )
             continue
@@ -631,6 +678,7 @@ def wait_rows(
             found = _intake_wait(item, ts)
             if found is not None:
                 state, started, reason = found
+                eligible, gate_reason = _wait_gate(active_gate, item, state, started)
                 rows.append(
                     _row(
                         item,
@@ -640,11 +688,15 @@ def wait_rows(
                         lengths[state],
                         outcome="retire",
                         reason=reason,
+                        clock=clock,
+                        eligible=eligible,
+                        freeze_reason=gate_reason,
                     )
                 )
             continue
         if item.status is ItemStatus.PARKED:
             started = _parse_ts(item.updated_at) or ts
+            eligible, gate_reason = _wait_gate(active_gate, item, "parked", started)
             rows.append(
                 _row(
                     item,
@@ -654,12 +706,16 @@ def wait_rows(
                     lengths["parked"],
                     outcome="parked_review",
                     reason="operator_hold",
+                    clock=clock,
+                    eligible=eligible,
+                    freeze_reason=gate_reason,
                 )
             )
             continue
         if item.status is ItemStatus.BLOCKED:
             started = _parse_ts(item.updated_at) or ts
             clear = _blockers_clear(db, item)
+            eligible, gate_reason = _wait_gate(active_gate, item, "blocked", started)
             rows.append(
                 _row(
                     item,
@@ -672,6 +728,9 @@ def wait_rows(
                     if clear
                     else f"blocked_expired:{_block_reason(db, item)}",
                     extra={"blockers_clear": clear},
+                    clock=clock,
+                    eligible=eligible,
+                    freeze_reason=gate_reason,
                 )
             )
             continue
@@ -685,6 +744,9 @@ def wait_rows(
             if _blockers_clear(db, item):
                 started = _parse_ts(item.updated_at) or ts
                 spent = _budget_spent(db, item)
+                eligible, gate_reason = _wait_gate(
+                    active_gate, item, "queued_no_run", started
+                )
                 rows.append(
                     _row(
                         item,
@@ -697,6 +759,9 @@ def wait_rows(
                         if spent
                         else "forced_turn_in_budget",
                         extra={"budget_spent": spent},
+                        clock=clock,
+                        eligible=eligible,
+                        freeze_reason=gate_reason,
                     )
                 )
 
@@ -724,6 +789,9 @@ def wait_rows(
                 _parse_ts(item.updated_at) or ts
             )
             summary = _short(gate.summary or details.get("question") or "question")
+            eligible, gate_reason = _wait_gate(
+                active_gate, item, "owner_question", started
+            )
             rows.append(
                 _row(
                     item,
@@ -734,6 +802,9 @@ def wait_rows(
                     outcome="retire",
                     reason=f"owner_no_answer:{summary}",
                     gate_id=gate.id,
+                    clock=clock,
+                    eligible=eligible,
+                    freeze_reason=gate_reason,
                 )
             )
             continue
@@ -750,7 +821,9 @@ def wait_rows(
                 or ts
             )
             spent = _budget_spent(db, item)
-            deadline = started + lengths["technical_wait"]
+            eligible, gate_reason = _wait_gate(
+                active_gate, item, "technical_wait", started
+            )
             rows.append(
                 _row(
                     item,
@@ -760,9 +833,12 @@ def wait_rows(
                     lengths["technical_wait"],
                     outcome="retire",
                     reason=f"technical_unresolved:{_technical_last_error(gate)}",
-                    expired=(ts >= deadline or spent),
+                    expired=True if spent else None,
                     gate_id=gate.id,
                     extra={"budget_spent": spent},
+                    clock=clock,
+                    eligible=eligible,
+                    freeze_reason=gate_reason,
                 )
             )
 
@@ -949,10 +1025,17 @@ def sweep(
     document: Mapping[str, Any] | None = None,
     repo_dir: Path | None = None,
     gh_bin: str = "",
+    active_gate: WaitGate | None = None,
 ) -> dict[str, Any]:
     """Apply every expired wait outcome and record one ``wait.resolved`` per wait."""
     ts = float(now) if now is not None else datetime.now(timezone.utc).timestamp()
-    rows = wait_rows(db, ts, durations=durations, document=document)
+    rows = wait_rows(
+        db,
+        ts,
+        durations=durations,
+        document=document,
+        active_gate=active_gate,
+    )
     events = db.list_recent_events(event_type="wait.resolved", limit=1000)
     seen: dict[tuple[str, str], set[str]] = {}
     for event in events:

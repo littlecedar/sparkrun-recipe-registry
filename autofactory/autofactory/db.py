@@ -97,7 +97,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 41
 # A pull request's record state: the reconcile pass's last observation of it.
 # ``merged``/``closed`` are terminal and never regress to a live state.
 PR_STATES: frozenset[str] = frozenset({"open", "conflicted", "green", "merged", "closed"})
@@ -330,6 +330,27 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   applied_at TEXT NOT NULL,
   description TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS active_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS active_clocks (
+  scope TEXT NOT NULL,
+  clock_key TEXT NOT NULL,
+  budget_s REAL,
+  accrued_s REAL NOT NULL DEFAULT 0.0 CHECK(accrued_s >= 0.0),
+  last_obs REAL NOT NULL,
+  running INTEGER NOT NULL DEFAULT 0 CHECK(running IN (0,1)),
+  reason TEXT NOT NULL DEFAULT '',
+  proc TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (scope, clock_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_active_clocks_scope ON active_clocks(scope, last_obs);
 """
     + _ITEMS_TABLE_DDL.replace("{table}", "items")
     + """;
@@ -2596,6 +2617,17 @@ class FactoryDB:
                     40,
                     now_iso,
                     "content-address live asset requirement keys across consumers",
+                ),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    41,
+                    now_iso,
+                    "add durable active-time clocks for waits, TTLs, runs and watches",
                 ),
             )
 
@@ -8382,7 +8414,18 @@ class FactoryDB:
                 )
 
             row = conn.execute("SELECT * FROM leases WHERE id = ?", (resolved_id,)).fetchone()
-            return _row_to_lease(row)
+            created = _row_to_lease(row)
+
+            if purpose_enum is not LeasePurpose.FENCE and expires_at is not None:
+                from .active_time import ActiveClock
+
+                ActiveClock(self).seed_ttl(
+                    "lease",
+                    created.id,
+                    now=check_now,
+                    budget_s=float(expires_at) - check_now,
+                )
+            return created
 
     def get_lease(self, lease_id: str) -> Lease | None:
         row = self._conn().execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
@@ -8493,7 +8536,25 @@ class FactoryDB:
                 (float(new_expires_at), lease_id),
             )
             updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
-            return _row_to_lease(updated)
+            renewed = _row_to_lease(updated)
+
+        from .active_time import ActiveClock
+
+        ActiveClock(self).seed_ttl(
+            "lease",
+            renewed.id,
+            now=check_now,
+            budget_s=float(new_expires_at) - check_now,
+        )
+        return renewed
+
+    def set_lease_expiry(self, lease_id: str, expires_at: float) -> None:
+        """Rebase an unreleased lease's wall expiry from its active-time clock."""
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE leases SET expires_at = ? WHERE id = ? AND released_at = ''",
+                (float(expires_at), lease_id),
+            )
 
     def update_lease_launch_meta(
         self,
@@ -9160,13 +9221,32 @@ class FactoryDB:
                 },
             )
             row = conn.execute("SELECT * FROM reservations WHERE id = ?", (resolved_id,)).fetchone()
-            return _row_to_reservation(row)
+            created = _row_to_reservation(row)
+
+        if not fence:
+            from .active_time import ActiveClock
+
+            ActiveClock(self).seed_ttl(
+                "reservation",
+                created.id,
+                now=check_now,
+                budget_s=float(expires_at) - check_now,
+            )
+        return created
 
     def get_reservation(self, reservation_id: str) -> Reservation | None:
         row = self._conn().execute(
             "SELECT * FROM reservations WHERE id = ?", (reservation_id,)
         ).fetchone()
         return None if row is None else _row_to_reservation(row)
+
+    def set_reservation_expiry(self, reservation_id: str, expires_at: float) -> None:
+        """Rebase an unreleased reservation's wall expiry from its active-time clock."""
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE reservations SET expires_at = ? WHERE id = ? AND released_at = ''",
+                (float(expires_at), reservation_id),
+            )
 
     def list_reservations(
         self, *, include_released: bool = False

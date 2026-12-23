@@ -137,16 +137,47 @@ def _pending_gate_items(snapshot: dict[str, Any]) -> set[str]:
     }
 
 
+def _factory_block(snapshot: dict[str, Any]) -> str:
+    """The factory-wide block reason that makes active-item age meaningless."""
+    scheduler = _scheduler(snapshot)
+    if scheduler.get("paused"):
+        return "scheduler_paused"
+    explicit = str(snapshot.get("factory_blocked") or "")
+    if explicit:
+        return explicit
+    deploy = _deploy_state(snapshot)
+    if deploy.get("pending") or snapshot.get("deploy_pending"):
+        return "deploy_pending"
+    if snapshot.get("budget_stopped"):
+        return "at_spend_budget"
+    budget = snapshot.get("budget") if isinstance(snapshot.get("budget"), dict) else {}
+    if str(budget.get("status") or "") == "stop":
+        return "at_spend_budget"
+    limits = (
+        snapshot.get("scheduler_limits")
+        if isinstance(snapshot.get("scheduler_limits"), dict)
+        else {}
+    )
+    if limits.get("zero_caps"):
+        return "cap_zero"
+    if limits.get("at_limit"):
+        return "at_limit"
+    if snapshot.get("free_nodes") == 0:
+        return "insufficient_nodes"
+    return ""
+
+
 def stalled_item(snapshot: dict[str, Any]) -> list[Finding]:
     """An active item with no open run and no state change for 20 minutes.
 
     A row parked at ``awaiting_approval`` with no pending or deferred gate is
     also sighted here, without the age bound: nothing can approve it, so it is
-    an invisible approval until the repair returns it to its queue.  A paused
-    scheduler suppresses the active-stall rule: nothing can be dispatched, so
-    the pause itself is the state, not a defect on each item.
+    an invisible approval until the repair returns it to its queue.  A factory
+    block (pause, deploy fence, spend stop, zero/saturated cap or no capacity)
+    suppresses the active-stall rule: nothing can progress, so the block itself
+    is the state, not a defect on each item.
     """
-    paused = _suppress(snapshot) and _scheduler(snapshot).get("paused")
+    blocked = _factory_block(snapshot) if _suppress(snapshot) else ""
     now = float(snapshot["now"])
     limit = _threshold(snapshot, "stalled_item_s", STALLED_ITEM_S)
     running_items = {str(run.get("item_id")) for run in _open_runs(snapshot)}
@@ -157,7 +188,7 @@ def stalled_item(snapshot: dict[str, Any]) -> list[Finding]:
         stage = str(item.get("stage") or "")
         status = str(item.get("status") or "")
         gateless_await = status == "awaiting_approval" and item_id not in gated
-        if paused and not gateless_await:
+        if blocked and not gateless_await:
             continue
         if (
             not item_id
@@ -168,7 +199,10 @@ def stalled_item(snapshot: dict[str, Any]) -> list[Finding]:
             continue
         if item_id in gated or item_id in running_items:
             continue
-        age = max(0.0, now - _epoch(item.get("updated_at")))
+        if _suppress(snapshot) and item.get("active_age_s") is not None:
+            age = max(0.0, float(item.get("active_age_s") or 0.0))
+        else:
+            age = max(0.0, now - _epoch(item.get("updated_at")))
         if age <= limit and not gateless_await:
             continue
         out.append(
@@ -1838,10 +1872,12 @@ def suppression_reason(finding: Finding, snapshot: dict[str, Any]) -> str:
     if finding.detector == "log_signature_recurring":
         return "window_accounted"
     scheduler = _scheduler(snapshot)
+    if finding.detector == "stalled_item":
+        reason = _factory_block(snapshot)
+        if reason:
+            return reason
     if not scheduler.get("paused"):
         return ""
-    if finding.detector == "stalled_item":
-        return "scheduler_paused"
     if finding.detector == "stray_pause":
         actor = str(scheduler.get("actor") or "")
         if actor == "operator":

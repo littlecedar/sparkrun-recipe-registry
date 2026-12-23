@@ -2739,9 +2739,12 @@ class HandlerTests(_DBTestCase):
         self.assertIn("scheduler_paused 10", result.detail)
         report = json.loads(Path(result.report_path).read_text(encoding="utf-8"))
         self.assertEqual(report["suppressed"]["scheduler_paused"], 10)
-        # Mutation: resuming the scheduler makes the same rows fire.
+        # Mutation: resuming the scheduler re-arms the clock; active time then
+        # makes the same rows fire (the paused wall span credits zero).
         (self.root / "scheduler-state.json").unlink()
-        resumed = run_watch(self._ctx(), dry_run=False, apply_repairs=False)
+        base = time.time()
+        run_watch(self._ctx(now=base + 60.0), dry_run=False, apply_repairs=False)
+        resumed = run_watch(self._ctx(now=base + 4000.0), dry_run=False, apply_repairs=False)
         self.assertEqual(
             len([row for row in resumed.findings if row["detector"] == "stalled_item"]),
             10,

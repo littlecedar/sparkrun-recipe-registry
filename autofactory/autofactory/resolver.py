@@ -3139,6 +3139,7 @@ def sweep(
     *,
     actor: str = "resolver",
     autonomy: Any | None = None,
+    blocked_reason: str = "",
 ) -> dict[str, Any]:
     """One supervisor tick: advance cases, then open at most one new case."""
     report: dict[str, Any] = {
@@ -3205,6 +3206,7 @@ def sweep(
         grace_s=float(getattr(resolver_cfg, "grace_s", TIER3_GRACE_S)),
         stuck_s=float(getattr(resolver_cfg, "stuck_s", STUCK_S)),
         repeat_n=int(getattr(resolver_cfg, "repeat_n", REPEAT_N)),
+        blocked_reason=blocked_reason,
     )
     for candidate in candidates:
         created = ensure_case(
