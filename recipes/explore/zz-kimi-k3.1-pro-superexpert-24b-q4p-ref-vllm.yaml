@@ -96,6 +96,12 @@ command: >
   --host {host}
   --context-length {context_length}
 
+post_exec:
+  # Runs inside the head container after readiness. Appends one `serving_smoke`
+  # JSON line to /tmp/sparkrun_serve.log and fails the boot unless /v1/models,
+  # raw /v1/completions, and basic plus tool-bearing chat all return 200.
+  - python3 /workspace/mods/kimi-superexpert-ref-launcher/smoke.py
+
 readiness:
   # Readiness is port + /health; /v1/chat/completions is a plain-text instrument shim, not a tokenizer template.
   inference: false
