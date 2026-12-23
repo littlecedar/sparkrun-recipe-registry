@@ -18179,3 +18179,29 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   `item-8e4084b3d3c7` remains blocked only by deferred gate `gate-8868cd82ebfa`; on approval its
   `asset_acquisition` retry can admit and download the checkpoint. No recipe, model source, or
   `storage-budget.json` file was edited.
+
+## 2026-12-22 — Drain zz: LFM3 Omni 2B second boot and promotion
+
+- **Arm and pins.** `recipes/liquidai/zz-liquidai-lfm3-omni-2b-llamacpp.yaml` on
+  `LiquidAI/LFM3-Omni-2B-GGUF` at `d508b88f08a5b4286f2d2805a6a8d69a0ff44c72` and container
+  digest `sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310`, model
+  Q4_K_M 1,099,630,080 B and projector `mmproj-LFM3-Omni-2B-Q8_0.gguf` 506,842,528 B, both
+  prefilled in the shared pool at the pinned snapshot.
+- **Second boot.** Leased `node-35` (WOPR) and ran the recipe at port 8024 (task
+  `sparkrun_b8fc8a155b213d1e_bc26793ac9b8`); `/props` reported `vision`, `video`, and `audio`
+  all true. Receipt `~/benchmarks/liquidai-20261222/zz-liquidai-lfm3-omni-2b-llamacpp/`
+  (`REPORT.md`, `serve.log`, `vl.json`, `asr-tts.json`, `footprint.log`).
+- **Comparison against 2026-11-07.** Vision: image prompt 275 tokens with image cost **258
+  tokens** (identical), prefill 1524.64 → 1381.47 t/s and decode 152.18 → 139.42 t/s (text-only
+  775.87 → 854.01 and 151.06 → 145.65 t/s), reply non-blank and identical in kind; the no-image
+  control again invented a description. Audio: ASR WER 0.000 (ceiling 0.25), `/tts` returned a
+  real 230,444 B WAV (4.8 s, 24 kHz mono 16-bit, peak 0.50), round-trip WER 0.000 (ceiling 0.40).
+  Footprint 1.35 GiB container `memory.current`, node used 9.1 GiB of 121 GiB, `nvidia-smi`
+  `[N/A]` on GB10. Verdict: **pass**.
+- **Promotion.** `git mv` to `recipes/liquidai/liquidai-lfm3-omni-2b-llamacpp.yaml`; removed the
+  stale `zz-`/PROBE header and unmeasured-audio wording while keeping the pins and serving
+  contract; updated the lane README heading, links, status, and comparison table; added the
+  non-`zz-` root README index row and model link (no `zz-` mention in the root README); updated
+  the AGENTS.md metadata-snapshot row. Workload stopped cleanly on `node-35` and the lease was
+  released. Validation: `sparkrun recipe validate --json
+  recipes/liquidai/liquidai-lfm3-omni-2b-llamacpp.yaml` passed (0 errors, 0 warnings).

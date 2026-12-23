@@ -1304,7 +1304,7 @@
     "llama-cpp"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/liquidai/zz-liquidai-lfm3-omni-2b-llamacpp.yaml",
+   "shipped_path": "recipes/liquidai/liquidai-lfm3-omni-2b-llamacpp.yaml",
    "sizes": [
     "2B"
    ]
@@ -3869,6 +3869,32 @@
    ]
   },
   {
+   "base_model": "https://huggingface.co/LiquidAI/LFM3-Omni-2B",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lfm3-omni-k-m",
+   "kv_dtype": "fp16",
+   "lane": "liquidai",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 0,
+   "model": "LiquidAI/LFM3-Omni-2B-GGUF:Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "2B",
+   "model_revision": "d508b88f08a5b4286f2d2805a6a8d69a0ff44c72",
+   "path": "recipes/liquidai/liquidai-lfm3-omni-2b-llamacpp.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "LiquidAI/LFM3-Omni-2B",
+   "status": "shipped",
+   "tags": [
+    "vision",
+    "audio",
+    "license"
+   ]
+  },
+  {
    "base_model": "",
    "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
    "draft_model": "",
@@ -3972,32 +3998,6 @@
     "audio",
     "asr",
     "tts",
-    "license"
-   ]
-  },
-  {
-   "base_model": "https://huggingface.co/LiquidAI/LFM3-Omni-2B",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lfm3-omni-k-m",
-   "kv_dtype": "fp16",
-   "lane": "liquidai",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 0,
-   "model": "LiquidAI/LFM3-Omni-2B-GGUF:Q4_K_M",
-   "model_dtype": "q4_k_m",
-   "model_params": "2B",
-   "model_revision": "d508b88f08a5b4286f2d2805a6a8d69a0ff44c72",
-   "path": "recipes/liquidai/zz-liquidai-lfm3-omni-2b-llamacpp.yaml",
-   "quant": "q4_k_m",
-   "runtime": "llama-cpp",
-   "served": "LiquidAI/LFM3-Omni-2B",
-   "status": "shipped",
-   "tags": [
-    "vision",
-    "audio",
     "license"
    ]
   },
@@ -10434,6 +10434,6 @@
    ]
   }
  ],
- "source_commit": "8065c35c67001e23c34871f22d6a593701a7a1d5",
+ "source_commit": "f9e7ad277cd0bddae4cfa16728059b5715934b55",
  "version": 1
 }
