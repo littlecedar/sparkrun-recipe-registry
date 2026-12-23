@@ -390,11 +390,29 @@ class SchedulerTests(unittest.TestCase):
             conn.execute(
                 "UPDATE items SET updated_at = ? WHERE id = ?", (old, item.id)
             )
-        sched = self._wired(initially_paused=True)
+        now = {"ts": time.time()}
+        sched = self._wired(clock=lambda: now["ts"], initially_paused=True)
         with mock.patch.object(sched, "_resolve_gates_pass"):
             report = sched.tick()
         self.assertTrue(report.paused)
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        # A paused tick freezes the wait clock: wall age never expires it.
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        events = [
+            event
+            for event in self.db.list_events(
+                entity_type="item", entity_id=item.id, limit=20
+            )
+            if event.event_type == "wait.resolved"
+        ]
+        self.assertEqual(events, [])
+
+        # Only active time after resume crosses the 6h blocked deadline.
+        sched.resume(actor="operator", reason="test")
+        now["ts"] += 7 * 3600
+        with mock.patch.object(sched, "_resolve_gates_pass"):
+            report = sched.tick()
+        self.assertFalse(report.paused)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
         events = [
             event
             for event in self.db.list_events(

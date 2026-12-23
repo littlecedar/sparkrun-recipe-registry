@@ -220,6 +220,13 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   delegated gates, `unknown_exception`, deferred owner gates and discovery candidates are never
   touched; a non-re-pin discovery candidate still needs the operator's accept/reject, and
   switching a type off leaves its gates pending.
+- Active-time accounting: `active_time.ActiveClock` keeps durable accrued active seconds in
+  `active_clocks` (schema 41) keyed by wait/TTL/run/watch identity. Process downtime, pause,
+  deploy fence, spend stop, zero or saturated caps, no capacity, exclusive waits and retry holds
+  freeze accrual; wait expiry, lease/reservation TTLs, open-run budget time, watch/resolver/stuck
+  gate ages and the troubleshooting episode bound read active time, so factory inactivity never
+  retires or expires work. `pause`/`resume` rebase the clocks at their exact instants and
+  `startup_recovery` marks a process-start cut before recovery or sweeps.
 - Item budget: every card carries its own allowance in `spec.budget` (`allowed_h`,
   `allowed_usd`), written by `FactoryDB.create_item` from an explicit spec pair, else the Budget
   live budget document's factory row (`budget.json`, `[budget] file`), seeded once from
@@ -233,8 +240,9 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   {allowed_h, allowed_usd, actor, note}` is its route, and `autofactory budget backfill [--apply]`
   is the idempotent one-off that writes the default on existing cards (prior pair and replaced
   extensions recorded in `spec.budget.history`). `estimates.budget_overage` (from
-  `runtime._settle`, a stage transition only) compares every `stage_runs.cost_usd` and real
-  `run_seconds` (interrupted excluded, never capped per stage) against the allowance plus grants.
+  `runtime._settle`, a stage transition only) compares every `stage_runs.cost_usd` and
+  `estimates.run_effective_seconds` (open runs count active time only, interrupted excluded,
+  never capped per stage) against the allowance plus grants.
   A genuine overage is settled by `gates.settle_budget_overage` — never an owner gate: inside the
   ceiling it extends the allowance by measured + the waiting step − allowed
   (`db.extend_item_budget`, `item.budget_extended` with `automatic: true`), and past the ceiling it

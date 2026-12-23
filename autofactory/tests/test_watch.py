@@ -19,7 +19,7 @@ import types
 import unittest
 from unittest import mock
 
-from autofactory import roles
+from autofactory import active_time, roles
 from autofactory.db import FactoryDB
 from autofactory.fleet import ReapResult, StopTaskResult
 from autofactory.models import (
@@ -72,6 +72,7 @@ from autofactory.watch.evidence import (
 )
 from autofactory.watch.handler import (
     INERT_DETECTORS,
+    build_snapshot,
     escalate_finding,
     record_container_scans,
     run_watch,
@@ -1461,6 +1462,7 @@ class _DBTestCase(unittest.TestCase):
         self.root = Path(self._td.name)
         self.db = FactoryDB(self.root / "factory.db")
         self.db.initialize()
+        active_time.ActiveClock(self.db).mark_process_start(1.0)
         self.addCleanup(self.db.close)
         self.db.sync_nodes_from_fleet(make_test_fleet_config())
         # Watch reads the host journal; pin it to a unit that has no entries so
@@ -2582,6 +2584,24 @@ class HandlerTests(_DBTestCase):
     def _ctx(self, now: float | None = None):
         return _Ctx(self.db, self.root, lambda: now or time.time(), _CFG(self.root))
 
+    def test_resume_after_pause_does_not_stall_on_old_wall_age(self):
+        item = self._stalled_item()
+        resume = time.time() + 6 * 3600
+        active_time.ActiveClock(self.db).freeze_all(resume - 6 * 3600)
+        active_time.ActiveClock(self.db).freeze_all(resume)
+        ctx = self._ctx(resume + 60)
+        snap = build_snapshot(ctx, now=resume + 60)
+        row = next(entry for entry in snap["items"] if entry["id"] == item.id)
+        self.assertIn("active_age_s", row)
+        self.assertLess(row["active_age_s"], 1.0)
+        self.assertEqual(
+            [f for f in detectors(snap) if f.detector == "stalled_item"], []
+        )
+        later = build_snapshot(ctx, now=resume + 60 + 1500)
+        self.assertTrue(
+            any(f.detector == "stalled_item" for f in detectors(later))
+        )
+
     def test_dedupe_same_key_twice_keeps_first_seen(self):
         self._stalled_item()
         first = run_watch(self._ctx(), dry_run=False, apply_repairs=False)
@@ -2739,9 +2759,12 @@ class HandlerTests(_DBTestCase):
         self.assertIn("scheduler_paused 10", result.detail)
         report = json.loads(Path(result.report_path).read_text(encoding="utf-8"))
         self.assertEqual(report["suppressed"]["scheduler_paused"], 10)
-        # Mutation: resuming the scheduler makes the same rows fire.
+        # Mutation: resuming the scheduler re-arms the clock; active time then
+        # makes the same rows fire (the paused wall span credits zero).
         (self.root / "scheduler-state.json").unlink()
-        resumed = run_watch(self._ctx(), dry_run=False, apply_repairs=False)
+        base = time.time()
+        run_watch(self._ctx(now=base + 60.0), dry_run=False, apply_repairs=False)
+        resumed = run_watch(self._ctx(now=base + 4000.0), dry_run=False, apply_repairs=False)
         self.assertEqual(
             len([row for row in resumed.findings if row["detector"] == "stalled_item"]),
             10,

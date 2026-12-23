@@ -273,10 +273,28 @@ def item_budget_overrun(db: Any, item: Any, *, store: Any = None) -> dict[str, f
     }
 
 
+def run_effective_seconds(db: Any, run: Any, *, now: datetime | None = None) -> float:
+    """Run seconds for budget math: open runs count active time only.
+
+    An open run with no active-clock row has no proven active interval yet; it
+    counts zero, never wall time, until a scheduler tick observes it.
+    """
+    if str(getattr(run, "status", "")) == "interrupted":
+        return 0.0
+    finished = _parse_ts(str(getattr(run, "finished_at", "") or ""))
+    if finished is not None:
+        return run_seconds(run, now=now)
+    from .active_time import open_run_seconds
+
+    moment = now or datetime.now(timezone.utc)
+    active = open_run_seconds(db, run, now=moment.timestamp())
+    return 0.0 if active is None else max(0.0, float(active))
+
+
 def item_totals(db: Any, item: Any) -> dict[str, Any]:
     """Planned hours, recorded agent hours/cost and remaining budget for one item."""
     runs = db.list_stage_runs(item_id=item.id)
-    recorded_s = sum(run_seconds(run) for run in runs)
+    recorded_s = sum(run_effective_seconds(db, run) for run in runs)
     recorded_usd = sum(float(getattr(run, "cost_usd", 0.0) or 0.0) for run in runs)
     return {
         "estimate_h": round(float(getattr(item, "estimate_h", 0.0) or 0.0), 3),

@@ -172,6 +172,11 @@ TASK_INFO = {
 # table -> (purpose, owning module)
 TABLE_INFO = {
     "schema_migrations": ("Applied schema versions", "db.py"),
+    "active_meta": ("Factory online-cut and new-clock floor metadata", "active_time.py, db.py"),
+    "active_clocks": (
+        "Durable active-time clocks for waits, TTLs, runs and watches",
+        "active_time.py, db.py",
+    ),
     "items": ("Work items on every track, with CAS versioning", "db.py, models.py"),
     "dependencies": ("Blocker DAG with cycle-rejecting trigger", "db.py"),
     "gates": ("Owner and technical approval requests", "db.py, gates.py"),

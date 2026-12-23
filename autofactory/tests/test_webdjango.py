@@ -6458,11 +6458,9 @@ def _copy_db(source: Path, target: Path) -> None:
 class _FrozenDateTime(datetime):
     """``datetime.now()`` at ``FIXED_TIME``.
 
-    ``estimates.run_seconds`` reads the wall clock directly for a run with no
-    ``finished_at``; ``mock.patch("time.time")`` does not reach it, so two
-    evaluations inside one frozen block differed by the real milliseconds between
-    them (measured 2026-12-10: ``recorded_h`` 35.622 vs 35.621 in
-    ``test_all_40_routes_match_factory_api``).
+    ``estimates`` projects open-run active clocks at ``datetime.now()``, which
+    ``mock.patch("time.time")`` does not reach; two evaluations inside one
+    frozen block would otherwise differ by the real milliseconds between them.
     """
 
     @classmethod
@@ -6747,10 +6745,12 @@ class RouteParityTests(unittest.TestCase):
     def test_the_frozen_clock_reaches_the_estimates_clock(self) -> None:
         """The parity bytes must not depend on real milliseconds.
 
-        ``estimates.run_seconds`` reads ``datetime.now()`` for a run with no
-        ``finished_at``. ``frozen_clock`` pins it; this test proves both halves:
-        the frozen instant is what the module sees, and the graph bytes really do
-        move with that clock (so the parity assertion is not vacuous).
+        An open run's active budget comes from its clock row, projected at
+        ``estimates.datetime.now()``. ``frozen_clock`` pins that module and the
+        seeded row gives the skewed clock a baseline to project from. This test
+        proves both halves: the frozen instant is what the module sees, and the
+        graph bytes really do move with that clock (so the parity assertion is
+        not vacuous).
         """
         from autofactory import estimates
 
@@ -6768,6 +6768,12 @@ class RouteParityTests(unittest.TestCase):
 
         db_a, api_a, db_b, api_b = self._stack(91, False)
         try:
+            # Open runs now count active seconds from their clock row, not wall
+            # time. Seed the row at the frozen instant so the skewed estimates
+            # clock projects active time from that baseline.
+            from autofactory import active_time
+
+            active_time.sync_open_runs(db_a, now=FIXED_TIME, eligible=True)
             with frozen_clock():
                 frozen_bytes = api_a.handle("GET", "/api/graph").body
                 # The graph is a published snapshot, so rebuild it under the

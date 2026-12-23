@@ -51,6 +51,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from autofactory import failure_classes
 from autofactory import gates
+from autofactory.active_time import ActiveClock, sync_open_runs
 from autofactory import repin_ingest
 from autofactory.config import MergeBatchConfig, RepairBatchConfig
 from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
@@ -5054,6 +5055,9 @@ class FactoryScheduler:
         self._available_nodes_fn = available_nodes_fn
         self._dispatch_slots_fn = dispatch_slots_fn
         self._clock = clock
+        self._active = ActiveClock(db)
+        if lease_manager is not None:
+            lease_manager.set_ttl_gate(self._factory_ttl_eligible)
         self._paused = initially_paused
         self._pause_actor = ""
         self._pause_source = ""
@@ -5824,6 +5828,8 @@ class FactoryScheduler:
         record = changed or not self._pause_actor
         at = utc_now_iso()
         if record:
+            now = self._clock()
+            self._active.freeze_all(now, reason="scheduler_paused")
             self._paused = True
             self._pause_actor = actor
             self._pause_source = source
@@ -5999,6 +6005,8 @@ class FactoryScheduler:
         pause_actor = self._pause_actor
         pause_reason = self._pause_reason
         changed = self._paused
+        if changed:
+            self._active.freeze_all(self._clock(), reason="scheduler_resumed")
         self._paused = False
         self._pause_actor = ""
         self._pause_source = ""
@@ -6033,6 +6041,17 @@ class FactoryScheduler:
             },
         )
         self._persist_state(actor=actor, reason=reason, source=source, client=client_record)
+        if changed:
+            try:
+                now = self._clock()
+                budget = self.budget_state()
+                fence = self.deploy_fence()
+                self._sync_active_clocks(now, budget=budget, fence=fence)
+                self._wait_deadline_pass(
+                    now, budget=budget, fence=fence
+                )
+            except Exception:  # noqa: BLE001 - a clock error must not block resume
+                LOGGER.exception("active-time resume observation failed")
         return changed
 
     def register_handler(self, stage: Stage, handler: Callable[[Item], Any]) -> None:
@@ -6427,14 +6446,326 @@ class FactoryScheduler:
             return "at_stage_limit:troubleshooting"
         return ""
 
-    def _wait_deadline_pass(self, now: float) -> dict[str, Any]:
-        """Resolve expired waits; state changes, so this runs even while paused."""
+    def _factory_ttl_eligible(self) -> tuple[bool, str]:
+        """Lease/reservation TTL eligibility: paused, fenced or spend-stopped holds freeze."""
+        if self._paused:
+            return False, "scheduler_paused"
+        fence = self.deploy_fence()
+        if fence.pending:
+            return False, "deploy_pending"
+        if self._spend is not None and hasattr(self._spend, "document"):
+            try:
+                state = read_budget_state(
+                    self._db, self._spend.document(), self._clock()
+                )
+            except Exception:  # noqa: BLE001 - a broken ledger cannot freeze TTLs
+                state = {}
+            if state.get("status") == "stop":
+                return False, "at_spend_budget"
+        return True, ""
+
+    def _build_active_gate(
+        self,
+        now: float,
+        *,
+        budget: Mapping[str, Any] | None,
+        fence: DeployFence,
+        limits: SchedulerLimits | None = None,
+    ) -> Callable[[Item, str, float], tuple[bool, str]]:
+        """The per-item eligibility predicate for active wait accrual."""
+        if self._paused:
+            reason = "scheduler_paused"
+            return lambda _item, _state, _started: (False, reason)
+        if fence.pending:
+            reason = "deploy_pending"
+            return lambda _item, _state, _started: (False, reason)
+        if budget and budget.get("status") == "stop":
+            reason = "at_spend_budget"
+            return lambda _item, _state, _started: (False, reason)
+        if limits is None:
+            limits = self._limits.resolve()
+        stage_active, track_active, total_active, trouble_active, merge_active, repair_active = (
+            active_run_counts(self._db)
+        )
+        free_nodes: int | None = None
+        if self._available_nodes_fn is not None:
+            try:
+                free_nodes = max(0, int(self._available_nodes_fn()))
+            except Exception:  # noqa: BLE001 - capacity probe failure freezes, never expires
+                free_nodes = 0
+        pending_exclusive = set()
+        if self._leases is not None:
+            try:
+                pending_exclusive = {
+                    row.holder_item_id
+                    for row in self._leases.pending_reservations(now=now)
+                    if row.holder_item_id
+                }
+            except Exception:  # noqa: BLE001 - fall back to no exclusive block
+                pending_exclusive = set()
+
+        def item_eligible(item: Item) -> tuple[bool, str]:
+            kind = item.track
+            if item.kind is ItemKind.MERGE_PR:
+                reason = self._limit_skip(
+                    Track.SUPPORT,
+                    item,
+                    limits,
+                    stage_active=stage_active,
+                    track_active=track_active,
+                    trouble_active=trouble_active,
+                    merge_active=merge_active,
+                    repair_active=repair_active,
+                    budget=budget,
+                )
+                return (False, reason) if reason else (True, "")
+            if limits.global_total == 0:
+                return False, "at_global_limit"
+            if (
+                total_active >= limits.global_total
+                and not _force_turn_pending(item)
+            ):
+                return False, "at_global_limit"
+            reason = self._limit_skip(
+                kind,
+                item,
+                limits,
+                stage_active=stage_active,
+                track_active=track_active,
+                trouble_active=trouble_active,
+                merge_active=merge_active,
+                repair_active=repair_active,
+                budget=budget,
+            )
+            if reason:
+                return False, reason
+            if kind is Track.SUPPORT:
+                blocked = self._support_block_reason(item)
+                if blocked:
+                    return False, blocked
+                support = item.spec.get("support") if isinstance(item.spec, dict) else None
+                boot = (
+                    support.get("verification_boot")
+                    if isinstance(support, dict)
+                    else None
+                )
+                if (
+                    isinstance(boot, dict)
+                    and bool(boot.get("exclusive"))
+                    and item.stage is Stage.VERIFYING
+                    and item.id in pending_exclusive
+                ):
+                    return False, "exclusive_waiting"
+            if (
+                item_needs_nodes(kind, item)
+                and self._available_nodes_fn is not None
+                and not self._item_holds_nodes(item, item_node_requirement(kind, item))
+            ):
+                required = item_node_requirement(kind, item)
+                if free_nodes is None or required > free_nodes:
+                    return False, f"insufficient_nodes:need={required},free={free_nodes or 0}"
+            if item.next_retry_at and item.next_retry_at > now:
+                return False, "retry_backoff"
+            deferral = self._db.get_deferral(item.id)
+            if deferral is not None and deferral.stage == item.stage.value:
+                if (
+                    self._deferral_cooldown_s > 0
+                    and deferral.blockers == self._db.active_blocker_nodes(now=now)
+                    and now - deferral.last_attempt_at < self._deferral_cooldown_s
+                ):
+                    return False, f"deferred:{deferral.reason}"
+            return True, ""
+
+        def referenced_items(owner: Item) -> list[Item] | None:
+            """Support, blocker and gate work the wait depends on.
+
+            ``None`` means a reference lookup failed: the wait freezes rather
+            than letting a bad read expire it.
+            """
+            pending: list[Item] = []
+            try:
+                pending.extend(self._db.get_unresolved_blockers(owner.id))
+            except Exception:  # noqa: BLE001 - a bad dependency read must not expire
+                return None
+
+            def add_gate_support(owner_id: str) -> None:
+                for gate in self._db.list_gates(item_id=owner_id):
+                    if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+                        continue
+                    support_id = gates.support_item_id(gate)
+                    work = self._db.get_item(support_id) if support_id else None
+                    if work is None:
+                        work = self._db.find_delegated_support_item(gate.id)
+                    if work is not None:
+                        pending.append(work)
+
+            try:
+                add_gate_support(owner.id)
+                refs: list[Item] = []
+                seen = {owner.id}
+                while pending:
+                    work = pending.pop(0)
+                    if work.id in seen:
+                        continue
+                    seen.add(work.id)
+                    if work.stage in (Stage.DONE, Stage.RETIRED) or work.status in (
+                        ItemStatus.DONE,
+                        ItemStatus.RETIRED,
+                    ):
+                        continue
+                    refs.append(work)
+                    pending.extend(self._db.get_unresolved_blockers(work.id))
+                    add_gate_support(work.id)
+                return refs
+            except Exception:  # noqa: BLE001 - any lookup failure freezes the wait
+                return None
+
+        def referenced_block(work: Item) -> str:
+            """Why referenced work cannot progress right now, or ``""``."""
+            if work.status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
+                return ""
+            if work.status is not ItemStatus.QUEUED:
+                return f"referenced_work:{work.status.value}"
+            if work.track is Track.SUPPORT and work.kind is not ItemKind.MERGE_PR:
+                if not self._support_dispatch:
+                    return "support_dispatch_off"
+                if work.stage not in SUPPORT_DISPATCH_STAGES:
+                    return f"referenced_stage_not_dispatchable:{work.stage.value}"
+            try:
+                if self._db.get_unresolved_blockers(work.id):
+                    return "referenced_work_blocked"
+                for status in (GateStatus.PENDING, GateStatus.DEFERRED):
+                    if self._db.list_gates(item_id=work.id, status=status):
+                        return "referenced_work_gated"
+            except Exception:  # noqa: BLE001 - freeze on unknown state
+                return "referenced_work_gated"
+            if work.kind is not ItemKind.MERGE_PR:
+                if limits.global_total == 0:
+                    return "at_global_limit"
+                if total_active >= limits.global_total and not _force_turn_pending(work):
+                    return "at_global_limit"
+            reason = self._limit_skip(
+                work.track,
+                work,
+                limits,
+                stage_active=stage_active,
+                track_active=track_active,
+                trouble_active=trouble_active,
+                merge_active=merge_active,
+                repair_active=repair_active,
+                budget=budget,
+            )
+            if reason:
+                return reason
+            if work.track is Track.SUPPORT:
+                blocked = self._support_block_reason(work)
+                if blocked:
+                    return blocked
+                support = work.spec.get("support") if isinstance(work.spec, dict) else None
+                boot = (
+                    support.get("verification_boot")
+                    if isinstance(support, dict)
+                    else None
+                )
+                if (
+                    isinstance(boot, dict)
+                    and bool(boot.get("exclusive"))
+                    and work.stage is Stage.VERIFYING
+                    and work.id in pending_exclusive
+                ):
+                    return "exclusive_waiting"
+            needs_nodes = item_needs_nodes(work.track, work) or (
+                work.track is Track.SUPPORT and work.stage is Stage.VERIFYING
+            )
+            if (
+                needs_nodes
+                and self._available_nodes_fn is not None
+                and not self._item_holds_nodes(
+                    work, item_node_requirement(work.track, work)
+                )
+            ):
+                required = item_node_requirement(work.track, work)
+                if free_nodes is None or required > free_nodes:
+                    return f"insufficient_nodes:need={required},free={free_nodes or 0}"
+            if work.next_retry_at and work.next_retry_at > now:
+                return "retry_backoff"
+            deferral = self._db.get_deferral(work.id)
+            if deferral is not None and deferral.stage == work.stage.value:
+                if (
+                    self._deferral_cooldown_s > 0
+                    and deferral.blockers
+                    == self._db.active_blocker_nodes(now=now)
+                    and now - deferral.last_attempt_at < self._deferral_cooldown_s
+                ):
+                    return f"deferred:{deferral.reason}"
+            return ""
+
+        def gate(item: Item, state: str, _started: float) -> tuple[bool, str]:
+            if state in ("blocked", "technical_wait") and item.kind is not ItemKind.MERGE_PR:
+                refs = referenced_items(item)
+                if refs is None:
+                    return False, "referenced_lookup_error"
+                for work in refs:
+                    reason = referenced_block(work)
+                    if reason:
+                        return False, reason
+            return item_eligible(item)
+
+        return gate
+
+    def _sync_active_clocks(
+        self,
+        now: float,
+        *,
+        budget: Mapping[str, Any] | None,
+        fence: DeployFence,
+    ) -> None:
+        """Advance open-run and lease TTL clocks even when paused or fenced."""
+        if self._paused:
+            eligible, reason = False, "scheduler_paused"
+        elif fence.pending:
+            eligible, reason = False, "deploy_pending"
+        elif budget and budget.get("status") == "stop":
+            eligible, reason = False, "at_spend_budget"
+        else:
+            eligible, reason = True, ""
+        try:
+            sync_open_runs(self._db, now=now, eligible=eligible, reason=reason)
+        except Exception:  # noqa: BLE001 - an audit clock must not stop a tick
+            LOGGER.exception("open-run active clock sync failed")
+        if self._leases is not None:
+            try:
+                self._leases.maintain_ttls(now=now, eligible=eligible, reason=reason)
+            except Exception:  # noqa: BLE001 - the next tick retries TTL rebase
+                LOGGER.exception("active lease TTL maintenance failed")
+
+    def sync_active_clocks(self, now: float | None = None) -> None:
+        """Public active-clock advance for the supervisor and startup paths."""
+        ts = self._clock() if now is None else float(now)
+        budget = self.budget_state()
+        fence = self.deploy_fence()
+        self._sync_active_clocks(ts, budget=budget, fence=fence)
+
+    def _wait_deadline_pass(
+        self,
+        now: float,
+        *,
+        budget: Mapping[str, Any] | None = None,
+        fence: DeployFence | None = None,
+        limits: SchedulerLimits | None = None,
+    ) -> dict[str, Any]:
+        """Resolve expired waits on active time only; ineligible intervals freeze."""
         document = None
         if self._spend is not None and hasattr(self._spend, "document"):
             try:
                 document = self._spend.document()
             except Exception:  # noqa: BLE001 - malformed budget keeps defaults
                 document = None
+        if fence is None:
+            fence = self.deploy_fence()
+        gate = self._build_active_gate(
+            now, budget=budget, fence=fence, limits=limits
+        )
         try:
             return waits.sweep(
                 self._db,
@@ -6443,22 +6774,39 @@ class FactoryScheduler:
                 document=document,
                 repo_dir=self._pr_repo_dir,
                 gh_bin=self._pr_gh_bin,
+                active_gate=gate,
             )
         except Exception:  # noqa: BLE001 - a wait sweep must not stop a tick
             LOGGER.exception("wait deadline sweep failed")
             return {"resolved": [], "skipped": [], "rows": []}
+
+    def wait_deadline_pass(self, now: float | None = None) -> dict[str, Any]:
+        """Public sweep entry for startup recovery; uses the live pause/fence/caps gate."""
+        ts = self._clock() if now is None else float(now)
+        budget = self.budget_state()
+        fence = self.deploy_fence()
+        self._sync_active_clocks(ts, budget=budget, fence=fence)
+        return self._wait_deadline_pass(ts, budget=budget, fence=fence)
 
     def tick(self, *, max_dispatches: int = 4) -> SchedulerTickReport:
         """Pull eligible production/support items in priority-weight order and dispatch them."""
         # The one budget read this tick: the gate pass, the pause check and
         # every dispatch below see the same state (tier events dedupe once).
         budget = self.budget_state()
+        fence = self.deploy_fence()
         # Owner-gate decisions resolve even while dispatch is paused; the same
         # table decides the same gates, so nothing is resolved that a resumed
         # tick would refuse. Dispatch and the merge/repair queueing pass stay
         # fenced below.
         self._resolve_gates_pass(budget)
-        self._wait_deadline_pass(self._clock())
+        active_now = self._clock()
+        self._sync_active_clocks(active_now, budget=budget, fence=fence)
+        tick_limits: SchedulerLimits | None = None
+        if not self._paused and not fence.pending:
+            tick_limits = self._limits.resolve()
+        self._wait_deadline_pass(
+            active_now, budget=budget, fence=fence, limits=tick_limits
+        )
         # The two discovery admission passes are stage transitions, not launches:
         # a promoted card is admitted by this same tick when dispatch is open, and
         # a paused or fenced factory admits nothing it would not dispatch anyway.
@@ -6468,7 +6816,6 @@ class FactoryScheduler:
         if self._paused:
             self._last_skipped = {}
             return SchedulerTickReport(paused=True, intake=intake)
-        fence = self.deploy_fence()
         if fence.pending:
             # A pending deploy fence refuses stage, support and merge dispatch
             # without pausing the scheduler: in-flight runs continue and the
@@ -6488,7 +6835,7 @@ class FactoryScheduler:
 
         now = self._clock()
         # The single resolution point for this tick; every check below reads it.
-        limits = self._limits.resolve()
+        limits = tick_limits if tick_limits is not None else self._limits.resolve()
         stage_active, track_active, total_active, trouble_active, merge_active, repair_active = (
             active_run_counts(self._db)
         )

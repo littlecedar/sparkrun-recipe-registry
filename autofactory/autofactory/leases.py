@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from .active_time import ActiveClock, parse_epoch
 from .config import FleetConfig, NodeConfig
 from .db import FactoryDB
 from .fleet import (
@@ -108,6 +109,7 @@ class LeaseManager:
         guardrail_prover: GuardrailProver | None = None,
         reaper: LeaseReaper | None = None,
         clock: Callable[[], float] = time.time,
+        ttl_gate: Callable[[], tuple[bool, str]] | None = None,
     ) -> None:
         self._db = db
         self._fleet_config = fleet_config
@@ -115,6 +117,129 @@ class LeaseManager:
         self._guardrail_prover = guardrail_prover
         self._reaper = reaper
         self._clock = clock
+        self._ttl_gate = ttl_gate
+
+    def set_ttl_gate(self, gate: Callable[[], tuple[bool, str]] | None) -> None:
+        """Install the factory-availability predicate that freezes lease/reservation TTLs."""
+        self._ttl_gate = gate
+
+    def _active_eligible(self) -> tuple[bool, str]:
+        if self._ttl_gate is None:
+            return True, ""
+        return self._ttl_gate()
+
+    def _sync_lease_clock(self, lease: Lease, now: float) -> Lease:
+        """Apply the factory gate to a just-created lease's fresh TTL clock."""
+        eligible, reason = self._active_eligible()
+        ActiveClock(self._db).observe(
+            "lease",
+            lease.id,
+            now=now,
+            eligible=eligible,
+            reason=reason,
+        )
+        return lease
+
+    @staticmethod
+    def _legacy_ttl_budget(anchor: Any, expires_at: float, ts: float) -> float:
+        """Original TTL for a pre-ledger row with no clock: never a zero history."""
+        started = parse_epoch(anchor)
+        expires = float(expires_at)
+        if started is not None and expires > started:
+            return expires - started
+        remaining = expires - ts
+        return remaining if remaining > 0.0 else 1.0
+
+    def maintain_ttls(
+        self,
+        *,
+        now: float | None = None,
+        eligible: bool | None = None,
+        reason: str = "",
+    ) -> None:
+        """Rebase lease and reservation wall expiries from active-time clocks.
+
+        Must run before any stale-expiry/reap query: a paused, offline, fenced or
+        capacity-blocked interval extends every affected expiry instead of expiring
+        job-owned holds. Packaged holds count; pending reservations awaiting nodes
+        are frozen until fulfilled. A legacy row with no clock row starts a fresh
+        TTL at maintenance instead of expiring on pre-deployment wall time.
+        """
+        ts = self._clock() if now is None else float(now)
+        if eligible is None:
+            eligible, reason = self._active_eligible()
+        clock = ActiveClock(self._db)
+        for lease in self._db.list_leases(include_released=False):
+            if lease.permanent or lease.purpose is LeasePurpose.FENCE:
+                continue
+            if lease.expires_at is None:
+                continue
+            existing = clock.projected("lease", lease.id, now=ts)
+            if existing is None:
+                budget = self._legacy_ttl_budget(lease.acquired_at, lease.expires_at, ts)
+                state = clock.seed_ttl(
+                    "lease",
+                    lease.id,
+                    now=ts,
+                    budget_s=budget,
+                    eligible=bool(eligible),
+                    reason=reason,
+                )
+            else:
+                budget = existing.budget_s
+                state = clock.observe(
+                    "lease",
+                    lease.id,
+                    now=ts,
+                    eligible=bool(eligible),
+                    budget_s=budget,
+                    reason=reason,
+                )
+            remaining = (
+                0.0
+                if state.budget_s is None
+                else max(0.0, float(state.budget_s) - state.accrued_s)
+            )
+            new_expires = ts + remaining if remaining > 0.0 else ts
+            if abs(new_expires - float(lease.expires_at)) > 1e-6:
+                self._db.set_lease_expiry(lease.id, new_expires)
+        for reservation in self._db.list_reservations():
+            if reservation.fence:
+                continue
+            existing = clock.projected("reservation", reservation.id, now=ts)
+            pending = self._reservation_remaining(reservation) > 0
+            res_eligible = bool(eligible) and not pending
+            res_reason = reason if not eligible else ("awaiting_capacity" if pending else "")
+            if existing is None:
+                budget = self._legacy_ttl_budget(
+                    reservation.requested_at, reservation.expires_at, ts
+                )
+                state = clock.seed_ttl(
+                    "reservation",
+                    reservation.id,
+                    now=ts,
+                    budget_s=budget,
+                    eligible=res_eligible,
+                    reason=res_reason,
+                )
+            else:
+                budget = existing.budget_s
+                state = clock.observe(
+                    "reservation",
+                    reservation.id,
+                    now=ts,
+                    eligible=res_eligible,
+                    budget_s=budget,
+                    reason=res_reason,
+                )
+            remaining = (
+                0.0
+                if state.budget_s is None
+                else max(0.0, float(state.budget_s) - state.accrued_s)
+            )
+            new_expires = ts + remaining if remaining > 0.0 else ts
+            if abs(new_expires - float(reservation.expires_at)) > 1e-6:
+                self._db.set_reservation_expiry(reservation.id, new_expires)
 
     def _prove_guardrails(self, node: NodeConfig, window_name: str) -> GuardrailProof:
         if self._guardrail_prover is not None:
@@ -262,7 +387,7 @@ class LeaseManager:
             waive_excluded_nodes=waive_excluded_nodes,
         )
 
-        return self._db.create_lease(
+        lease = self._db.create_lease(
             holder=holder,
             purpose=purpose_enum,
             node_ids=tuple(n.node_id for n in nodes),
@@ -277,6 +402,7 @@ class LeaseManager:
             now=now,
             actor=actor,
         )
+        return self._sync_lease_clock(lease, now)
 
     def acquire_for_shape(
         self,
@@ -420,7 +546,7 @@ class LeaseManager:
                     )
                 chosen_ids = tuple(n.node_id for n in repicked)
 
-            return self._db.create_lease(
+            lease = self._db.create_lease(
                 holder=holder,
                 purpose=purpose_enum,
                 node_ids=chosen_ids,
@@ -435,6 +561,7 @@ class LeaseManager:
                 now=now,
                 actor=actor,
             )
+            return self._sync_lease_clock(lease, now)
 
     # ---- reservations: a total-order queue above ordinary dispatch ----
 
@@ -801,7 +928,20 @@ class LeaseManager:
                 except ConflictError:
                     # A concurrent or stale hold consumed the pick; the next pass retries.
                     continue
+                if not reservation.fence:
+                    self._sync_lease_clock(lease, ts)
                 self._db.attach_reservation_lease(reservation.id, lease.id, actor=actor)
+                if not reservation.fence:
+                    # Capacity is no longer blocking: resume the reservation's
+                    # active TTL clock now, without crediting the pending gap.
+                    eligible, gate_reason = self._active_eligible()
+                    ActiveClock(self._db).observe(
+                        "reservation",
+                        reservation.id,
+                        now=ts,
+                        eligible=eligible,
+                        reason=gate_reason or "fulfilled",
+                    )
                 if reservation.fence:
                     # The permanent fence is the durable record; the request is done.
                     self._db.release_reservation(
@@ -817,6 +957,7 @@ class LeaseManager:
     ) -> list[str]:
         """Release a pending hold at TTL expiry; never release a lease a boot holds."""
         ts = self._clock() if now is None else float(now)
+        self.maintain_ttls(now=ts)
         expired: list[str] = []
         for reservation in self._db.list_reservations():
             if reservation.fence:
@@ -878,6 +1019,7 @@ class LeaseManager:
         if ttl_s <= 0.0:
             raise ValueError("ttl_s must be > 0")
         now = self._clock()
+        self.maintain_ttls(now=now)
         return self._db.renew_lease(
             lease_id,
             new_expires_at=now + float(ttl_s),
@@ -1037,6 +1179,7 @@ class LeaseManager:
         :class:`StaleLeaseFailure`.
         """
         now = self._clock()
+        self.maintain_ttls(now=now)
         candidates = self._db.list_reapable_leases(now=now)
         released: list[Lease] = []
         failed: list[StaleLeaseFailure] = []
