@@ -301,12 +301,21 @@ def probe_pr_queue(
         else []
     )
     entries: list[dict[str, Any]] = []
+    matching: dict[str, Any] | None = None
     for raw in raw_entries if isinstance(raw_entries, list) else []:
         if isinstance(raw, dict):
             parsed = parse_entry(raw)
             pr_node = raw.get("pullRequest") if isinstance(raw.get("pullRequest"), dict) else {}
             parsed["pr_number"] = _int_or_none(pr_node.get("number"))
             entries.append(parsed)
+            if parsed["pr_number"] == number:
+                matching = parsed
+    if matching is not None:
+        # The queue's entry list is authoritative even while the PR node's
+        # membership flags lag; without this a queued PR can read as absent.
+        in_queue = True
+        if not entry:
+            entry = matching
     return {
         "pr_number": number,
         "pr_id": str(pr.get("id") or ""),
