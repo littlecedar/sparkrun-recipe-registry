@@ -66,7 +66,7 @@
     "shipped": 0
    },
    "qwen4": {
-    "attic": 41,
+    "attic": 42,
     "shipped": 8
    },
    "rag": {
@@ -75,13 +75,13 @@
    }
   },
   "by_status": {
-   "attic": 207,
+   "attic": 208,
    "shipped": 99
   }
  },
  "counts": {
-  "families": 153,
-  "recipes": 306
+  "families": 154,
+  "recipes": 307
  },
  "families": [
   {
@@ -2014,6 +2014,21 @@
    "shipped_path": "",
    "sizes": [
     "125B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "qwen3.8-flash-next-ud-k-xl-inkhaul",
+   "quants": [
+    "int4"
+   ],
+   "runtimes": [
+    "llama-cpp"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "180B"
    ]
   },
   {
@@ -10458,6 +10473,35 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8-flash-next-ud-k-xl-inkhaul",
+   "kv_dtype": "fp16",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "owenqwenllmwine/Qwen3.8-Flash-Next-UD-Q4_K_XL-inkhaul",
+   "model_dtype": "int4",
+   "model_params": "180B",
+   "model_revision": "0c75b9e4d5f453e3dafc33f12a24c9a2b43e65f8",
+   "path": "attic/qwen4/zz-declined-owenqwenllmwine-qwen3.8-flash-next-ud-q4_k_xl-inkhaul.yaml",
+   "quant": "int4",
+   "runtime": "llama-cpp",
+   "served": "owenqwenllmwine/Qwen3.8-Flash-Next-UD-Q4_K_XL-inkhaul",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gguf",
+    "llama.cpp",
+    "int4",
+    "qwen4",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
    "draft_model": "",
    "eval_only": false,
@@ -10542,6 +10586,6 @@
    ]
   }
  ],
- "source_commit": "c25e8e7de776f72a64ca942c94dc6a78cf8820cb",
+ "source_commit": "f6f04a87289e1d190388cc3a76dcf0ebf2853534",
  "version": 1
 }

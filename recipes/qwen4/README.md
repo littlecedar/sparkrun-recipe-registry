@@ -336,6 +336,22 @@ with `pefman/qwen4-35b-a3b-nvfp4-v1-phonon` (HF revision
 
 `recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml` is unchanged. An archival
 tombstone at [`attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml`](../../attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml)
+### Update finding `5a4a82075a36` — `owenqwenllmwine/Qwen3.8-Flash-Next-UD-Q4_K_XL-inkhaul` (declined 2026-12-22)
+
+The `D:newer-quantisation` finding proposes swapping the TP=1 llama.cpp arm's pinned
+`unsloth/Qwen3.8-Flash-Next-GGUF:UD-Q3_K_XL` for
+`owenqwenllmwine/Qwen3.8-Flash-Next-UD-Q4_K_XL-inkhaul`
+(HF revision `0c75b9e4d5f453e3dafc33f12a24c9a2b43e65f8`). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| same-revision re-host | the repo is a third-party "slim copy for InkHaul on Runpod" of files copied unchanged from `unsloth/Qwen3.8-Flash-Next-GGUF` at revision `f5d175de2cf7f720d45d6064019a81fcf056e986` — the exact revision the live recipe already pins (upstream `lastModified` 2026-11-13, unchanged) — so it is a re-host, not a newer quantisation. |
+| memory rejection | its tier is `UD-Q4_K_XL` (4 shards totalling 111,334,654,778 B ≈ 103.69 GiB), which this 1-node TP=1 arm (`max_nodes: 1`) rejects on arithmetic: 103.69 GiB of weights alone against the 112.33–115.02 GiB measured free pool, plus 6.00 GiB KV and overhead. The shipped arm serves `UD-Q3_K_XL` at 83.32 GiB. |
+| license metadata | the repo card declares license `other` with no `license_name`, versus the upstream checkpoint's Qwen Community License 1.0 (`qwen-community-1.0`). |
+| revision pin | the finding carries no resolved 40-character `model_revision` for a newer upstream. |
+
+`recipes/qwen4/zz-qwen3.8-flash-next-ud-q3k-xl-llamacpp.yaml` is unchanged. An archival
+tombstone at [`attic/qwen4/zz-declined-owenqwenllmwine-qwen3.8-flash-next-ud-q4_k_xl-inkhaul.yaml`](../../attic/qwen4/zz-declined-owenqwenllmwine-qwen3.8-flash-next-ud-q4_k_xl-inkhaul.yaml)
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
@@ -359,6 +375,7 @@ Cite it rather than the lane README for anything historical.
 | [`zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml`](../../attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml) | Declined update tombstone for the `.ninfer` repack of `WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all`, not a runnable arm. |
 | [`zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml`](../../attic/qwen4/zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml) | Declined update tombstone for the Basalt/Stralith single-file conversion of `Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt`, not a runnable arm. |
 | [`zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml`](../../attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml) | Declined update tombstone for the archived `.phonon` pack of `pefman/qwen4-35b-a3b-nvfp4-v1-phonon` (finding `f7862f0d8a55`), not a runnable arm. |
+| [`zz-declined-owenqwenllmwine-qwen3.8-flash-next-ud-q4_k_xl-inkhaul.yaml`](../../attic/qwen4/zz-declined-owenqwenllmwine-qwen3.8-flash-next-ud-q4_k_xl-inkhaul.yaml) | Declined update tombstone for the same-revision InkHaul re-host `owenqwenllmwine/Qwen3.8-Flash-Next-UD-Q4_K_XL-inkhaul`, not a runnable arm. |
 | [`qwen4-35b-a3b-nvfp4-solo-vllm.yaml`](../../attic/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml) | Ranked-retirement archive (#1 at base `73b8aba3`, 2026-12-21): the Qwen4-35B-A3B NVFP4 solo vLLM arm, paired with the Muse-Glimmer addition. |
 
 Measured 2026-12-06 for `qwen4-35b-a3b-mxfp4-fp8attn-solo-vllm.yaml` on one DGX Spark (receipt `rcpt-2a3898bc3b81`, run `run-5bc673f3e420`; model revision `63bd878fce33…`, license permissive): healthy boot, OOM clean, TTR 243 s. Decode ladder @ d0, pp 2048, tg 128, n=5 — **C1 49.10 · C2 84.36 · C5 143.23 · C10 135.47 t/s** (prefill 5.7–6.2k t/s through C5, 2.55k at C10). Quick suite `ok`: contract 2/2, bfcl 2/2, needle 2/2 (2k/8k), house 3/4, hard 1/2; the misses are `house_hard_mod` (39 vs 81) and GSM8K (384 vs 512). Two earlier boots were `measured: false` on a bfcl HTTP 400 (missing auto-tool-choice/tool-call-parser); the measured boot resolved it. Not run: the lane's 200-sample hard battery, 32k/128k/262k needle depths, or the full tool-eval suite — treat quality as a smoke pass. The receipt carries no served-footprint or memory-utilization field, so the root row leaves Size/Mem% at `—`. C1 49.1 is just under the 🚀 >50 threshold.

@@ -1,0 +1,75 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 5a4a82075a36 for
+# owenqwenllmwine/Qwen3.8-Flash-Next-UD-Q4_K_XL-inkhaul @
+# 0c75b9e4d5f453e3dafc33f12a24c9a2b43e65f8, proposed against
+# recipes/qwen4/zz-qwen3.8-flash-next-ud-q3k-xl-llamacpp.yaml. The repo is a
+# same-revision third-party re-host ("slim copy for InkHaul on Runpod") of files
+# copied unchanged from unsloth/Qwen3.8-Flash-Next-GGUF at
+# f5d175de2cf7f720d45d6064019a81fcf056e986 — the exact revision the live recipe
+# already pins — not a newer quantisation. Its UD-Q4_K_XL tier (4 shards,
+# 111,334,654,778 B ≈ 103.69 GiB) is rejected on the 1-node TP=1 arm's memory
+# arithmetic (103.69 GiB weights alone against a 112.33-115.02 GiB measured free
+# pool plus 6.00 GiB KV; max_nodes: 1), while the shipped arm serves UD-Q3_K_XL
+# at 83.32 GiB. Its card license metadata is "other" with no license_name,
+# unlike the upstream qwen-community-1.0.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: owenqwenllmwine/Qwen3.8-Flash-Next-UD-Q4_K_XL-inkhaul
+model_revision: 0c75b9e4d5f453e3dafc33f12a24c9a2b43e65f8
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b
+runtime: llama-cpp
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 5a4a82075a36:
+  owenqwenllmwine/Qwen3.8-Flash-Next-UD-Q4_K_XL-inkhaul. A same-revision
+  third-party re-host of unsloth/Qwen3.8-Flash-Next-GGUF at
+  f5d175de2cf7f720d45d6064019a81fcf056e986 in the UD-Q4_K_XL tier, whose
+  103.69 GiB of weights exceeds the 1-node arm's free memory before overhead and
+  KV. Not adopted; the live UD-Q3_K_XL recipe is unchanged; archival only.
+
+metadata:
+  model_url: https://huggingface.co/owenqwenllmwine/Qwen3.8-Flash-Next-UD-Q4_K_XL-inkhaul
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "180B"
+  model_dtype: int4
+  kv_dtype: fp16
+  tags: declined, gguf, llama.cpp, int4, qwen4, do-not-boot
+
+executor_config:
+  entrypoint: ""
+
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: owenqwenllmwine/Qwen3.8-Flash-Next-UD-Q4_K_XL-inkhaul
+  ctx_size: 262144
+  parallel: 10
+  n_gpu_layers: 999
+  flash_attn: auto
+  temperature: 1.0
+  top_p: 0.95
+  top_k: 20
+
+command: >
+  llama-server -m {model}
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  --parallel {parallel}
+  --n-gpu-layers {n_gpu_layers}
+  --flash-attn {flash_attn}
+  --temp {temperature}
+  --top-p {top_p}
+  --top-k {top_k}
+  --jinja
+  --no-webui
+  --cont-batching
+  --metrics
