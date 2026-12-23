@@ -9,7 +9,7 @@ consumer-visible contract that is easy to break while editing pins or copying
 the DS4 arms:
 - TP=1 solo Flare must not carry the multi-host `prestaged` flag (Flare requires
   `--rank`/`--rendezvous` with it and rejects `--rendezvous` on a single-host core);
-- both recipes keep the raised host reserve and their standard/debloat-safe
+- both recipes keep the DS4-derived host reserve and their standard/debloat-safe
   KV ceilings, while adapting concurrency to the core's captured max_active 8
   and omitting the DS4 embedding-table cache (NemoChonk has no table catalog);
 - the dual-name descriptions and lane docs name both served IDs;
@@ -205,7 +205,7 @@ def check_recipe_contract(
         "tensor_parallel": "1",
         "max_model_len": "1048576",
         "max_num_seqs": "8",
-        "memory_limit": "-15GiB",
+        "memory_limit": "-12GiB",
         "kv_cache_limit": KV_CAPS[variant],
         "served_model_name": PRIMARY,
         "steered_model_name": STEERED,
@@ -333,7 +333,7 @@ class MistralRecipeNegativeControls(unittest.TestCase):
         self.assertTrue(any("no_log_path" in issue for issue in check_recipe_contract(mutated)))
 
     def test_guard_fires_on_wrong_memory_default(self):
-        mutated = self.BASE.replace('  memory_limit: "-15GiB"\n', "")
+        mutated = self.BASE.replace('  memory_limit: "-12GiB"\n', "")
         self.assertTrue(any("memory_limit" in issue for issue in check_recipe_contract(mutated)))
 
     def test_guard_fires_on_invented_embedding_cache(self):

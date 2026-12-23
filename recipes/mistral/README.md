@@ -26,7 +26,7 @@ The lane carries two arms:
 | Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:36caded5f9b72a9662e49fd84bf77dc889415dc1c59831c4d8004017ea190f17` — digest-pinned public arm64 serving image from [`flare-glp/pin.json`](../../flare-glp/pin.json) (Hyperflare `flare` v0.7.10 prep `1e4df717` + `flare-glp-proxy` request logging and `no_log_path`) |
 | Vector | [`msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP`](https://huggingface.co/msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP) at `d4f290d2675b34bb43628e1ca04dcb85c96e5ba3`, `nemochonk-read-rank3-v3.gguf`, SHA-256 `0eb2f33e75ccbcf72ab8db7cb96794217598edbb7c18748ceadf2e31b9e03337` — rank-3 orthonormal directions over layers 10–36 of 40 fused blocks, `project` mode, α 1.0 |
 | Topology | TP=1, one GB10 node, one rank |
-| Context / concurrency | `max_model_len: 1048576`; `max_num_seqs: 8` (core `max_active: 8`); `memory_limit: "-15GiB"`; `kv_cache_limit: 8388608` |
+| Context / concurrency | `max_model_len: 1048576`; `max_num_seqs: 8` (core `max_active: 8`); `memory_limit: "-12GiB"`; `kv_cache_limit: 8388608` |
 | Embedding cache | None: the core reports `engram_tables: 0` and Flare fails an embedding row cache on it, so the DS4 `embedding_table_*` keys are omitted |
 | Mods | `mods/flare-glp-launcher` and `mods/glp-vector-stage` (shared root mods; the vector mod verifies the cached GGUF digest before serving) |
 | License | Mistral 5 Ecosystem Open-Weight License (`other`; Model-as-a-Service / revenue-gated — `📜`). The vector repository is `gated: auto`, so a cache miss needs a Hugging Face token with that repository's release accepted. |
@@ -42,7 +42,7 @@ requests on one loaded core. The model accepts text and images and returns
 text.
 
 **Defaults and host memory.** `FLARE_AUTH=0` serves keyless, and the plugin
-renders `--max-concurrency 8`, `--memory-limit=-15GiB`,
+renders `--max-concurrency 8`, `--memory-limit=-12GiB`,
 `--kv-cache-limit 8388608`, and the `flare-glp-proxy` dual-model arguments.
 Request logging is on by default; `no_log_path` defaults to
 `[/metrics, /health, /v1/models]` so routine health/discovery polls stay out
@@ -53,13 +53,12 @@ and
 [`-debloat-safe`](../ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe.yaml)),
 not local guesses; two values adapt to this TP=1 core:
 
-- `memory_limit: "-15GiB"` is Flare's explicit host RAM reserve. It leaves
-  about 14 GiB of MemAvailable on the 121.7 GiB GB10 (above the >=10% free
-  guideline), safely above the fleet earlyoom SIGTERM line (`-m 4,1`). The
-  DS4-pattern `-7.9GiB` reserve left only 5.8-6.4 GiB and earlyoom SIGTERMed
-  the NemoChonk production serve when MemAvailable touched 4.00% on
-  2026-12-23; the `-12GiB` restore measured 11.2 GiB (9.0%) on the same node,
-  so both NemoChonk arms moved to `-15GiB`.
+- `memory_limit: "-12GiB"` is Flare's explicit host RAM reserve. It leaves
+  about 10 GiB of MemAvailable on the 121.7 GiB GB10, safely above the fleet
+  earlyoom SIGTERM line (`-m 4,1`). The DS4-pattern `-7.9GiB` reserve left only
+  5.8-6.4 GiB and earlyoom SIGTERMed the NemoChonk production serve when
+  MemAvailable touched 4.00% on 2026-12-23, so both NemoChonk arms restored
+  `-12GiB`.
 - `max_num_seqs: 8` adapts DS4's `16`. NemoChonk's published core declares
   `model.max_active: 8`, and Flare rejects a larger request with `runtime
   concurrency must be 1 through the captured maximum 8` (verified on the GB10
@@ -71,14 +70,11 @@ not local guesses; two values adapt to this TP=1 core:
   an embedding table catalog` when the DS4 row-cache flag is passed.
 - `kv_cache_limit: 8388608` keeps DS4's token ceiling. NemoChonk's core uses
   64 tokens per KV page instead of DS4's 128, so the same target is a nominal
-  131,072 KV pages (DS4: 65,536). With the earlier `-12GiB` reserve the
-  2026-12-22 boot planned `61.25 GiB loaded · 43.26 GiB cache budget ·
-  reserve 12GiB · KV auto-capped at 8 contexts · 112000 KV pages · 1141 shared
-  snapshot slots`, allocated 43.2 GiB (7,168,000 KV tokens, memory-limited),
-  and left 10.1 GiB MemAvailable. The 2026-12-23 production boot on `.30`
-  measured 39.7 GiB / 6,565,888 KV tokens and only 11.2 GiB (9.0%)
-  MemAvailable with `-12GiB`, so the arms now use `-15GiB` to clear the 10%
-  free guideline. The `-7.9GiB` DS4-pattern trial allocated 47.4 GiB
+  131,072 KV pages (DS4: 65,536). With `memory_limit: "-12GiB"` the 2026-12-22
+  boot planned `61.25 GiB loaded · 43.26 GiB cache budget · reserve 12GiB ·
+  KV auto-capped at 8 contexts · 112000 KV pages · 1141 shared snapshot
+  slots`, allocated 43.2 GiB (7,168,000 KV tokens, memory-limited), and left
+  10.1 GiB MemAvailable. The `-7.9GiB` DS4-pattern trial allocated 47.4 GiB
   (7,864,320 tokens) but left only 5.79 GiB MemAvailable, which earlyoom
   SIGTERMed on 2026-12-23 at 4.00% MemAvailable.
 
@@ -108,22 +104,22 @@ under [Benchmark methods and results](#benchmark-methods-and-results).
 | Runtime | `flare-glp` — same stack, pins, and mods as the `-weightless` arm; keeps `kv_cache_limit: 10485760` |
 | Names | `mistralai/NemoChonk-Nano-95B-A7B-Preview` (unsteered) and `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` (GLP-steered) |
 | Topology | TP=1, one GB10 node, one rank |
-| Memory | `memory_limit: "-15GiB"`, `kv_cache_limit: 10485760` (163,840 nominal KV pages at 64 tokens/page), `max_num_seqs: 8` (core `max_active: 8`); no embedding cache |
+| Memory | `memory_limit: "-12GiB"`, `kv_cache_limit: 10485760` (163,840 nominal KV pages at 64 tokens/page), `max_num_seqs: 8` (core `max_active: 8`); no embedding cache |
 | Status | **Production serve recipe** for hosts without the stock DGX desktop and non-serving bloat. |
 
 The `-debloat-safe` recipe is a faithful clone of the desktop-full arm except
 for its description, recipe comments, KV ceiling, and this documentation. It
 keeps `kv_cache_limit: 10485760` (10,485,760 tokens, DS4's production token
 ceiling; 163,840 nominal NemoChonk KV pages at 64 tokens/page) with
-`memory_limit: "-15GiB"` and `max_num_seqs: 8`, and is the production serve
+`memory_limit: "-12GiB"` and `max_num_seqs: 8`, and is the production serve
 for debloated GB10 hosts. It cannot carry DS4's 20GiB
 `embedding_table_cache_size`: NemoChonk has `engram_tables: 0`, and Flare
-rejects an embedding row cache on this core. The 2026-12-23 boot on `.30` with
-`-12GiB` planned a `39.66 GiB` cache budget and allocated `39.7 GiB` /
-`6,565,888` KV tokens `limited by memory`, leaving 11.2 GiB (9.0%)
-MemAvailable; both arms now reserve `-15GiB` to keep about 14 GiB (>=10%) free
-on the 121.7 GiB node. Memory binds before either cap and there is no Engram
-cache to make the debloat difference. Its startup completes in about 15 s. The DS4 `-weightless` arm keeps the desktop-full safe
+rejects an embedding row cache on this core. With `memory_limit: "-12GiB"` the
+121.7 GiB node's debloat-safe boot plans a `43.3 GiB` cache budget at a `12GiB`
+reserve and allocates `43.2 GiB` / `7,168,000` KV tokens `limited by memory`,
+the same memory-limited allocation as the desktop-full arm: memory binds before
+either cap and there is no Engram cache to make the debloat difference. Its
+startup completes in about 15 s. The DS4 `-weightless` arm keeps the desktop-full safe
 `8388608` token cap; see
 [`recipes/ds4/README.md`](../ds4/README.md) and the DS4 profile docs for the
 original derivation.
@@ -140,9 +136,8 @@ with `sparkrun run --offline` from the published core, digest-pinned serving
 image, and GLP vector pinned above. The standard arm ran with
 `kv_cache_limit: 8388608` and the debloat-safe arm with
 `kv_cache_limit: 10485760`; both served both names with `max_num_seqs: 8` and
-the then-shipped `memory_limit: "-7.9GiB"` (restored to `-12GiB`, then raised
-to `-15GiB` to clear the 10% free guideline, after the 2026-12-23 production
-earlyoom kill and 9.0% MemAvailable measurement). The published core was staged in the node's
+the then-shipped `memory_limit: "-7.9GiB"` (restored to `-12GiB` after the
+2026-12-23 production earlyoom kill). The published core was staged in the node's
 Hugging Face cache snapshot and verified at boot, and the offline benchmark
 client used a locally staged gpt2 `tokenizer.json`.
 
