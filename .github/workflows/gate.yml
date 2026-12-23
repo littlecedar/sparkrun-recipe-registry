@@ -426,9 +426,11 @@ jobs:
           echo "::endgroup::"
           $PY -B -m unittest $ids
 
-  # The autofactory suite: 8 shards. The Django checks ride shard 2 (they need the web
-  # extra, cost 8 s, and are not per-test work; shard 1 carries the slowest module, so
-  # putting them there would widen the critical path by their whole cost).
+  # The autofactory suite: 8 shards over modules, with slow modules split by class
+  # and still-slow classes split by test method (see tools/ci-shard-times.tsv).
+  # The Django checks ride shard 2 (they need the web extra, cost 8-12 s, and are not
+  # per-test work; the weights are rebalanced around them, and a separate job would add
+  # another fleet allocation).
   autofactory:
     needs: select
     if: needs.select.outputs.autofactory == 'true'
