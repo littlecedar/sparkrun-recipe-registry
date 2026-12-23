@@ -15,7 +15,10 @@ min_nodes: 1
 max_nodes: 1
 
 description: >-
-  PROBE ARM (`zz-`), AUTHORED NOT BOOTED. `Edge0/Edge0-145B-NVFP4` is not an HF checkpoint and
+  PROBE ARM (`zz-`), booted 2026-11-22 on one node: readiness healthy, `/v1/models` `n_ctx`
+  131072, one C1 chat cell at 20.59 t/s (receipt in `recipes/explore/README.md`). Full ladder
+  (C1/C2/C5/C10), house quality battery, tool-call/thinking and context/needle checks not yet
+  measured. `Edge0/Edge0-145B-NVFP4` is not an HF checkpoint and
   not a re-quantization: it is a rebuilt latent sparse MoE on the Qwen3.8-Flash-Next skeleton
   (48 layers, 512 experts, 10 routed + 1 shared, 145B total / 10.12B active), shipped as a
   `strata pack index v3` folder of proprietary blobs — `experts.bin` (47.56 GB of 1,630,720 B
@@ -26,8 +29,9 @@ description: >-
   ENGINE VERDICT (probe 2026-11-20): llama.cpp and vLLM/SGLang both rejected on named
   discriminators (see caveats); only Edge0's `strata` can load it, so this arm builds that
   engine from source and serves through their `serve/server.py` (pure Python, no torch).
-  NOT BOOTED: authored during a fleet freeze (.31-.34 production serve, .30/.35 draining).
-  Everything below the container line is a hypothesis with a stated falsifier, not a receipt.
+  Authored during a fleet freeze (.31-.34 production serve, .30/.35 draining); first booted
+  2026-11-22 on `.35` (boot `98577d6426e2881f_44faaa3a7b3d`). Everything below the container
+  line is a hypothesis with a stated falsifier except that first-boot receipt.
 metadata:
   model_url: https://huggingface.co/Edge0/Edge0-145B-NVFP4
   base_model: https://huggingface.co/Qwen/Qwen3.8-Flash-Next
@@ -44,9 +48,9 @@ metadata:
     publication of findings and forbids no interface badge or prior approval for those, so a
     research arm is inside the grant — but Section 4(b) reserves "operating a service for third
     parties that offers language-model inference ... financed by access or usage fees" and
-    4(c) independent coding/office assistants to a separate written commercial license. This
-    arm is research; a register question (`mad-science/QUESTIONS.md`) asks the owner to rule on
-    the class before any promotion.
+    4(c) independent coding/office assistants to a separate written commercial license. Owner
+    ruling #87 (2026-11-20) settled that the license terms do not apply to our use case, so the
+    license no longer blocks; the `zz-` prefix is now a promotion question (`recipes/explore/README.md`).
     ENGINE — llama.cpp REJECTED: the only GGUF here (`model-skeleton.gguf`) carries arch
     `qwen4exp` (the string llama.cpp at the lane's pinned `6023692` does map) but its 1,079
     tensors are dense — attention, SSM/GDN, hyper-connections (`hc_*`), sparse indexer, shared
