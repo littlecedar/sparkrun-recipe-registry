@@ -763,6 +763,95 @@ class ProbeScansProc(unittest.TestCase):
         )
 
 
+class FlareGlpServePattern(unittest.TestCase):
+    """2026-12-23: flare-glp serves run `flare run` and `flare-glp-proxy`, neither in the
+    default pattern. Endpoint-down loading therefore read `serve_pid=gone` and classified
+    `dead_candidate`, reaped at `--dead-grace` while still loading."""
+
+    OLD = "dsgb10_rank|dsfront|tensorfold|llama-server|sglang|vllm|python3|python"
+    SERVE_PIDS = {"268", "269"}
+    CMDLINES = {
+        "240": (
+            b"bash\x00-c\x00set -euo pipefail\nflare-glp-supervisor\x00head\x0039\x00"
+            b"flare\x00run\x00model.safetensors\x00flare-glp-proxy\x00--listen\x000.0.0.0:8000\x00"
+        ),
+        "268": (
+            b"flare\x00run\x00/cache/huggingface/hub/models--littlecedar--"
+            b"DeepSeek-V4.1-Flash-1214-FLARE-Weightless/flare-glp-materialized/"
+            b"94496e4adea3256a4b9f873fb67c5539b202fe20/model.safetensors\x00"
+            b"--gpus\x000\x00--tensor-parallel\x004\x00--host\x00127.0.0.1\x00--port\x0018000\x00"
+        ),
+        "269": (
+            b"flare-glp-proxy\x00--listen\x000.0.0.0:8000\x00--upstream\x00"
+            b"http://127.0.0.1:18000\x00--primary-model\x00deepseek-ai/DeepSeek-V4.1-Flash-1214\x00"
+        ),
+        "322": (
+            b"bash\x00-c\x00SERVE_PID=$(cat /tmp/sparkrun_serve.pid); "
+            b"while kill -0 $SERVE_PID 2>/dev/null; do sleep 5; done; kill 1\x00"
+        ),
+        "415": b"tail\x00-F\x00-n\x00100\x00/tmp/sparkrun_serve.log\x00",
+        "416": b"python3\x00/cache/runtime/mod/logprefix.py\x00flare\x00run\x00",
+        "417": b"tail\x00-F\x00/cache/runtime/flare/logs/flare.log\x00",
+        "500": b"sh\x00-c\x00echo 'flare run'\x00",
+        "501": b"python3\x00tools/boot-watchdog.py\x00--serve-pattern\x00flare run\x00",
+    }
+    IO = {
+        "268": "rchar: 9000000000\nwchar: 10\n",
+        "269": "rchar: 1000\nwchar: 200000\n",
+    }
+
+    def _tree(self):
+        root = Path(tempfile.mkdtemp())
+        for pid, cmd in self.CMDLINES.items():
+            (root / pid).mkdir()
+            (root / pid / "cmdline").write_bytes(cmd)
+            if pid in self.IO:
+                (root / pid / "io").write_text(self.IO[pid], encoding="utf-8")
+        return root
+
+    def _run(self, pattern):
+        res = subprocess.run(
+            ["sh", "-s"],
+            input=bw.probe_script(pattern),
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PROC_ROOT": str(self._tree())},
+            timeout=30,
+        )
+        return res.stdout
+
+    @staticmethod
+    def _pids(out):
+        return {line.split()[1] for line in out.splitlines() if line.startswith("PID ")}
+
+    def test_the_default_pattern_finds_the_flare_engine_and_proxy(self):
+        out = self._run(bw.SERVE_PATTERN)
+        self.assertEqual(self._pids(out), self.SERVE_PIDS, out)
+        self.assertIn("SCAN ok", out)
+        self.assertNotIn("PID 240", out, "the bash -c supervisor wrapper must stay skipped")
+        self.assertNotIn("PID 416", out, "logprefix carries flare run in its argv")
+        self.assertNotIn("PID 417", out, "a path containing 'flare' is not the serve")
+        self.assertNotIn("PID 501", out, "the watchdog's own argv carries the pattern")
+
+    def test_the_new_pattern_keeps_a_loading_flare_boot_loading(self):
+        out = self._run(bw.SERVE_PATTERN)
+        alive, io = bw.pick_io(out)
+        self.assertTrue(alive)
+        self.assertEqual(io, (9000000000, 10), "the engine must win the busiest-reader pick")
+        self.assertEqual(bw.decide(False, alive, 1), "loading")
+
+    def test_control_the_old_pattern_missed_flare_and_read_dead_candidate(self):
+        out = self._run(self.OLD)
+        self.assertEqual(self._pids(out), set(), out)
+        alive, _io = bw.pick_io(out)
+        self.assertFalse(alive)
+        self.assertEqual(
+            bw.decide(False, alive, 1),
+            "dead_candidate",
+            "the old pattern reproduced the loading-boot reap",
+        )
+
+
 class FingerprintMissIsNotDeath(unittest.TestCase):
     """2026-11-17 (picom, task `58cddf1c62ba6578_f6e2d245df66`): the serve pattern was
     `tensorfold|llama-server|sglang|vllm|python3|python`, which matches neither

@@ -108,7 +108,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-SERVE_PATTERN = "dsgb10_rank|dsfront|tensorfold|llama-server|sglang|vllm|python3|python"
+SERVE_PATTERN = (
+    "dsgb10_rank|dsfront|tensorfold|llama-server|sglang|vllm|python3|python"
+    "|flare run|flare-glp-proxy"
+)
 
 
 def http_status(url: str, timeout: float = 5.0) -> int | None:
