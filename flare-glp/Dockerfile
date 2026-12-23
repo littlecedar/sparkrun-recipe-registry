@@ -1,28 +1,33 @@
 # syntax=docker/dockerfile:1
 # ===========================================================================
-# Flare + GLP steering proxy for Muse-Glimmer 1.5 30B NVFP4 on DGX Spark
-# (GB10, SM121).
+# Unified Flare + GLP steering proxy image for all littlecedar flare-glp arms.
 #
 # Both serving binaries compile in one Rust 1.94.1 stage:
-#   - /usr/local/bin/flare            Stock Hyperflare v0.7.9 runtime built from
-#                                     FLARE_REPO@FLARE_REF (no Rust fork delta)
+#   - /usr/local/bin/flare            Stock Hyperflare serving runtime built
+#                                     from FLARE_REPO@FLARE_REF (v0.7.10 plus
+#                                     preparation-only fork patches)
 #   - /usr/local/bin/flare-glp-proxy  Fail-closed HTTP/SSE/WebSocket model-alias
 #                                     proxy injecting Helios core_parameters
 #
-# Build on an arm64 GB10 node; the build context is recipes/ds4 so the shared
-# flare-glp-proxy crate is used without copying:
-#   docker build -f recipes/muse/Dockerfile.flare-muse-glimmer \
-#     -t littlecedar-flare:muse-glimmer-v0.7.9 recipes/ds4
+# Build and push from the repository root with flare-glp/build.sh; pin.json is
+# the single runtime pin. The serving recipes all reference the one image
+# digest recorded in pin.json.
 #
-# Not in this image: the Muse-Glimmer core, source checkpoint, assistant, and
-# GLP vector. The serving recipe resolves the signed core from the configured
-# HF cache snapshot and stages the vector under /cache/runtime/glp/.
+# Not in this image: any model core, source checkpoint, or GLP GGUF file. The
+# serving recipe resolves the core from the configured HF cache snapshot
+# (Sparkrun mounts it at /cache/huggingface), materializes a hardlinked real-
+# directory core tree there, and serves its model.safetensors directly
+# (production trust under /cache/runtime/flare/trust); the GLP vector is staged
+# under /cache/runtime/glp/.
+# See mods/flare-glp-launcher/README.md for Ignition export and join
+# commands.
 # ===========================================================================
 
 FROM rust:1.94.1-slim-trixie@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a AS build
 
 ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
-ARG FLARE_REF=1eb3ad4557466162a463270542217440d2ac24da
+ARG FLARE_REF=1e4df71777b32b3d0befffe6f7f715f4ad0d95e6
+ARG PROXY_REVISION=sha256:513530c666c54afa27336d060e3b0d317ca6df39717bad86f823b78d63996cc6
 ARG TARGETARCH
 
 RUN apt-get update \
@@ -61,21 +66,45 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && install -Dm755 /src/flare-glp-proxy/target/release/flare-glp-proxy /out/flare-glp-proxy \
     && strip /out/flare-glp-proxy
 
-# Build gates: verify the hidden startup flag and deployment selectors parse,
-# reject an unknown flag, and assert the proxy's steering CLI surface.
+# Build gates: verify the rank-local startup path, every flag the flare-glp
+# plugin renders on v0.7.10 (including origin checks, interactive scheduling,
+# greedy memory limits, pool budgets, and hidden rendezvous options), reject
+# retired keys, and assert the proxy's full CLI surface.
 RUN /out/flare run --prestaged --help >/dev/null \
     && /out/flare run --deployment gb10-tp1 --help >/dev/null \
     && /out/flare run --tensor-parallel 1 --help >/dev/null \
+    && /out/flare run --allow-origin http://localhost:3000 --help >/dev/null \
+    && /out/flare run --scheduler-policy interactive --help >/dev/null \
+    && /out/flare run --memory-limit greedy --help >/dev/null \
+    && /out/flare run --pool-vram=1G --help >/dev/null \
+    && /out/flare run --pool-ram=1G --help >/dev/null \
+    && /out/flare run --rendezvous-token-file /tmp/rendezvous-token --help >/dev/null \
+    && /out/flare run --expected-envelope 00 --help >/dev/null \
     && ! /out/flare run --flare-build-gate-unknown-flag --help >/dev/null 2>&1 \
-    && /out/flare-glp-proxy --help | grep -F -- '--steered-alpha'
+    && ! /out/flare run --scheduler-terminal-value 1 --help >/dev/null 2>&1 \
+    && ! /out/flare run --scheduler-terminal-age-price 1 --help >/dev/null 2>&1 \
+    && ! /out/flare run --scheduler-checkpoint-extra-work-fraction 0.5 --help >/dev/null 2>&1 \
+    && ! /out/flare run --mtp-verification-token-budget 1 --help >/dev/null 2>&1 \
+    && ! /out/flare run --mtp-max-verification-token-budget 1 --help >/dev/null 2>&1 \
+    && ! /out/flare run --mtp-adaptive-verification-alpha 0.5 --help >/dev/null 2>&1 \
+    && ! /out/flare run --pool-vram-memory 1G --help >/dev/null 2>&1 \
+    && ! /out/flare run --pool-ram-memory 1G --help >/dev/null 2>&1 \
+    && /out/flare-glp-proxy --help | grep -F -- '--steered-alpha' \
+    && /out/flare-glp-proxy --help | grep -F -- '--no-request-log' \
+    && /out/flare-glp-proxy --help | grep -F -- '--trusted-proxies' \
+    && /out/flare-glp-proxy --help | grep -F -- '--no-log-path'
 
 FROM debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
 
-ARG FLARE_REF=1eb3ad4557466162a463270542217440d2ac24da
+ARG FLARE_REF=1e4df71777b32b3d0befffe6f7f715f4ad0d95e6
+ARG PROXY_REVISION=sha256:513530c666c54afa27336d060e3b0d317ca6df39717bad86f823b78d63996cc6
 
 LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
-      org.opencontainers.image.description="Stock Hyperflare v0.7.9 (${FLARE_REF}) plus Rust flare-glp-proxy for Muse-Glimmer 1.5 30B NVFP4 GLP steering on DGX Spark" \
-      org.opencontainers.image.licenses="Apache-2.0 AND AGPL-3.0-or-later"
+      org.opencontainers.image.description="Stock Hyperflare serving runtime (${FLARE_REF}) plus Rust flare-glp-proxy for littlecedar GLP steering arms on DGX Spark" \
+      org.opencontainers.image.licenses="Apache-2.0 AND AGPL-3.0-or-later" \
+      org.opencontainers.image.revision="${FLARE_REF}" \
+      org.littlecedar.flare.ref="${FLARE_REF}" \
+      org.littlecedar.flare.proxy.revision="${PROXY_REVISION}"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 \

@@ -1,0 +1,8 @@
+{
+  "image": "ghcr.io/littlecedar/littlecedar-flare@sha256:36caded5f9b72a9662e49fd84bf77dc889415dc1c59831c4d8004017ea190f17",
+  "build_tag": "ghcr.io/littlecedar/littlecedar-flare:v0.7.10-prep-1e4df717-proxy-log",
+  "flare_repo": "https://github.com/littlecedar/hyperflare-inference",
+  "flare_ref": "1e4df71777b32b3d0befffe6f7f715f4ad0d95e6",
+  "proxy_source": "flare-glp/flare-glp-proxy",
+  "proxy_revision": "sha256:513530c666c54afa27336d060e3b0d317ca6df39717bad86f823b78d63996cc6"
+}

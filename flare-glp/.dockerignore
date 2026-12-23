@@ -1,0 +1,9 @@
+# Keep the build context to the Dockerfile, pin manifest, and proxy source.
+**
+!Dockerfile
+!pin.json
+!flare-glp-proxy
+!flare-glp-proxy/**
+flare-glp-proxy/target
+flare-glp-proxy/target/**
+flare-glp-proxy/.git

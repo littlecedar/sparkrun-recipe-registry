@@ -12,7 +12,7 @@ flare_glp:
     publisher_name: Little Cedar Group
 runtime: flare-glp
 executor: flare-glp-docker
-container: ghcr.io/littlecedar/littlecedar-flare@sha256:7ff328486464e04cc204b8f432c9a67d73dc6091c927eb29fbf6bd1493d98342
+container: ghcr.io/littlecedar/littlecedar-flare@sha256:36caded5f9b72a9662e49fd84bf77dc889415dc1c59831c4d8004017ea190f17
 distribution_config:
   models:
     entries:
@@ -94,6 +94,7 @@ defaults:
   allow_alpha_override: true
   max_body_bytes: 134217728
   proxy_startup_timeout: 180s
+  no_log_path: [/metrics, /health, /v1/models]
 readiness:
   inference: false
   port_timeout_s: 600

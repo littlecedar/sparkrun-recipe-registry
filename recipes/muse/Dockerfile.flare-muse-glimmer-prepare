@@ -8,13 +8,13 @@
 #                                     (Muse-Glimmer GLP v3 post-layer residual hook)
 #   - /opt/flare/.venv/bin/python     PyTorch cu132, FlashInfer/b12x, flare-heliopause,
 #                                     huggingface-hub (for resumable HF uploads)
-#   - /usr/local/bin/flare            Hyperflare v0.7.9 binary for offline `flare inspect`
+#   - /usr/local/bin/flare            Hyperflare v0.7.10 prep binary for offline `flare inspect`
 #
 # Build on an arm64 GB10 node (build context is recipes/ds4 so the shared
 # dependency checker is available):
 #   From pinned git refs:
 #     docker build -f recipes/muse/Dockerfile.flare-muse-glimmer-prepare \
-#       --build-arg FLARE_REF=1eb3ad4557466162a463270542217440d2ac24da \
+#       --build-arg FLARE_REF=1e4df71777b32b3d0befffe6f7f715f4ad0d95e6 \
 #       --build-arg RECIPES_REF=5a963165c3c02c3cb22a909759a1cfb9cf024157 \
 #       -t littlecedar-flare-prepare:muse-glimmer-v0.7.9 recipes/ds4
 #
@@ -38,7 +38,7 @@ COPY check_flare_prepare_dependencies.py /check_flare_prepare_dependencies.py
 FROM nvidia/cuda:13.2.0-devel-ubuntu24.04@sha256:f9492f2eea77fbc3d0c14fa8738f35946b42da72917bf5959d284ca39b4f209a
 
 ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
-ARG FLARE_REF=1eb3ad4557466162a463270542217440d2ac24da
+ARG FLARE_REF=1e4df71777b32b3d0befffe6f7f715f4ad0d95e6
 ARG RECIPES_REPO=https://github.com/littlecedar/hyperflare-recipes
 ARG RECIPES_REF=5a963165c3c02c3cb22a909759a1cfb9cf024157
 ARG TARGETARCH

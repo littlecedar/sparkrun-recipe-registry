@@ -94,7 +94,9 @@ never logged; generated `fgp-<pid>-<counter>` request IDs are log-only and are
 never forwarded upstream or echoed in response headers.
 
 Logging is on by default. Set `request_log: false` in recipe defaults to render
-`--no-request-log` while keeping the same image. When `sparkrun proxy` runs on
+`--no-request-log` while keeping the same image. The default `no_log_path` list is
+`[/metrics, /health, /v1/models]`; replace it with another list of exact URL paths
+to suppress selected request and completion records. When `sparkrun proxy` runs on
 the same control host, the plugin detects it and passes the control node's
 source IP toward the serving endpoint in `--trusted-proxies`, enabling the
 literal header precedence `Forwarded` > `X-Real-IP` > `X-Client-IP` >
@@ -104,6 +106,17 @@ logged sanitized in `forwarded_headers` so spoofing or a remote proxy shows as
 a `peer`/`client` discrepancy. The full format, caps, and precedence rules are
 in
 [`LITTLECEDAR-HYPERFLARE-GLP.md`](LITTLECEDAR-HYPERFLARE-GLP.md#request-logging).
+
+## Browser origin policy
+
+Flare v0.7.10 enforces browser `Origin` and `Sec-Fetch-Site` checks on serving
+endpoints. Set `allow_origin` in recipe defaults to one exact origin or a list
+of exact `http://`/`https://` origins; the plugin validates them and renders
+repeated `--allow-origin` flags on rank-0 Flare only. There is no default
+allowlist: API clients that send no `Origin` header are unaffected, while
+browser or WebSocket clients need their exact origin listed. The
+`flare-glp-proxy` forwards the client `Origin` header, so allowlisting happens
+on Flare behind the proxy.
 
 ## Troubleshooting
 

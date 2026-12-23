@@ -66,6 +66,7 @@ ms	tests	kind	unit
 315	12	module	tests.test_fix_fastsafetensors_tp2_mod
 480	11	module	tests.test_flare_export_seeding
 1085	46	module	tests.test_flare_glp_runtime
+197	8	module	tests.test_flare_glp_unified
 92	7	module	tests.test_flare_prepare_dependency_check
 10211	20	module	tests.test_fleet_fence
 10212	20	class	tests.test_fleet_fence.Fence

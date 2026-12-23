@@ -69,6 +69,14 @@ struct Args {
     #[arg(long)]
     no_request_log: bool,
 
+    /// Exact request paths whose landing and completion log lines are suppressed.
+    #[arg(
+        long = "no-log-path",
+        default_value = "/metrics,/health,/v1/models",
+        value_delimiter = ','
+    )]
+    no_log_path: Vec<String>,
+
     /// Comma-separated trusted proxy IPs/CIDRs whose forwarding headers are honored.
     #[arg(long, default_value = "", value_parser = parse_trusted_proxies)]
     trusted_proxies: TrustedProxies,
@@ -103,6 +111,7 @@ async fn main() -> ExitCode {
         max_body_bytes: args.max_body_bytes,
         startup_api_key,
         request_log,
+        no_log_path: args.no_log_path,
         trusted_proxies: args.trusted_proxies.clone(),
     }) {
         Ok(p) => Arc::new(p),
@@ -210,5 +219,38 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {}
         _ = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Args;
+    use clap::Parser;
+
+    fn parse(extra: &[&str]) -> Args {
+        Args::try_parse_from(
+            [
+                "flare-glp-proxy",
+                "--primary-model",
+                "primary",
+                "--steered-model",
+                "steered",
+            ]
+            .into_iter()
+            .chain(extra.iter().copied()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn no_log_path_defaults_and_custom_values() {
+        assert_eq!(
+            parse(&[]).no_log_path,
+            ["/metrics", "/health", "/v1/models"]
+        );
+        assert_eq!(
+            parse(&["--no-log-path", "/internal/status,/v1/models"]).no_log_path,
+            ["/internal/status", "/v1/models"]
+        );
     }
 }

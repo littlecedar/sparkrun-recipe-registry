@@ -264,6 +264,7 @@ class RuntimeDeclarationTests(unittest.TestCase):
             "internal_port",
             "max_model_len",
             "request_log",
+            "no_log_path",
         ):
             self.assertIn(key, keys)
 
@@ -574,6 +575,39 @@ class RequestLogProxyFlagTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "steered_model_name is required"):
             self.runtime._validated_config(FakeRecipe(defaults=defaults, mode="cluster"))
 
+    def test_no_log_path_default_and_custom_rendering(self):
+        with mock.patch.object(PLUGIN, "_sparkrun_proxy_trusted_ips", return_value=[]):
+            recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
+            _, _, glp = self.runtime._validated_config(recipe)
+            self.assertEqual(glp["no_log_path"], ["/metrics", "/health", "/v1/models"])
+            _, _, _, proxy = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertEqual(
+                [proxy[index + 1] for index, value in enumerate(proxy) if value == "--no-log-path"],
+                ["/metrics", "/health", "/v1/models"],
+            )
+
+            custom = FakeRecipe(
+                defaults=glp_defaults(no_log_path=["/internal/status", "/v1/models"]),
+                mode="cluster",
+            )
+            _, _, glp = self.runtime._validated_config(custom)
+            self.assertEqual(glp["no_log_path"], ["/internal/status", "/v1/models"])
+            _, _, _, proxy = parsed_supervisor(
+                self.runtime.generate_node_command(custom, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertEqual(
+                [proxy[index + 1] for index, value in enumerate(proxy) if value == "--no-log-path"],
+                ["/internal/status", "/v1/models"],
+            )
+
+        for bad in ({"path": "/metrics"}, [None], [""]):
+            with self.assertRaises(ValueError):
+                self.runtime._validated_config(
+                    FakeRecipe(defaults=glp_defaults(no_log_path=bad), mode="cluster")
+                )
+
     def test_trusted_proxies_auto_detected_only_when_proxy_runs(self):
         recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
         hosts = ["192.0.2.31", "192.0.2.32", "192.0.2.33", "192.0.2.34"]
@@ -691,6 +725,86 @@ class RequestLogProxyFlagTests(unittest.TestCase):
             mock.patch.object(PLUGIN, "_resolve_proxy_cache_dir", side_effect=RuntimeError("no cache")),
         ):
             self.assertFalse(PLUGIN._sparkrun_proxy_running())
+
+
+class UnifiedFlagContractTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = PLUGIN.FlareGlpRuntime()
+
+    def test_allow_origin_is_head_only_repeated_and_validated(self):
+        recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
+        command = self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+        _, _, flare, _ = parsed_supervisor(command)
+        self.assertNotIn("--allow-origin", flare)
+
+        defaults = glp_defaults(allow_origin=["http://localhost:3000", "https://ui.example"])
+        recipe = FakeRecipe(defaults=defaults, mode="cluster")
+        values = self.runtime._validated_config(recipe)[1]
+        self.assertEqual(values["allow_origin"], ["http://localhost:3000", "https://ui.example"])
+        head = self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+        _, _, flare, _ = parsed_supervisor(head)
+        self.assertEqual(
+            [flare[index + 1] for index, value in enumerate(flare) if value == "--allow-origin"],
+            ["http://localhost:3000", "https://ui.example"],
+        )
+        worker = self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 1)
+        _, _, flare, _ = parsed_supervisor(worker)
+        self.assertNotIn("--allow-origin", flare)
+
+        single = FakeRecipe(defaults=glp_defaults(allow_origin="https://ui.example"), mode="cluster")
+        self.assertEqual(self.runtime._validated_config(single)[1]["allow_origin"], ["https://ui.example"])
+
+        for bad in (["*"], ["null"], ["http://localhost:3000/app"], ["http://user@host"], [None], 123):
+            with self.assertRaises(ValueError):
+                self.runtime._validated_config(
+                    FakeRecipe(defaults=glp_defaults(allow_origin=bad), mode="cluster")
+                )
+
+    def test_interactive_scheduler_policy_and_retired_flags(self):
+        recipe = FakeRecipe(defaults=glp_defaults(scheduler_policy="interactive"), mode="cluster")
+        values = self.runtime._validated_config(recipe)[1]
+        self.assertEqual(values["scheduler_policy"], "interactive")
+        head = self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+        _, _, flare, _ = parsed_supervisor(head)
+        self.assertEqual(flag_value(flare, "--scheduler-policy"), "interactive")
+        worker = self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 1)
+        _, _, flare, _ = parsed_supervisor(worker)
+        self.assertNotIn("--scheduler-policy", flare)
+
+        with self.assertRaisesRegex(ValueError, "scheduler_policy must be one of"):
+            self.runtime._validated_config(
+                FakeRecipe(defaults=glp_defaults(scheduler_policy="bogus"), mode="cluster")
+            )
+        retired = (
+            "scheduler_terminal_value",
+            "scheduler_terminal_age_price",
+            "scheduler_checkpoint_extra_work_fraction",
+            "mtp_verification_token_budget",
+            "mtp_max_verification_token_budget",
+            "mtp_adaptive_verification_alpha",
+        )
+        keys = self.runtime.known_config_keys()
+        for key in retired:
+            self.assertNotIn(key, PLUGIN._FLAGS)
+            self.assertNotIn(key, keys)
+
+    def test_pool_budgets_and_greedy_memory_limit_render_v0_7_10_flags(self):
+        recipe = FakeRecipe(
+            defaults=glp_defaults(
+                pool_vram_memory="12G",
+                pool_ram_memory="32G",
+                memory_limit="greedy",
+            ),
+            mode="cluster",
+        )
+        for rank in (0, 1):
+            command = self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, rank)
+            _, _, flare, _ = parsed_supervisor(command)
+            self.assertIn("--pool-vram=12G", flare)
+            self.assertIn("--pool-ram=32G", flare)
+            self.assertIn("--memory-limit=greedy", flare)
+            self.assertNotIn("--pool-vram-memory", flare)
+            self.assertNotIn("--pool-ram-memory", flare)
 
 
 class ConfigValidationTests(unittest.TestCase):

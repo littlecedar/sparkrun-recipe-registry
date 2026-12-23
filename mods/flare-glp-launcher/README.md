@@ -21,25 +21,26 @@ only prepares the persistent container filesystem and optional API key:
 - generates `/cache/runtime/flare/run/api-key` (`0600`) when `FLARE_AUTH=1`;
 - reowns the tree to the runtime-cache mount owner.
 
-The `flare` image is built with the pinned Hyperflare source and
-`flare-glp-proxy` (`recipes/ds4/Dockerfile.flare-dsv41-weightless` for TP=4
-DeepSeek-V4.1, `recipes/mistral/Dockerfile.flare-mistral-weightless` for TP=1
-Mistral 5, and `recipes/muse/Dockerfile.flare-muse-glimmer` for TP=1
-Muse-Glimmer). See
+All six Flare-GLP recipes share one serving image built from
+`flare-glp/Dockerfile` with `flare-glp/build.sh`; `flare-glp/pin.json` is the
+single runtime pin (image digest, upstream ref, and proxy source revision).
+See
 [the Flare weightless runbook](https://github.com/littlecedar/hyperflare-inference/blob/main/docs/flare-dsv41-weightless.md) and
 [the plugin install guide](../../recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md).
 
 ## Architecture
 
 - **Stock Hyperflare runtime (`flare`):** Built from
-  `littlecedar/hyperflare-inference@acc2dca502a86baaba1d8b0618c3fa0b49cacf47`
-  (upstream v0.7.9 plus the fork's checkpoint-source and AOT selector-handle
-  preparation fixes). The `flare-glp` plugin runs rank 0 on loopback (`127.0.0.1:18000`) with
+  `littlecedar/hyperflare-inference@1e4df71777b32b3d0befffe6f7f715f4ad0d95e6`
+  (upstream v0.7.10 `94820e10` plus the fork's four rebased checkpoint-source,
+  concurrent-read, and AOT selector-handle preparation fixes). The `flare-glp`
+  plugin runs rank 0 on loopback (`127.0.0.1:18000`) with
   `--served-model-name deepseek-ai/DeepSeek-V4.1-Flash-1214`; ranks 1–3 join
   rank 0's TCP rendezvous (`rendezvous_port`, default `29800`) over switched
   ConnectX-7 RoCEv2 (`--roce-switch-only`).
-- **Model-alias proxy (`flare-glp-proxy`):** Built in the same Rust 1.94.1 stage
-  (`recipes/ds4/Dockerfile.flare-dsv41-weightless`). The plugin starts it beside
+- **Model-alias proxy (`flare-glp-proxy`):** Built from
+  `flare-glp/flare-glp-proxy/` in the same Rust 1.94.1 stage
+  (`flare-glp/Dockerfile`). The plugin starts it beside
   rank-0 Flare on `0.0.0.0:8000`; before binding, it probes upstream
   `GET /v1/models` and fails closed if the loaded Flare core does not declare
   `steering_scale` or if `--steered-alpha` exceeds the core's declared range.
@@ -71,10 +72,14 @@ Muse-Glimmer). See
   `Authorization`, `X-Api-Key`, and other headers are never logged. Generated
   `fgp-<pid>-<counter>` request IDs are log-only and are never forwarded upstream
   or echoed in response headers. See
-  [`LITTLECEDAR-HYPERFLARE-GLP.md`](../../LITTLECEDAR-HYPERFLARE-GLP.md#request-logging)
+  [`LITTLECEDAR-HYPERFLARE-GLP.md`](../../recipes/ds4/LITTLECEDAR-HYPERFLARE-GLP.md#request-logging)
   for the line format, sanitizer caps, and trusted-proxy precedence
   (`Forwarded` > `X-Real-IP` > `X-Client-IP` > `X-Forwarded-For`). Set
-  `request_log: false` to pass `--no-request-log` without changing the image.
+  `request_log: false` to pass `--no-request-log` without changing the image;
+  `no_log_path` defaults to `[/metrics, /health, /v1/models]` and suppresses
+  exact-path poll records while forwarding is unchanged. `allow_origin` is an
+  optional list of exact browser origins rendered as repeated `--allow-origin`
+  flags on the rank-0 Flare process only (no defaults).
   When `sparkrun proxy` runs on the control host, the plugin auto-detects the
   service and passes the control node's source IP in `--trusted-proxies`;
   otherwise the flag is omitted and the proxy assumes direct requests, with
@@ -88,19 +93,17 @@ NemoChonk-Nano TP=1 equivalents live in `recipes/mistral/`; the Muse-Glimmer
 
 | Script / Dockerfile | Purpose |
 |---|---|
-| `Dockerfile.flare-dsv41-weightless` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@acc2dca502a86baaba1d8b0618c3fa0b49cacf47`) and `flare-glp-proxy` for arm64 GB10. |
+| `flare-glp/Dockerfile`, `flare-glp/pin.json`, `flare-glp/build.sh` | Single canonical Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@1e4df71777b32b3d0befffe6f7f715f4ad0d95e6`, v0.7.10 plus four prep patches) and `flare-glp/flare-glp-proxy/` for arm64 GB10; proxy tests, v0.7.10 CLI flag gates, and link/RDMA checks run in the build. |
 | `Dockerfile.flare-dsv41-weightless-prepare` | arm64 GB10 Ignition preparation and signing image (`ignition` + `littlecedar/hyperflare-recipes` GLP v3 + `flare` + `huggingface-hub`). Supports pinned Git refs (`RECIPES_REF`) or BuildKit `--build-context recipes_local=<dir>`. |
 | `build-flare-dsv41-weightless-images.sh` | Builds serving and/or preparation images on an arm64 DGX Spark, verifies GLP v3 build gates, and pushes or streams images to peer hosts over SSH. |
 | `export-flare-dsv41-weightless-core.sh` | Runs preflight on 4 Sparks, verifies `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` (SHA-256 `8361f1d1...b633`) from the configured HF cache, seeds the shared `0600` `agent.token` and development trust files, runs concurrent 4-rank `ignition export` / `ignition join` (`sparkarena` GB10 TP=4 profile), verifies all 4 ranks with `flare inspect --json`, and optionally stages a local development core copy into `sparkrun`'s model-keyed host runtime cache (`~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077/flare/{core,trust}`, legacy path; use `--no-stage` for published-source serving). |
 | `publish-flare-dsv41-weightless-hf.sh` | Runs interactive `ignition keygen` (optional) and `ignition sign` on rank 0, writes root `publisher.json` and a model-card `README.md`, verifies all 4 ranks offline with `flare inspect`, pushes the core to Hugging Face via resumable `HfApi.upload_large_folder` (`HF_XET_HIGH_PERFORMANCE=1`), and optionally re-stages the signed core into the local runtime cache (`--stage-hosts`; legacy local-copy path, not published-source serving). |
 | `verify-flare-dsv41-weightless.sh` | Zero-dependency Python 3 verifier testing `GET /v1/models`, `GET /v1/models/{model}`, `POST /tokenize`, non-streaming + SSE `POST /v1/chat/completions`, `POST /v1/responses` (including explicit `core_parameters.steering_scale` override), and RFC 6455 WebSocket `GET /v1/responses` on both model names. |
 | `build-flare-dsv41-weightless.sh` | Top-level cluster runner chaining image build/distribution, 4-rank TP=4 export (with optional legacy local staging), and optional Hugging Face signing + upload |
-| `recipes/mistral/Dockerfile.flare-mistral-weightless` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@1eb3ad4557466162a463270542217440d2ac24da`, v0.7.9) and `flare-glp-proxy` for arm64 GB10; build context is `recipes/` and reuses `ds4/flare-glp-proxy/`. |
 | `recipes/mistral/Dockerfile.flare-mistral-weightless-prepare` | arm64 GB10 Ignition preparation and signing image for Mistral 5 NemoChonk Nano (`ignition` + `littlecedar/hyperflare-recipes` GLP v3 read hook + `flare` + `huggingface-hub`). |
 | `recipes/mistral/build-flare-mistral-weightless-images.sh` | Builds the Mistral 5 serving and preparation images on an arm64 DGX Spark and verifies the core_parameters and Mistral 5 GLP v3 build gates. |
 | `recipes/mistral/export-flare-mistral-weightless-core.sh` | Verifies the pinned NemoChonk read-rank3 GLP GGUF, runs TP=1 `ignition export` with the `mistral5` recipe alias and `--glp-steering`, verifies world=1 and `steering_scale` [0.0,1.0] default 0.0 with `flare inspect`, records `latest-export.env`, and stages the core into Sparkrun's runtime cache. |
 | `recipes/mistral/publish-flare-mistral-weightless-hf.sh` | Promotes the exported TP=1 core with interactive `ignition sign` (Little Cedar profile), writes root `publisher.json` and model card, verifies rank 0, and uploads to Hugging Face. |
-| `recipes/muse/Dockerfile.flare-muse-glimmer` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@1eb3ad4557466162a463270542217440d2ac24da`, v0.7.9) and `flare-glp-proxy` for arm64 GB10; build context is `recipes/ds4` and reuses `flare-glp-proxy/`. |
 | `recipes/muse/Dockerfile.flare-muse-glimmer-prepare` | arm64 GB10 Ignition preparation and signing image for Muse-Glimmer 1.5 30B NVFP4 (`ignition` + `littlecedar/hyperflare-recipes` GLP v3 post-layer residual hook + `flare` + `huggingface-hub`). |
 | `recipes/muse/build-flare-muse-glimmer-images.sh` | Builds the Muse-Glimmer 1.5 serving and preparation images on an arm64 DGX Spark and verifies the GLP v3 post-layer residual hook and Muse build gates. |
 | `recipes/muse/export-flare-muse-glimmer-core.sh` | Verifies the pinned Muse GLP v3 GGUF (SHA-256 `b9a5a0cb...dbdb26`), runs TP=1 `ignition export` with `--steering-sidecar`, verifies signature, rank 0 and single-host topology with `flare inspect`, records `latest-export.env`, and optionally stages the development core into Sparkrun's runtime cache. |
@@ -133,14 +136,10 @@ NemoChonk-Nano TP=1 equivalents live in `recipes/mistral/`; the Muse-Glimmer
    ```
 
 The defaults pin
-`littlecedar/hyperflare-inference@acc2dca502a86baaba1d8b0618c3fa0b49cacf47`
-(upstream v0.7.9 `1eb3ad45` plus the shared-filesystem checkpoint-source and
-AOT selector-handle preparation fixes). Both `build-flare-dsv41-weightless.sh`
-and `build-flare-dsv41-weightless-images.sh` accept `--flare-repo URL` and
-`--flare-ref REF`, and the top-level driver forwards them to the image builder.
-Steer a build at another ref with
-`--flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main`
-(the fork preparation fixes are not upstream yet).
+`flare-glp/pin.json` (`littlecedar/hyperflare-inference@1e4df717...`, upstream
+v0.7.10 `94820e10` plus the four rebased preparation commits). The serving
+image always builds from that pin; the lane scripts' `--flare-repo` and
+`--flare-ref` options affect only the model-specific preparation image.
 
 ## Structured recipe defaults
 
@@ -158,7 +157,7 @@ weightless recipe sets them explicitly):
 | `rendezvous_port` | `29800` | Rank-0 TCP rendezvous port |
 | `offline` / `prestaged` | `false` | Pass `--offline` / `--prestaged` to every rank |
 | `roce_switch_only` | `false` | Pass `--roce-switch-only` for switched CX7 fabrics |
-| `embedding_table_storage` / `embedding_table_cache_size` | unset / unset | Engram storage (`disk` or `ram`) and host RAM cache size (`disk` promotes complete `(layer, event)` tables in ascending layer order while they fit the budget; upstream v0.7.9 removed the separate `hybrid` selector) |
+| `embedding_table_storage` / `embedding_table_cache_size` | unset / unset | Engram storage (`disk` or `ram`) and host RAM cache size (`disk` promotes complete `(layer, event)` tables in ascending layer order while they fit the budget; upstream v0.7.10 keeps the `disk`/`ram` selectors) |
 | `embedding_table_resident_scales` / `embedding_table_workers` | unset / unset | Pin Engram scales in host RAM and set the disk worker count (`1`, `2`, `4`, or `8`) |
 | `no_advertise` | `true` with GLP | Keep rank-0 Flare out of discovery behind the proxy |
 | `served_model_name` | required with GLP | Primary unsteered model name |
@@ -169,6 +168,9 @@ weightless recipe sets them explicitly):
 | `max_body_bytes` | `134217728` | Proxy request body limit |
 | `proxy_startup_timeout` | `180s` | Maximum wait for upstream `/v1/models` steering verification |
 | `request_log` | `true` | Plain stderr request/completion logging into the serve log; `false` passes `--no-request-log` |
+| `allow_origin` | unset | Optional exact browser origin or list rendered as repeated `--allow-origin` flags on rank-0 Flare only |
+| `scheduler_policy` | unset | `balanced`, `throughput`, or (v0.7.10) `interactive`; passed on rank-0 Flare only |
+| `no_log_path` | `[/metrics, /health, /v1/models]` | Exact URL paths whose request and response log lines are suppressed; repeat `--no-log-path` for each entry |
 | `trust_store` / `publisher_keys` | unset | Flare trust files under the runtime cache (`/cache/runtime/flare/trust/`) |
 | `api_key_file` | unset (or `/cache/runtime/flare/run/api-key` when `FLARE_AUTH=1`) | Shared 0600 key for Flare and the proxy |
 

@@ -476,6 +476,7 @@ async fn start_test_stack(
         allow_override,
         max_body_bytes,
         true,
+        Vec::new(),
         TrustedProxies::default(),
     )
     .await
@@ -486,6 +487,7 @@ async fn start_test_stack_with(
     allow_override: bool,
     max_body_bytes: usize,
     request_log: bool,
+    no_log_path: Vec<String>,
     trusted_proxies: TrustedProxies,
 ) -> TestStack {
     let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -522,6 +524,7 @@ async fn start_test_stack_with(
             max_body_bytes,
             startup_api_key: mock.required_api_key.clone(),
             request_log,
+            no_log_path,
             trusted_proxies,
         })
         .unwrap()
@@ -1715,8 +1718,15 @@ async fn test_request_log_landing_completion_and_request_ids() {
 
     // Opt-out disables logging entirely.
     let mock_off = MockHelios::new(true, 4.0, None);
-    let stack_off =
-        start_test_stack_with(mock_off, true, 0, false, TrustedProxies::default()).await;
+    let stack_off = start_test_stack_with(
+        mock_off,
+        true,
+        0,
+        false,
+        Vec::new(),
+        TrustedProxies::default(),
+    )
+    .await;
     let (status, _, _) = post_json(
         &client,
         format!("{}/v1/chat/completions", stack_off.base_url()),
@@ -1728,10 +1738,108 @@ async fn test_request_log_landing_completion_and_request_ids() {
 }
 
 #[tokio::test]
+async fn test_request_log_no_log_path_defaults_and_custom_paths() {
+    let mock = MockHelios::new(true, 4.0, None);
+    let stack = start_test_stack_with(
+        Arc::clone(&mock),
+        true,
+        0,
+        true,
+        vec!["/metrics".into(), "/health".into(), "/v1/models".into()],
+        TrustedProxies::default(),
+    )
+    .await;
+    let client = http_client();
+    let base = stack.base_url();
+
+    for path in ["/metrics", "/health", "/v1/models"] {
+        let (status, _, _) = send_req(
+            &client,
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("{base}{path}?probe=1"))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    assert!(log_lines(&stack).is_empty(), "{:?}", log_lines(&stack));
+
+    let (status, _, _) = send_req(
+        &client,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("{base}/v1/model/info"))
+            .body(Full::new(Bytes::new()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let lines = log_lines(&stack);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].contains("\"GET /v1/model/info HTTP/1.1\""),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].contains("status=200 outcome=completed"),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_request_log_no_log_path_custom_path() {
+    let mock = MockHelios::new(true, 4.0, None);
+    let stack = start_test_stack_with(
+        Arc::clone(&mock),
+        true,
+        0,
+        true,
+        vec!["/v1/model/info".into()],
+        TrustedProxies::default(),
+    )
+    .await;
+    let client = http_client();
+    let base = stack.base_url();
+
+    let (status, _, _) = send_req(
+        &client,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("{base}/v1/model/info?probe=1"))
+            .body(Full::new(Bytes::new()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(log_lines(&stack).is_empty(), "{:?}", log_lines(&stack));
+
+    let (status, _, _) = send_req(
+        &client,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("{base}/health"))
+            .body(Full::new(Bytes::new()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(log_lines(&stack).len(), 2);
+}
+
+#[tokio::test]
 async fn test_request_log_direct_peer_and_forwarding_precedence() {
     let mock = MockHelios::new(true, 4.0, None);
-    let untrusted =
-        start_test_stack_with(Arc::clone(&mock), true, 0, true, TrustedProxies::default()).await;
+    let untrusted = start_test_stack_with(
+        Arc::clone(&mock),
+        true,
+        0,
+        true,
+        Vec::new(),
+        TrustedProxies::default(),
+    )
+    .await;
     let client = http_client();
     let (status, _, _) = send_get_with_headers(
         &client,
@@ -1763,6 +1871,7 @@ async fn test_request_log_direct_peer_and_forwarding_precedence() {
         true,
         0,
         true,
+        Vec::new(),
         parse_trusted_proxies("127.0.0.1,198.51.100.0/24").unwrap(),
     )
     .await;
