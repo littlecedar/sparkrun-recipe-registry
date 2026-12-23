@@ -473,14 +473,14 @@ of a `command:` shell wrapper.
 Both mods run as pre-exec hooks on every rank and fail closed on a
 container-overlay `/cache/runtime`.
 
-- **[`mods/flare-glp-launcher`](mods/flare-glp-launcher/README.md)** (`run.sh`)
+- **[`mods/flare-glp-launcher`](../../mods/flare-glp-launcher/README.md)** (`run.sh`)
   checks that `/cache/runtime` is a different filesystem from `/`, requires
   `FLARE_NODE_RANK`, creates and reowns
   `/cache/runtime/flare/{cores,logs,run,trust,prefix-cache}`, rotates its log,
   and generates a 48-hex-character `0600` API key from 24 random bytes at
   `/cache/runtime/flare/run/api-key` when `FLARE_AUTH=1`. With `FLARE_AUTH=0`
   the launch is keyless behind the fleet proxy.
-- **[`mods/glp-vector-stage`](mods/glp-vector-stage/README.md)** (`run.sh`) is
+- **[`mods/glp-vector-stage`](../../mods/glp-vector-stage/README.md)** (`run.sh`) is
   shared by the weightless arms. The recipe's `env:` overrides its defaults to
   the 1214 vector (`GLP_REPO`, `GLP_REVISION`, `GLP_FILE`, `GLP_SHA256`). It
   resolves the file in the configured hub cache under the pinned snapshot
@@ -728,7 +728,7 @@ names are labels.
 | Hyperflare-recipes upstream | `local-inference-lab/hyperflare-recipes`, base `ba5776820a0dca643d7e05670f39bd5b9db4b3a6` | Baseline recipes tree | Apache-2.0; `hyperflare_recipes` source |
 | Hyperflare-recipes fork | `littlecedar/hyperflare-recipes`, branch `feature/glp-steering-deepseek`, commit `f6d786809b1946fd46e8b32193ffb2a7a96b75a2` (2026-12-17) | Built into the local preparation image only | Four commits ahead of base; Apache-2.0; see [Hyperflare-recipes fork](#hyperflare-recipes-fork) |
 | Base model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214`, revision `1589ebaad349c28fa53ee02584ff0b48c1728522` | Source weights for export; also top-level runtime-cache identity selector in the recipe | HF API on 2026-12-21: sha matches revision, `gated: false`, `license:mit`, created 2026-12-12, last modified 2026-12-14; recipe metadata: 552B, mxfp4, 1M context |
-| GLP steering vector | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40`, revision `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`, file `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` | SHA-256 `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633`; HF tree API size 617,664 bytes | HF API on 2026-12-21: sha matches, `gated: auto`, `license:mit`, `base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214`, tags include `weightless`, `control-vector`, `refusal-ablation`; recipe and runbook record GLP-L40 spec-v3, layers 1-30, alpha 1.0. HF repo README returned 401 anonymously, so card text was not re-read for this document. Loader contract is in `hyperflare-recipes` commit `3503c449`; staging and digest verification are in [`mods/glp-vector-stage`](mods/glp-vector-stage/README.md) and the export/publish scripts. |
+| GLP steering vector | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40`, revision `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`, file `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` | SHA-256 `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633`; HF tree API size 617,664 bytes | HF API on 2026-12-21: sha matches, `gated: auto`, `license:mit`, `base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214`, tags include `weightless`, `control-vector`, `refusal-ablation`; recipe and runbook record GLP-L40 spec-v3, layers 1-30, alpha 1.0. HF repo README returned 401 anonymously, so card text was not re-read for this document. Loader contract is in `hyperflare-recipes` commit `3503c449`; staging and digest verification are in [`mods/glp-vector-stage`](../../mods/glp-vector-stage/README.md) and the export/publish scripts. |
 | Published serving core | `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless`, revision `94496e4adea3256a4b9f873fb67c5539b202fe20` | Prepared TP=4 GLP core; tree includes `model.safetensors`, `weights/tp4/rank-0..3`, `deployments/gb10-tp4-cluster/`, `README.md` | HF API on 2026-12-21: sha matches, `gated: auto`, `license:mit`, `base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214`, tags include `flare`, `helios`, `gb10`, `sm121`, `glp-steering`; created 2026-12-17, last modified 2026-12-18. Publisher profile in recipe and runbook; trust generated from `flare_glp.source` at serve boot. |
 | Serving image | `Dockerfile.flare-dsv41-weightless`; local build tag `littlecedar-flare:dsv41-weightless-acc2dca5-request-logging` | `ghcr.io/littlecedar/littlecedar-flare@sha256:c5fd4f03f1427f5df1bf3fffed663c0591b77ae18474417246c5a30db1aa84fd` | Built and pushed on node 35 on 2026-12-22; GHCR manifest/config read anonymously on 2026-12-22: single `linux/arm64` image, config digest `sha256:4103b67e9dc9f8827cc9ed0b6b9bf802bf95cc6911a77a6c2c904f380a4e321f`, labels: source `https://github.com/littlecedar/sparkrun-recipe-registry`, description pinning Flare `acc2dca5...` plus the request-logging proxy, licenses `Apache-2.0 AND AGPL-3.0-or-later`. Built with Rust 1.94.1; contains `flare` and `flare-glp-proxy`, no core/checkpoint/GLP file. |
 | Model-alias proxy | [`recipes/ds4/flare-glp-proxy`](flare-glp-proxy/) (Rust crate, `AGPL-3.0-or-later`) | Compiled into the serving image as `/usr/local/bin/flare-glp-proxy` | Introduced in commit `22971bb7`; Chat thinking alias normalization in commit `ebaef64b`; plain request/response serve-log lines added in commit `18f0aace`; the final request-logging image repin after the CodeQL logging fix states the image carries that build. The image label records the Flare commit but not a proxy source commit; the proxy-commit association comes from the commit message rather than an image label. |
@@ -839,10 +839,10 @@ Not independently verified here (open items):
   [`flare-glp-proxy/src/request_log.rs`](flare-glp-proxy/src/request_log.rs),
   [`flare-glp-proxy/src/ws.rs`](flare-glp-proxy/src/ws.rs)
 - Mods:
-  [`mods/flare-glp-launcher/README.md`](mods/flare-glp-launcher/README.md),
-  [`mods/flare-glp-launcher/run.sh`](mods/flare-glp-launcher/run.sh),
-  [`mods/glp-vector-stage/README.md`](mods/glp-vector-stage/README.md),
-  [`mods/glp-vector-stage/run.sh`](mods/glp-vector-stage/run.sh)
+  [`mods/flare-glp-launcher/README.md`](../../mods/flare-glp-launcher/README.md),
+  [`mods/flare-glp-launcher/run.sh`](../../mods/flare-glp-launcher/run.sh),
+  [`mods/glp-vector-stage/README.md`](../../mods/glp-vector-stage/README.md),
+  [`mods/glp-vector-stage/run.sh`](../../mods/glp-vector-stage/run.sh)
 - Images and scripts:
   [`Dockerfile.flare-dsv41-weightless`](Dockerfile.flare-dsv41-weightless),
   [`Dockerfile.flare-dsv41-weightless-prepare`](Dockerfile.flare-dsv41-weightless-prepare),

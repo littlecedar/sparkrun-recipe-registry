@@ -19,12 +19,16 @@ mount owner is inferred from `stat`), `log`/`log_var`/`log_cmd`, and log rotatio
 | `mod-template` | Authoritative hand-copy mod harness; not a runnable mod | no shipped recipe |
 | `drop-caches` | Fail-closed HOST page-cache drop from a privileged mod | no shipped recipe (four lanes list eugr's inert copy) |
 | `pip-install-fastsafetensors` | `pip install fastsafetensors` into the image | cybersec (4), ornith (2), qwen3 (1) |
+| `flare-glp-launcher` | Stage Flare runtime directories, launch metadata, and optional API key | ds4 (2), mistral (1) |
+| `glp-vector-stage` | Stage and verify the pinned GLP steering vector | ds4 (4), mistral (1) |
 
 ## Contents
 
 - [mod-template](#mod-template)
 - [drop-caches](#drop-caches)
 - [pip-install-fastsafetensors](#pip-install-fastsafetensors)
+- [flare-glp-launcher](#flare-glp-launcher)
+- [glp-vector-stage](#glp-vector-stage)
 - [Unmounted mods](#unmounted-mods)
 
 ## mod-template
@@ -71,9 +75,28 @@ only if you set `load_format=fastsafetensors`. The `reown` in this mod, and the 
 2026-12-21; no shipped recipe mounts it) — which had to be listed **after** this one, since mods
 resolve into sequential `pre_exec` entries.
 
+## flare-glp-launcher
+
+Stages the persistent container filesystem for the `flare-glp` runtime plugin:
+it verifies `/cache/runtime` is Sparkrun's runtime-cache bind mount, creates
+`/cache/runtime/flare/{cores,logs,run,trust,prefix-cache}`, generates the shared
+`0600` API key when `FLARE_AUTH=1`, and reowns the tree to the runtime-cache
+owner. Used by the ds4 and mistral GLP weightless arms. Full contract and the
+structured recipe-default table: [`flare-glp-launcher/README.md`](flare-glp-launcher/README.md).
+
+## glp-vector-stage
+
+Stages and verifies the GLP steering vector on every node: it resolves the GGUF
+in the configured Hugging Face cache from the recipe's `GLP_REPO`,
+`GLP_REVISION`, `GLP_FILE`, and `GLP_SHA256`, fails closed on a missing or
+mismatched file, copies it atomically to `/cache/runtime/glp/vector.gguf`, and
+logs the digest and size. It never downloads. Used by the ds4 and mistral
+weightless arms; recipe env pins select the DeepSeek-V4.1 or NemoChonk-Nano
+vector. Full contract: [`glp-vector-stage/README.md`](glp-vector-stage/README.md).
+
 ## Unmounted mods
 
-Four live mods in this registry are mounted by **no shipped recipe**, plus archived provenance copies
+Three live mods in this registry are mounted by **no shipped recipe**, plus archived provenance copies
 (their dispositions are recorded here so they are not lost to grep).
 
 - **`drop-caches` (top-level, shared).** The fail-closed replacement for `@eugr/mods/drop-caches`. No
@@ -100,11 +123,14 @@ Four live mods in this registry are mounted by **no shipped recipe**, plus archi
   `recipes/qwen4/mods/fix-sglang-radix-chunked-insert/README.md`; `attic/qwen4/AGENTS.md` (records the
   stream as closed with anchors re-verified).
 
-- **`vllm-mimo-diffkv-forward-diag`** (`recipes/explore/mods/vllm-mimo-diffkv-forward-diag`). Read-only
-  instrumentation for the open zero-attention defect on `recipes/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml`:
+- **`vllm-mimo-diffkv-forward-diag`** (`attic/explore/mods/vllm-mimo-diffkv-forward-diag`). Read-only
+  instrumentation for the open zero-attention defect on the MiMo-V2.6-Flash-RL trial:
   patches `TritonAttentionDiffKVImpl.forward` to log bounded activation evidence and changes no kernel
-  arithmetic; drop it once the cause is fixed. Source:
-  `recipes/explore/mods/vllm-mimo-diffkv-forward-diag/README.md`.
+  arithmetic. **Archived 2026-12-22** with its only recipe user (`attic/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml`),
+  together with the trial's other three lane-local mods (`attic/explore/mods/vllm-fused-qkv-per-shard-scale/`,
+  `vllm-mimo-diffkv-segment-guard/`, `vllm-mimo-content-probe/`). Source:
+  `attic/explore/mods/vllm-mimo-diffkv-forward-diag/README.md`;
+  `attic/explore/ARMS-MANIFEST.md`.
 
 - **`skip-labquant-vision-tower`** (`attic/qwen4/mods/skip-labquant-vision-tower`). Set
   `language_model_only: true` in the patched `config.json` so SGLang can load the old labquant export

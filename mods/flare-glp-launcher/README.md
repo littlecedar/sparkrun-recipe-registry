@@ -1,8 +1,9 @@
 # `flare-glp-launcher`
 
-Lane-local **staging mod** for serving DeepSeek-V4.1-Flash-1214 on 4x DGX Spark
-(GB10, SM121) using the stock Hyperflare Rust runtime (`flare`) behind the Rust
-model-alias proxy (`flare-glp-proxy`).
+Shared **staging mod** for serving Hyperflare GLP-steered ("weightless") arms on
+DGX Spark (GB10, SM121) using the stock Hyperflare Rust runtime (`flare`) behind
+the Rust model-alias proxy (`flare-glp-proxy`): DeepSeek-V4.1-Flash-1214 TP=4
+(`recipes/ds4/`) and Mistral 5 NemoChonk-Nano TP=1 (`recipes/mistral/`).
 
 The runtime process model lives in the registry's `flare-glp` sparkrun plugin
 (`plugins/flare_glp_runtime.py`). The plugin generates the structured Flare and
@@ -20,9 +21,11 @@ only prepares the persistent container filesystem and optional API key:
 - reowns the tree to the runtime-cache mount owner.
 
 The `flare` image is built with the pinned Hyperflare source and
-`flare-glp-proxy` (`recipes/ds4/Dockerfile.flare-dsv41-weightless`). See
+`flare-glp-proxy` (`recipes/ds4/Dockerfile.flare-dsv41-weightless` for TP=4
+DeepSeek-V4.1 and `recipes/mistral/Dockerfile.flare-mistral-weightless` for
+TP=1 Mistral 5). See
 [the Flare weightless runbook](https://github.com/littlecedar/hyperflare-inference/blob/main/docs/flare-dsv41-weightless.md) and
-[the plugin install guide](../../FLARE-GLP-PLUGIN-INSTALL.md).
+[the plugin install guide](../../recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md).
 
 ## Architecture
 
@@ -75,9 +78,10 @@ The `flare` image is built with the pinned Hyperflare source and
   otherwise the flag is omitted and the proxy assumes direct requests, with
   untrusted forwarding headers still logged sanitized for discrepancy checks.
 
-## Build, export, publish, and verify scripts (`recipes/ds4/`)
+## Build, export, publish, and verify scripts
 
-All cluster build and qualification scripts for this lane live in `recipes/ds4/`:
+The DeepSeek-V4.1-Flash TP=4 scripts live in `recipes/ds4/`; the Mistral 5
+NemoChonk-Nano TP=1 equivalents live in `recipes/mistral/`:
 
 | Script / Dockerfile | Purpose |
 |---|---|
@@ -87,7 +91,12 @@ All cluster build and qualification scripts for this lane live in `recipes/ds4/`
 | `export-flare-dsv41-weightless-core.sh` | Runs preflight on 4 Sparks, verifies `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` (SHA-256 `8361f1d1...b633`) from the configured HF cache, seeds the shared `0600` `agent.token` and development trust files, runs concurrent 4-rank `ignition export` / `ignition join` (`sparkarena` GB10 TP=4 profile), verifies all 4 ranks with `flare inspect --json`, and optionally stages a local development core copy into `sparkrun`'s model-keyed host runtime cache (`~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077/flare/{core,trust}`, legacy path; use `--no-stage` for published-source serving). |
 | `publish-flare-dsv41-weightless-hf.sh` | Runs interactive `ignition keygen` (optional) and `ignition sign` on rank 0, writes root `publisher.json` and a model-card `README.md`, verifies all 4 ranks offline with `flare inspect`, pushes the core to Hugging Face via resumable `HfApi.upload_large_folder` (`HF_XET_HIGH_PERFORMANCE=1`), and optionally re-stages the signed core into the local runtime cache (`--stage-hosts`; legacy local-copy path, not published-source serving). |
 | `verify-flare-dsv41-weightless.sh` | Zero-dependency Python 3 verifier testing `GET /v1/models`, `GET /v1/models/{model}`, `POST /tokenize`, non-streaming + SSE `POST /v1/chat/completions`, `POST /v1/responses` (including explicit `core_parameters.steering_scale` override), and RFC 6455 WebSocket `GET /v1/responses` on both model names. |
-| `build-flare-dsv41-weightless.sh` | Top-level cluster runner chaining image build/distribution, 4-rank TP=4 export (with optional legacy local staging), and optional Hugging Face signing + upload. |
+| `build-flare-dsv41-weightless.sh` | Top-level cluster runner chaining image build/distribution, 4-rank TP=4 export (with optional legacy local staging), and optional Hugging Face signing + upload |
+| `recipes/mistral/Dockerfile.flare-mistral-weightless` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@1eb3ad4557466162a463270542217440d2ac24da`, v0.7.9) and `flare-glp-proxy` for arm64 GB10; build context is `recipes/` and reuses `ds4/flare-glp-proxy/`. |
+| `recipes/mistral/Dockerfile.flare-mistral-weightless-prepare` | arm64 GB10 Ignition preparation and signing image for Mistral 5 NemoChonk Nano (`ignition` + `littlecedar/hyperflare-recipes` GLP v3 read hook + `flare` + `huggingface-hub`). |
+| `recipes/mistral/build-flare-mistral-weightless-images.sh` | Builds the Mistral 5 serving and preparation images on an arm64 DGX Spark and verifies the core_parameters and Mistral 5 GLP v3 build gates. |
+| `recipes/mistral/export-flare-mistral-weightless-core.sh` | Verifies the pinned NemoChonk read-rank3 GLP GGUF, runs TP=1 `ignition export` with the `mistral5` recipe alias and `--glp-steering`, verifies world=1 and `steering_scale` [0.0,1.0] default 0.0 with `flare inspect`, records `latest-export.env`, and stages the core into Sparkrun's runtime cache. |
+| `recipes/mistral/publish-flare-mistral-weightless-hf.sh` | Promotes the exported TP=1 core with interactive `ignition sign` (Little Cedar profile), writes root `publisher.json` and model card, verifies rank 0, and uploads to Hugging Face. |
 
 ### Cluster run sequence (run on rank 0 GB10 Spark)
 
@@ -132,7 +141,8 @@ weightless recipe sets them explicitly):
 | Key | Default | Meaning |
 |---|---|---|
 | `package_path` | required without `flare_glp.source` | Explicit absolute core primary path for legacy direct-package recipes; recipes with `flare_glp.source` reject it and resolve the materialized core path from the configured HF cache |
-| `tensor_parallel` | `1` | Total ranks; one Flare process per distinct host |
+| `deployment` | unset | Optional Flare deployment ID passed as `--deployment` to every rank |
+| `tensor_parallel` | `1` | Total ranks; passed as `--tensor-parallel` to every rank, one Flare process per distinct host |
 | `port` | `8000` | External proxy listen port |
 | `host` | `0.0.0.0` | External proxy listen host |
 | `internal_host` / `internal_port` | `127.0.0.1` / `18000` | Rank-0 Flare loopback listener behind the proxy |
