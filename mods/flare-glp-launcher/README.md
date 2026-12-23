@@ -102,8 +102,10 @@ NemoChonk-Nano TP=1 equivalents live in `recipes/mistral/`; the Muse-Glimmer
 | `recipes/mistral/publish-flare-mistral-weightless-hf.sh` | Promotes the exported TP=1 core with interactive `ignition sign` (Little Cedar profile), writes root `publisher.json` and model card, verifies rank 0, and uploads to Hugging Face. |
 | `recipes/muse/Dockerfile.flare-muse-glimmer` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@1eb3ad4557466162a463270542217440d2ac24da`, v0.7.9) and `flare-glp-proxy` for arm64 GB10; build context is `recipes/ds4` and reuses `flare-glp-proxy/`. |
 | `recipes/muse/Dockerfile.flare-muse-glimmer-prepare` | arm64 GB10 Ignition preparation and signing image for Muse-Glimmer 1.5 30B NVFP4 (`ignition` + `littlecedar/hyperflare-recipes` GLP v3 post-layer residual hook + `flare` + `huggingface-hub`). |
+| `recipes/muse/build-flare-muse-glimmer-images.sh` | Builds the Muse-Glimmer 1.5 serving and preparation images on an arm64 DGX Spark and verifies the GLP v3 post-layer residual hook and Muse build gates. |
 | `recipes/muse/export-flare-muse-glimmer-core.sh` | Verifies the pinned Muse GLP v3 GGUF (SHA-256 `b9a5a0cb...dbdb26`), runs TP=1 `ignition export` with `--steering-sidecar`, verifies signature, rank 0 and single-host topology with `flare inspect`, records `latest-export.env`, and optionally stages the development core into Sparkrun's runtime cache. |
 | `recipes/muse/publish-flare-muse-glimmer-hf.sh` | Promotes the exported TP=1 core with interactive `ignition sign` (Little Cedar profile), writes root `publisher.json` and model card, verifies rank 0, and uploads to Hugging Face. |
+| `recipes/muse/verify-flare-muse-glimmer.sh` | Zero-dependency Python 3 verifier testing `GET /v1/models`, `GET /v1/models/{model}`, `POST /tokenize`, non-streaming and SSE `POST /v1/chat/completions`, `POST /v1/responses` (including an explicit `core_parameters.steering_scale` override), and RFC 6455 WebSocket `GET /v1/responses` on both Muse model names. |
 
 ### Cluster run sequence (run on rank 0 GB10 Spark)
 
