@@ -12,12 +12,19 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+from pathlib import Path
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 from autofactory import gates
 from autofactory.db import FactoryDB
+from autofactory.recipe_index import (
+    capability_of_candidate,
+    checkpoints_in_text,
+    normalize_runtime,
+)
 from autofactory.models import (
     AssetAcquisitionError,
     ConflictError,
@@ -107,27 +114,234 @@ def download_key(model_repo: str, model_revision: str) -> str:
     return f"download:{repo}@{revision}"
 
 
-def build_key(consumer_id: str, requirement: Mapping[str, Any] | str) -> str:
-    """Consumer-bound key: sha256 of the canonical BuildSpec or image ref."""
+def build_requirement_identity(
+    requirement: Mapping[str, Any] | str, *, repo_dir: Path | None = None
+) -> dict[str, Any]:
+    """Content identity for one build/pull requirement, independent of consumer.
+
+    The base digest is the canonical BuildSpec (the legacy consumer-prefixed key
+    suffix). When the Dockerfile exists in the checkout, its content hash is
+    folded into the full digest so a changed Dockerfile is a new requirement;
+    the base digest stays available for matching legacy cards.
+    """
     from autofactory.containerbuild import BuildSpec
 
     if isinstance(requirement, str):
         canonical = requirement.strip()
+        spec = None
+        dockerfile = ""
+        recipe_path = ""
     else:
         try:
             spec = BuildSpec.from_requirement(requirement)
             canonical = json.dumps(
-                dataclasses.asdict(spec), sort_keys=True, separators=(",", ":"), default=str
+                dataclasses.asdict(spec),
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
             )
+            dockerfile = spec.dockerfile
+            recipe_path = spec.recipe_path
         except Exception:
             payload = {
                 str(k): v
                 for k, v in requirement.items()
                 if str(k) not in {"summary", "kind"}
             }
-            canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-    return f"build:{consumer_id}:{digest}"
+            canonical = json.dumps(
+                payload, sort_keys=True, separators=(",", ":"), default=str
+            )
+            spec = None
+            dockerfile = str(requirement.get("dockerfile") or "").strip()
+            recipe_path = str(requirement.get("recipe_path") or "").strip()
+    base_digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    dockerfile_sha256 = ""
+    if isinstance(requirement, Mapping):
+        dockerfile_sha256 = str(requirement.get("dockerfile_sha256") or "").strip()
+    if not dockerfile_sha256 and repo_dir is not None and dockerfile:
+        path = Path(repo_dir) / dockerfile
+        try:
+            if path.is_file():
+                dockerfile_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            dockerfile_sha256 = ""
+    digest = (
+        hashlib.sha256(f"{canonical}\n{dockerfile_sha256}".encode("utf-8")).hexdigest()
+        if dockerfile_sha256
+        else base_digest
+    )
+    return {
+        "key": f"build:{digest}",
+        "digest": digest,
+        "base_digest": base_digest,
+        "dockerfile_sha256": dockerfile_sha256,
+        "recipe_path": recipe_path,
+        "spec": spec,
+    }
+
+
+def build_key(
+    requirement: Mapping[str, Any] | str, *, repo_dir: Path | None = None
+) -> str:
+    """The canonical content-addressed key for a build requirement."""
+    return str(build_requirement_identity(requirement, repo_dir=repo_dir)["key"])
+
+
+def _requirement_text(requirement: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    for key, value in requirement.items():
+        name = str(key)
+        if name in {"kind", "summary"}:
+            continue
+        if isinstance(value, Mapping):
+            for inner_key, inner_value in value.items():
+                parts.append(f"{inner_key}={inner_value}")
+        elif isinstance(value, (list, tuple)):
+            parts.extend(str(entry) for entry in value)
+        else:
+            parts.append(f"{name}={value}")
+    return " ".join(parts)
+
+
+def _runtime_hint(text: str) -> str:
+    low = str(text or "").lower()
+    for token in ("vllm", "sglang", "aneda", "llamacpp", "llama.cpp", "flare-glp", "trtllm"):
+        if re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", low):
+            return normalize_runtime(token)
+    return ""
+
+
+def _glp_labels(text: str) -> set[str]:
+    labels: set[str] = set()
+    for match in re.finditer(r"(?i)\bglp[-_\s]?(?:l)?(\d+)\b", str(text or "")):
+        labels.add(f"glp-{match.group(1)}")
+    for match in re.finditer(r"(?i)\bglp[-_\s]?v(\d+(?:\.\d+)?)\b", str(text or "")):
+        labels.add(f"glp-v{match.group(1)}")
+    return labels
+
+
+def validate_build_requirement(
+    requirement: Mapping[str, Any],
+    consumer: Item,
+    *,
+    repo_dir: Path | None = None,
+) -> Any:
+    """Validate one executable build requirement against its consumer card.
+
+    Checks syntax via ``BuildSpec.from_requirement``, recipe_path existence
+    (unless explicitly declared new), and model checkpoint, GLP vector and
+    runtime consistency between the consumer's identity and the fit payload.
+    """
+    from autofactory.containerbuild import BuildSpec, ContainerBuildError
+
+    spec = BuildSpec.from_requirement(requirement)
+    recipe_path = spec.recipe_path
+    if not recipe_path:
+        raise ContainerBuildError(
+            "build requirement needs recipe_path naming the arm it pins"
+        )
+    new_declared = any(
+        bool(requirement.get(key))
+        for key in (
+            "new_recipe",
+            "declare_new_recipe",
+            "recipe_is_new",
+            "recipe_path_new",
+        )
+    )
+    if repo_dir is not None and not new_declared:
+        candidate_path = Path(repo_dir) / recipe_path
+        if not candidate_path.is_file():
+            raise ContainerBuildError(
+                f"recipe_path {recipe_path!r} does not exist in the checkout; "
+                "fix the path or declare new_recipe: true"
+            )
+    req_text = _requirement_text(requirement)
+    consumer_spec = consumer.spec if isinstance(consumer.spec, dict) else {}
+    consumer_dict: dict[str, Any] = {
+        "title": consumer.title,
+        "model_repo": consumer.model_repo,
+        "model_revision": consumer.model_revision,
+        "runtime_name": consumer.runtime_name,
+        "quantization": str(consumer_spec.get("quantization") or ""),
+        "source_urls": list(consumer_spec.get("source_urls") or []),
+        "existing_recipe": str(consumer_spec.get("existing_recipe") or ""),
+        "why_not_duplicate": str(consumer_spec.get("why_not_duplicate") or ""),
+        "rationale": str(consumer_spec.get("rationale") or ""),
+    }
+    consumer_cap = capability_of_candidate(consumer_dict)
+    consumer_text = " ".join(
+        str(consumer_dict.get(key) or "")
+        for key in ("title", "model_repo", "rationale")
+    )
+    consumer_urls = " ".join(str(url) for url in consumer_dict.get("source_urls") or [])
+    consumer_checkpoints = checkpoints_in_text(consumer_text + " " + consumer_urls)
+    req_checkpoints = checkpoints_in_text(req_text)
+    recipe_checkpoints = checkpoints_in_text(recipe_path)
+    if consumer_checkpoints and req_checkpoints and not (
+        consumer_checkpoints & req_checkpoints
+    ):
+        raise ContainerBuildError(
+            "build requirement checkpoint mismatch: consumer names "
+            f"{', '.join(sorted(consumer_checkpoints))} but requirement names "
+            f"{', '.join(sorted(req_checkpoints))}"
+        )
+    for key, value in requirement.get("build_args", {}).items() if isinstance(requirement.get("build_args"), Mapping) else []:
+        name = str(key).upper()
+        if name in {"MODEL_NAME", "MODEL", "MODEL_REPO", "MODEL_ID", "HF_REPO", "MODEL_PATH"}:
+            arg_text = str(value or "")
+            arg_checkpoints = checkpoints_in_text(arg_text)
+            if consumer_checkpoints and not arg_checkpoints:
+                raise ContainerBuildError(
+                    f"build arg {key}={arg_text!r} names no checkpoint while the "
+                    f"consumer names {', '.join(sorted(consumer_checkpoints))}"
+                )
+            if (
+                consumer_checkpoints
+                and arg_checkpoints
+                and not (consumer_checkpoints & arg_checkpoints)
+            ):
+                raise ContainerBuildError(
+                    f"build arg {key}={arg_text!r} checkpoint "
+                    f"{', '.join(sorted(arg_checkpoints))} contradicts consumer "
+                    f"{', '.join(sorted(consumer_checkpoints))}"
+                )
+            if recipe_checkpoints and not arg_checkpoints:
+                raise ContainerBuildError(
+                    f"build arg {key}={arg_text!r} names no checkpoint while "
+                    f"recipe_path {recipe_path!r} names "
+                    f"{', '.join(sorted(recipe_checkpoints))}"
+                )
+            if (
+                recipe_checkpoints
+                and arg_checkpoints
+                and not (recipe_checkpoints & arg_checkpoints)
+            ):
+                raise ContainerBuildError(
+                    f"build arg {key}={arg_text!r} checkpoint "
+                    f"{', '.join(sorted(arg_checkpoints))} contradicts recipe_path "
+                    f"{', '.join(sorted(recipe_checkpoints))}"
+                )
+    consumer_label = consumer_cap.vector_label
+    req_labels = _glp_labels(req_text)
+    if consumer_label and req_labels and consumer_label not in req_labels:
+        raise ContainerBuildError(
+            f"build requirement vector {', '.join(sorted(req_labels))} contradicts "
+            f"consumer vector {consumer_label}"
+        )
+    consumer_runtime = normalize_runtime(
+        str(consumer.runtime_name or "")
+        or str(consumer_spec.get("runtime") or "")
+    )
+    req_runtime = normalize_runtime(
+        str(requirement.get("runtime") or "") or _runtime_hint(req_text)
+    )
+    if consumer_runtime and req_runtime and consumer_runtime != req_runtime:
+        raise ContainerBuildError(
+            f"build requirement runtime {req_runtime} contradicts consumer runtime "
+            f"{consumer_runtime}"
+        )
+    return spec
 
 
 def missing_asset_from_preflight(exec_res: Any) -> bool:
@@ -144,7 +358,9 @@ def missing_asset_from_preflight(exec_res: Any) -> bool:
     )
 
 
-def build_requirements_for_asset(info: Any, item: Item) -> list[dict[str, Any]]:
+def build_requirements_for_asset(
+    info: Any, item: Item, *, repo_dir: Path | None = None
+) -> list[dict[str, Any]]:
     """Structured ``kind: build`` requirements carried by a checker result or fit."""
     from autofactory.containerbuild import ContainerBuildError
 
@@ -161,18 +377,26 @@ def build_requirements_for_asset(info: Any, item: Item) -> list[dict[str, Any]]:
                 and str(entry.get("kind") or "").strip().lower() == "build"
             ]
             if found:
+                for entry in found:
+                    entry.setdefault("kind", "build")
+                    validate_build_requirement(entry, item, repo_dir=repo_dir)
                 return found
     fit = item.fit if isinstance(item.fit, dict) else {}
     for key in ("container_build", "container_builds"):
         value = fit.get(key)
         if isinstance(value, dict):
-            return [{**value, "kind": "build"}]
+            entry = {**value, "kind": "build"}
+            validate_build_requirement(entry, item, repo_dir=repo_dir)
+            return [entry]
         if isinstance(value, list) and value:
-            return [
+            entries = [
                 {**entry, "kind": "build"}
                 for entry in value
                 if isinstance(entry, dict)
             ]
+            for entry in entries:
+                validate_build_requirement(entry, item, repo_dir=repo_dir)
+            return entries
     raise ContainerBuildError(
         "the fit assessment marked this item as needing a container build but no "
         "structured requirement exists; record container_build={package, dockerfile, "
@@ -393,6 +617,7 @@ def ensure_asset_for_consumer(
     extra_spec: dict[str, Any] | None = None,
     priority_tier: int = 1,
     actor: str = "system",
+    repo_dir: Path | None = None,
 ) -> AssetEnsureResult:
     """Find or open the live asset card for this consumer's need and link it.
 
@@ -401,6 +626,7 @@ def ensure_asset_for_consumer(
     """
     clean_kind = str(kind or "").strip().lower()
     reqs = [dict(entry) for entry in (requirements or []) if isinstance(entry, Mapping)]
+    build_identity: dict[str, Any] = {}
     if clean_kind == "download":
         key = download_key(model_repo, model_revision)
         title = f"Download checkpoint {normalize_model_repo(model_repo)}@{str(model_revision).strip()}"[:300]
@@ -418,8 +644,10 @@ def ensure_asset_for_consumer(
         for entry in reqs:
             if not str(entry.get("kind") or "").strip():
                 entry["kind"] = "build"
-        key = build_key(consumer.id, reqs[0])
-        title = f"Build container image for {consumer.title}"[:300]
+        spec = validate_build_requirement(reqs[0], consumer, repo_dir=repo_dir)
+        build_identity = build_requirement_identity(reqs[0], repo_dir=repo_dir)
+        key = str(build_identity["key"])
+        title = f"Build container image {spec.ref}"[:300]
     else:
         raise ValueError(f"unsupported asset kind {kind!r}")
 
@@ -432,6 +660,16 @@ def ensure_asset_for_consumer(
         "snapshot_path": str(snapshot_path or "").strip(),
         "consumer_item_id": consumer.id,
     }
+    if build_identity:
+        asset_block.update(
+            {
+                "requirement_key": build_identity["key"],
+                "requirement_digest": build_identity["digest"],
+                "requirement_digest_base": build_identity["base_digest"],
+            }
+        )
+        if build_identity.get("dockerfile_sha256"):
+            asset_block["dockerfile_sha256"] = build_identity["dockerfile_sha256"]
     if clean_kind == "download":
         consumer_fit = consumer.fit if isinstance(consumer.fit, dict) else {}
         checkpoint = (
@@ -448,7 +686,14 @@ def ensure_asset_for_consumer(
     if isinstance(extra.get("asset"), dict):
         asset_block.update(extra.pop("asset"))
 
-    latest = db.find_latest_asset_item(key)
+    lookup_digests: set[str] = set()
+    legacy_digests: set[str] = set()
+    if build_identity:
+        lookup_digests = {str(build_identity.get("digest") or "")} - {""}
+        legacy_digests = {str(build_identity.get("base_digest") or "")} - {""}
+    latest = db.find_latest_asset_for_requirement(
+        keys={key}, digests=lookup_digests, legacy_digests=legacy_digests
+    ) or db.find_latest_asset_item(key)
     if latest is not None and latest.stage is Stage.RETIRED:
         rejection = _rejection_gate(db, latest)
         if rejection is not None:
@@ -487,6 +732,9 @@ def ensure_asset_for_consumer(
         model_revision=asset_block["model_revision"],
         priority_tier=priority_tier,
         actor=actor,
+        requirement_key=str(build_identity.get("key") or ""),
+        requirement_digest=str(build_identity.get("digest") or ""),
+        requirement_digest_base=str(build_identity.get("base_digest") or ""),
     )
     asset = _absorb_legacy_gates(db, consumer, asset, actor=actor)
     return AssetEnsureResult(asset=db.get_item(asset.id) or asset, created=created)

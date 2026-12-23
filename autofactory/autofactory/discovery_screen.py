@@ -29,8 +29,16 @@ from autofactory.models import Item, ItemSource, TERMINAL_STAGES, http_urls
 from autofactory.recipe_census import normalize_variant
 from autofactory.recipe_index import (
     RecipeArm,
+    capability_of_arm,
+    capability_of_candidate,
+    capabilities_overlap,
+    checkpoint_token,
+    checkpoints_in_text,
+    is_feature_candidate,
     match_candidate,
     normalize_family,
+    normalize_quant,
+    normalize_runtime,
     scan_recipe_arms,
     size_token,
     strip_org,
@@ -155,22 +163,47 @@ def _identities(*values: str) -> set[str]:
     return keys
 
 
+def _url_keys(urls: Any) -> set[str]:
+    """Every source URL's raw lowercase key and any HF repo path it names."""
+    keys: set[str] = set()
+    for url in http_urls(urls):
+        clean = url.strip().lower().rstrip("/")
+        if not clean:
+            continue
+        keys.add(clean)
+        match = re.search(
+            r"huggingface\.co/([a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*)", clean
+        )
+        if match:
+            keys.update(_identities(match.group(1)))
+        match = re.search(r"github\.com/([a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*)", clean)
+        if match:
+            keys.update(_identities(match.group(1)))
+    return keys
+
+
 def _candidate_keys(candidate: Mapping[str, Any]) -> set[str]:
     model_repo = str(candidate.get("model_repo") or "")
     keys = _identities(model_repo, str(candidate.get("title") or ""))
-    if not model_repo.strip():
-        urls = http_urls(candidate.get("source_urls"))
-        if urls:
-            keys.add(urls[0].lower())
+    keys.update(_url_keys(candidate.get("source_urls")))
     return keys
 
 
 def _arm_keys(arm: RecipeArm) -> set[str]:
-    return _identities(arm.model, arm.served) | {_stem(arm.path)}
+    keys = _identities(arm.model, arm.served) | {_stem(arm.path)}
+    if arm.vector_repo:
+        keys.update(_identities(arm.vector_repo))
+    return keys
 
 
 def _item_keys(item: Item) -> set[str]:
-    return _identities(item.model_repo, item.title)
+    keys = _identities(item.model_repo, item.title)
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    keys.update(_url_keys(spec.get("source_urls")))
+    existing = str(spec.get("existing_recipe") or "").strip()
+    if existing:
+        keys.add(_stem(existing))
+    return keys
 
 
 def _candidate_text(candidate: Mapping[str, Any]) -> str:
@@ -306,9 +339,252 @@ def _item_in_pipeline(item: Item) -> bool:
     )
 
 
-def _shipped_family_match(candidate: Mapping[str, Any], live: Sequence[RecipeArm]) -> RecipeArm | None:
-    """The best shipped arm the candidate's family already covers (token containment)."""
-    return next((arm for arm in match_candidate(candidate, live) if not arm.archived), None)
+def _item_candidate(item: Item) -> dict[str, Any]:
+    """The card as a capability candidate, carrying its structured spec fields."""
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    candidate: dict[str, Any] = {
+        "title": item.title,
+        "kind": item.kind.value,
+        "model_repo": item.model_repo,
+        "model_revision": item.model_revision,
+        "runtime_name": item.runtime_name,
+        "quantization": str(spec.get("quantization") or ""),
+        "source_urls": list(spec.get("source_urls") or []),
+        "existing_recipe": str(spec.get("existing_recipe") or ""),
+        "why_not_duplicate": str(spec.get("why_not_duplicate") or ""),
+        "rationale": str(spec.get("rationale") or ""),
+    }
+    for key in (
+        "vector_repo",
+        "vector_revision",
+        "glp_vector",
+        "capability",
+        "plugin",
+    ):
+        if spec.get(key):
+            candidate[key] = spec[key]
+    return candidate
+
+
+def capability_matches_for_candidate(
+    candidate: Mapping[str, Any], arms: Iterable[RecipeArm]
+) -> list[RecipeArm]:
+    """Every arm whose model+vector steering capability the candidate matches."""
+    cap = capability_of_candidate(candidate)
+    if not cap.present:
+        return []
+    return [arm for arm in arms if capabilities_overlap(cap, capability_of_arm(arm))]
+
+
+def capability_matches_for_item(item: Item, arms: Iterable[RecipeArm]) -> list[RecipeArm]:
+    return capability_matches_for_candidate(_item_candidate(item), arms)
+
+
+def _known_quant(value: Any) -> str:
+    normalized = normalize_quant(str(value or ""))
+    return "" if normalized in {"", "unknown", "none"} else normalized
+
+
+def _candidate_checkpoints(candidate: Mapping[str, Any]) -> set[str]:
+    parts = [
+        str(candidate.get(key) or "")
+        for key in (
+            "model_repo",
+            "model_revision",
+            "title",
+            "rationale",
+            "existing_recipe",
+        )
+    ]
+    urls = candidate.get("source_urls")
+    if isinstance(urls, (list, tuple)):
+        parts.extend(str(url) for url in urls if isinstance(url, str))
+    found: set[str] = set()
+    repo_checkpoint = checkpoint_token(str(candidate.get("model_repo") or ""))
+    if repo_checkpoint:
+        found.add(repo_checkpoint)
+    for part in parts:
+        found.update(checkpoints_in_text(part))
+    return found
+
+
+def delta_dimensions(candidate: Mapping[str, Any], arm: RecipeArm) -> set[str]:
+    """The structured facts in which a candidate genuinely differs from one arm."""
+    dims: set[str] = set()
+    cand_cap = capability_of_candidate(candidate)
+    arm_cap = capability_of_arm(arm)
+    quant = _known_quant(candidate.get("quantization"))
+    arm_quant = _known_quant(arm.quant)
+    if quant and quant != arm_quant:
+        dims.add("quant")
+    checkpoints = _candidate_checkpoints(candidate)
+    arm_checkpoint = arm.checkpoint or checkpoint_token(arm.model)
+    if checkpoints and arm_checkpoint and any(
+        point != arm_checkpoint for point in checkpoints
+    ):
+        dims.add("checkpoint")
+    if checkpoints and not arm_checkpoint:
+        dims.add("checkpoint")
+    runtime = normalize_runtime(str(candidate.get("runtime_name") or ""))
+    arm_runtime = normalize_runtime(arm.runtime)
+    if runtime and arm_runtime and runtime != arm_runtime:
+        dims.add("runtime")
+    if cand_cap.vector_repo or cand_cap.vector_label:
+        if not (arm_cap.vector_repo or arm_cap.vector_label):
+            dims.add("vector")
+        elif (
+            (cand_cap.vector_repo and arm_cap.vector_repo and cand_cap.vector_repo != arm_cap.vector_repo)
+            or (cand_cap.vector_label and arm_cap.vector_label and cand_cap.vector_label != arm_cap.vector_label)
+            or (
+                cand_cap.vector_revision
+                and arm_cap.vector_revision
+                and cand_cap.vector_revision != arm_cap.vector_revision
+            )
+        ):
+            dims.add("vector")
+    cand_size = size_token(
+        str(candidate.get("title") or ""), str(candidate.get("model_repo") or "")
+    )
+    arm_size = size_token(arm.model, arm.path)
+    if cand_size and arm_size and cand_size != arm_size:
+        dims.add("size")
+    return dims
+
+
+def why_delta_status(
+    candidate: Mapping[str, Any], matched: Sequence[RecipeArm]
+) -> tuple[bool, list[str]]:
+    """Whether the candidate proves a structured delta from every matched live arm."""
+    if not matched:
+        return True, []
+    missing: list[str] = []
+    for arm in matched:
+        dims = delta_dimensions(candidate, arm)
+        if not dims:
+            missing.append(arm.path)
+    return not missing, missing
+
+
+def _why_text(candidate: Mapping[str, Any]) -> str:
+    return str(candidate.get("why_not_duplicate") or "").strip()
+
+
+def _why_mentions_runtime(candidate: Mapping[str, Any], why: str) -> bool:
+    runtime = normalize_runtime(str(candidate.get("runtime_name") or ""))
+    low = why.lower()
+    words = {
+        "runtime",
+        "route",
+        "engine",
+        "plugin",
+        "boot",
+        "serving",
+        "inference",
+    }
+    if runtime and runtime in low:
+        return True
+    if any(token in low for token in ("vllm", "sglang", "aneda", "flare-glp", "llamacpp")):
+        return True
+    if re.search(r"\b(runtime|route|engine|plugin)\b", low):
+        return True
+    return any(word in low for word in words if len(word) > 4)
+
+
+def _why_claims_vector(why: str) -> bool:
+    return bool(
+        re.search(
+            r"(?i)\b(?:new|newer|first|updated|later|additional|another)\b"
+            r"(?:\s+\S+){0,3}\s+(?:vector|glp)\b",
+            why,
+        )
+    )
+
+
+def _why_claims_checkpoint(why: str) -> bool:
+    return bool(
+        re.search(
+            r"(?i)\b(?:new|newer|first|updated|later|additional|another)\b"
+            r"(?:\s+\S+){0,3}\s+(?:checkpoint|build|release|weights|model)\b|"
+            r"\bcheckpoint\s+\d{4}\b",
+            why,
+        )
+    )
+
+
+def _capability_route_or_duplicate(
+    candidate: Mapping[str, Any],
+    live_matches: Sequence[RecipeArm],
+    archived_matches: Sequence[RecipeArm],
+    *,
+    why: str,
+) -> ScreenVerdict | None:
+    """Classify a feature candidate against matched capabilities."""
+    cap = capability_of_candidate(candidate)
+    model_repo = str(candidate.get("model_repo") or "").strip()
+    all_live_caps = [capability_of_arm(arm) for arm in live_matches]
+    new_vector = any(
+        (
+            cap.vector_repo
+            and arm.vector_repo
+            and cap.vector_repo != arm.vector_repo
+        )
+        or (
+            cap.vector_label
+            and arm.vector_label
+            and cap.vector_label != arm.vector_label
+        )
+        or (
+            cap.vector_revision
+            and arm.vector_revision
+            and cap.vector_revision != arm.vector_revision
+        )
+        for arm in all_live_caps
+    ) if live_matches else False
+    new_checkpoint = any(
+        cap.checkpoint and arm.checkpoint and cap.checkpoint != arm.checkpoint
+        for arm in all_live_caps
+    ) if live_matches else False
+    if live_matches:
+        paths = ", ".join(arm.path for arm in sorted(live_matches, key=lambda a: a.path))
+        claims_vector = _why_claims_vector(why)
+        claims_checkpoint = _why_claims_checkpoint(why)
+        unverified: list[str] = []
+        if claims_vector and not new_vector:
+            unverified.append("vector")
+        if claims_checkpoint and not new_checkpoint:
+            unverified.append("checkpoint")
+        if unverified:
+            return ScreenVerdict(
+                reason="duplicate_capability",
+                detail=(
+                    f"same model+vector steering capability already ships in {paths}; "
+                    f"why_not_duplicate claims a new {' and '.join(unverified)} that the "
+                    "candidate facts do not prove"
+                ),
+            )
+        if not new_vector and not new_checkpoint:
+            if model_repo and _why_mentions_runtime(candidate, why):
+                return ScreenVerdict(
+                    reason="owner_gate_required",
+                    detail=(
+                        f"same model+vector capability already ships in {paths}; "
+                        f"runtime route {candidate.get('runtime_name') or 'unspecified'} "
+                        "needs owner approval"
+                    ),
+                )
+            return ScreenVerdict(
+                reason="duplicate_capability",
+                detail=f"same model+vector steering capability already ships in {paths}",
+            )
+    if archived_matches:
+        paths = ", ".join(
+            arm.path for arm in sorted(archived_matches, key=lambda a: a.path)
+        )
+        return ScreenVerdict(
+            reason="deprecated_attic",
+            detail=f"same model+vector steering capability is retired in {paths}",
+        )
+    return None
 
 
 def screen_candidate(
@@ -332,23 +608,6 @@ def screen_candidate(
     live = [arm for arm in arms if not arm.archived]
     archived = [arm for arm in arms if arm.archived]
 
-    # A repo-less runtime keeps the URL dedupe; its quality score still applies.
-    if model_repo:
-        for arm in live:
-            if keys & _arm_keys(arm):
-                return ScreenVerdict(
-                    reason="already_published", detail=f"live recipe: {arm.path}"
-                )
-
-        for item in items:
-            if item.stage in TERMINAL_STAGES:
-                continue
-            if keys & _item_keys(item):
-                return ScreenVerdict(
-                    reason="in_pipeline",
-                    detail=f"item {item.id} is at {item.stage.value}/{item.status.value}",
-                )
-
     refused_keys = {str(key) for key in refused if str(key)}
     if keys & refused_keys:
         return ScreenVerdict(
@@ -357,11 +616,131 @@ def screen_candidate(
         )
 
     why = str(candidate.get("why_not_duplicate") or "").strip()
-    family_arm = _shipped_family_match(candidate, live)
-    if family_arm is not None and not why:
-        return ScreenVerdict(
-            reason="already_published", detail=f"already ships in {family_arm.path}"
+    feature = is_feature_candidate(candidate)
+    capability_cleared = False
+    if feature:
+        cap = capability_of_candidate(candidate)
+        identity_checkpoints: set[str] = set()
+        repo_checkpoint = checkpoint_token(str(candidate.get("model_repo") or ""))
+        if repo_checkpoint:
+            identity_checkpoints.add(repo_checkpoint)
+        for key in ("title", "rationale"):
+            identity_checkpoints.update(
+                checkpoints_in_text(str(candidate.get(key) or ""))
+            )
+        if len(identity_checkpoints) > 1:
+            return ScreenVerdict(
+                reason="identity_required",
+                detail=(
+                    "feature/runtime candidate names multiple checkpoints: "
+                    + ", ".join(sorted(identity_checkpoints))
+                ),
+            )
+        explicit_vector = str(candidate.get("vector_repo") or "").strip().lower()
+        url_vectors: set[str] = set()
+        for url in http_urls(candidate.get("source_urls")):
+            match = re.search(
+                r"huggingface\.co/([a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*)",
+                str(url).lower(),
+            )
+            if match and re.search(
+                r"glp|weightless|steer|abliterated", match.group(1).rsplit("/", 1)[-1]
+            ):
+                url_vectors.add(match.group(1))
+        if explicit_vector:
+            url_vectors = {repo for repo in url_vectors if repo != explicit_vector}
+        if len(url_vectors) > 1:
+            return ScreenVerdict(
+                reason="identity_required",
+                detail=(
+                    "feature/runtime candidate names multiple vector repos: "
+                    + ", ".join(sorted(url_vectors))
+                ),
+            )
+        missing: list[str] = []
+        if not cap.feature:
+            missing.append("feature")
+        if not cap.model_family or not (cap.checkpoint or model_repo):
+            missing.append("model")
+        if not (cap.vector_repo or cap.vector_label):
+            missing.append("vector")
+        if not cap.runtime:
+            missing.append("runtime")
+        if missing:
+            return ScreenVerdict(
+                reason="identity_required",
+                detail=(
+                    "a feature/runtime candidate needs structured capability identity; "
+                    f"missing: {', '.join(missing)}"
+                ),
+            )
+        live_caps = [
+            arm for arm in live if capabilities_overlap(cap, capability_of_arm(arm))
+        ]
+        archived_caps = [
+            arm for arm in archived if capabilities_overlap(cap, capability_of_arm(arm))
+        ]
+        item_caps = [
+            item
+            for item in items
+            if item.stage not in TERMINAL_STAGES
+            and capabilities_overlap(cap, capability_of_candidate(_item_candidate(item)))
+        ]
+        if item_caps:
+            return ScreenVerdict(
+                reason="in_pipeline",
+                detail=(
+                    "same steering capability already in the pipeline: "
+                    + ", ".join(sorted(item.id for item in item_caps))
+                ),
+            )
+        cap_verdict = _capability_route_or_duplicate(
+            candidate, live_caps, archived_caps, why=why
         )
+        if cap_verdict is not None:
+            return cap_verdict
+        capability_cleared = True
+
+    # Non-feature candidates compare all their identity keys; a feature card
+    # that proved a genuinely new model+vector capability skips exact model keys.
+    if not capability_cleared:
+        for arm in live:
+            if keys & _arm_keys(arm):
+                return ScreenVerdict(
+                    reason="already_published", detail=f"live recipe: {arm.path}"
+                )
+
+    for item in items:
+        if item.stage in TERMINAL_STAGES:
+            continue
+        if keys & _item_keys(item):
+            return ScreenVerdict(
+                reason="in_pipeline",
+                detail=f"item {item.id} is at {item.stage.value}/{item.status.value}",
+            )
+
+    family_matches = match_candidate(candidate, live)
+    family_arm = family_matches[0] if family_matches else None
+    why_unverified = False
+    runtime_route_only = False
+    if family_arm is not None:
+        if not why:
+            if not capability_cleared:
+                return ScreenVerdict(
+                    reason="already_published", detail=f"already ships in {family_arm.path}"
+                )
+        else:
+            delta_ok, missing_delta = why_delta_status(candidate, family_matches)
+            if not delta_ok:
+                why_unverified = True
+            else:
+                dims_per_match = [
+                    delta_dimensions(candidate, arm) for arm in family_matches
+                ]
+                if dims_per_match and all(
+                    dims and dims <= {"runtime"} for dims in dims_per_match
+                ):
+                    runtime_route_only = True
 
     variant = _candidate_variant(candidate)
     if variant is not None:
@@ -436,19 +815,25 @@ def screen_candidate(
         )
     if family_arm is not None:
         checkpoint = _checkpoint_token(candidate.get("model_repo")) or _checkpoint_token(name)
-        shipped_checkpoint = _checkpoint_token(family_arm.model)
-        if (
-            checkpoint is not None
-            and shipped_checkpoint is not None
-            and checkpoint > shipped_checkpoint
-        ):
-            return ScreenVerdict(
-                reason="supersede_required",
-                detail=(
-                    f"checkpoint {checkpoint} is newer than {family_arm.path}; "
-                    "an accepted supersedes link is required"
-                ),
-            )
+        shipped_arms = [
+            (_checkpoint_token(arm.model), arm)
+            for arm in family_matches
+            if _checkpoint_token(arm.model) is not None
+        ]
+        if checkpoint is not None and shipped_arms:
+            newest_checkpoint = max(row[0] for row in shipped_arms if row[0] is not None)
+            if checkpoint > newest_checkpoint:
+                newest_arm = min(
+                    (arm for point, arm in shipped_arms if point == newest_checkpoint),
+                    key=lambda arm: arm.path,
+                )
+                return ScreenVerdict(
+                    reason="supersede_required",
+                    detail=(
+                        f"checkpoint {checkpoint} is newer than {newest_arm.path}; "
+                        "an accepted supersedes link is required"
+                    ),
+                )
     if signals & EVIDENCE_SIGNALS:
         if family_arm is not None:
             return ScreenVerdict(
@@ -458,13 +843,45 @@ def screen_candidate(
                     f"does not prove it is better: {', '.join(sorted(signals & EVIDENCE_SIGNALS))}"
                 ),
             )
+    if why_unverified and family_arm is not None:
+        paths = ", ".join(
+            arm.path for arm in sorted(family_matches, key=lambda a: a.path)
+        )
+        return ScreenVerdict(
+            reason="already_published",
+            detail=(
+                f"already ships in {family_arm.path}; why_not_duplicate proves no "
+                f"new vector/checkpoint/quant/route against {paths}"
+            ),
+        )
+    if runtime_route_only and family_arm is not None:
+        paths = ", ".join(
+            arm.path for arm in sorted(family_matches, key=lambda a: a.path)
+        )
+        if _why_mentions_runtime(candidate, why):
+            return ScreenVerdict(
+                reason="owner_gate_required",
+                detail=(
+                    f"same model capability already ships in {paths}; runtime route "
+                    f"{candidate.get('runtime_name') or 'unspecified'} needs owner approval"
+                ),
+            )
+        return ScreenVerdict(
+            reason="already_published",
+            detail=f"already ships in {family_arm.path}; only runtime differs",
+        )
 
     candidate_family = normalize_family(name)
     live_families = {arm.family for arm in live if arm.family}
     for arm in archived:
-        if keys & _arm_keys(arm):
+        if not capability_cleared and keys & _arm_keys(arm):
             return ScreenVerdict(reason="deprecated_attic", detail=f"retired arm: {arm.path}")
-        if candidate_family and arm.family == candidate_family and candidate_family not in live_families:
+        if (
+            not capability_cleared
+            and candidate_family
+            and arm.family == candidate_family
+            and candidate_family not in live_families
+        ):
             return ScreenVerdict(reason="deprecated_attic", detail=f"only variant is retired: {arm.path}")
 
     return ScreenVerdict(accepted=True)

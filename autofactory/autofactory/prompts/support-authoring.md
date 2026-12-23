@@ -19,8 +19,10 @@ the git work yourself (see `## Merge-repair items`).
   holds it for the operator (access, credentials, licenses).
 - A `build` requirement must be executable as written: name `package`,
   `dockerfile` (repo-relative), `tag` and `recipe_path`, and copy the exact
-  build arguments the lane's Dockerfile header documents. The factory opens a
-  consumer-bound asset card, leases a free node, runs
+  build arguments the lane's Dockerfile header documents. The recipe path must
+  exist (or declare `new_recipe: true`) and the model checkpoint, vector and
+  runtime must match the card. The factory reuses the content-addressed asset
+  card for the same requirement (or opens one), leases a free node, runs
   `docker build --platform linux/arm64`, pushes, makes a new package public,
   proves it anonymously pullable and pins the captured digest into the
   consumer's checkout; you never run docker.

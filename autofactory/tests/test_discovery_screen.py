@@ -562,6 +562,7 @@ class SupersedeSweepTests(unittest.TestCase):
             "title": "Another replacement",
             "kind": "model",
             "model_repo": "org/another-weights",
+            "source_urls": ["https://huggingface.co/org/another-weights"],
             "supersedes": self.link,
         }
         self.assertEqual(len(self._run([first], "disc-supersede-1").discovered), 1)
@@ -888,6 +889,321 @@ class CensusBudgetTests(unittest.TestCase):
         self.assertEqual(res.error_class, "prompt_over_budget")
         self.assertIn("assembled prompt is", res.error)
         self.assertIn(f"{DISCOVERY_PROMPT_BUDGET_CHARS}-char budget", res.error)
+
+
+def _write_feature_arm(
+    root: Path,
+    rel: str,
+    *,
+    model: str,
+    runtime: str,
+    vector_repo: str,
+    vector_revision: str,
+    vector_label: str = "GLP-L40",
+) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = (
+        "recipe_version: \"2\"\n"
+        f"model: {model}\n"
+        f"model_revision: {'a' * 40}\n"
+        f"runtime: {runtime}\n"
+        "distribution_config:\n"
+        "  models:\n"
+        "    entries:\n"
+        f"      - name: {model}\n"
+        f"        revision: {'a' * 40}\n"
+        f"      - name: {vector_repo}\n"
+        f"        revision: {vector_revision}\n"
+        "env:\n"
+        f"  GLP_REPO: {vector_repo}\n"
+        f"  GLP_REVISION: {vector_revision}\n"
+        "  WEIGHTLESS_STEER_PATH: /cache/runtime/glp/vector.gguf\n"
+        "  WEIGHTLESS_STEER_MODEL: deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless\n"
+        "mods:\n"
+        "  - \"mods/glp-vector-stage\"\n"
+        "defaults:\n"
+        "  steered_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless\n"
+        "description: >-\n"
+        f"  Shipped weightless steering arm with {vector_label} GLP vector.\n"
+    )
+    path.write_text(body, encoding="utf-8")
+
+
+class CapabilityScreenTests(unittest.TestCase):
+    VECTOR = "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40"
+    VECTOR_REV = "6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2"
+    LIVE = "recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
+    ATTIC = "attic/ds4/zz-deepseek-v4.1-flash-1214-sglang-weightless.yaml"
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        _write_feature_arm(
+            self.root,
+            self.LIVE,
+            model="deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            runtime="flare-glp",
+            vector_repo=self.VECTOR,
+            vector_revision=self.VECTOR_REV,
+        )
+        self.duplicate = {
+            "title": (
+                "weightless-steer GLP v3 vLLM plugin with "
+                "DeepSeek-V4.1-Flash-1214 GLP-L40 vector"
+            ),
+            "kind": "runtime",
+            "model_repo": "",
+            "model_revision": "",
+            "runtime_name": "vllm",
+            "license": "mit",
+            "quantization": "unknown",
+            "source_urls": [
+                "https://github.com/msuiche/weightless",
+                "https://weightle.ss/",
+                f"https://huggingface.co/{self.VECTOR}",
+            ],
+            "why_not_duplicate": (
+                "Adds the weightless-steer vLLM boot plugin (projective refusal "
+                "steering, sub-MB vector, no weight redistribution) and the first GLP "
+                "vector for the newer 1214 checkpoint (v3, L1-30, thinking on/off); "
+                "existing entry only points at the site/earlier vectors."
+            ),
+            "rationale": "Adds vLLM plugin for 1214 GLP-L40 vector.",
+        }
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _arms(self):
+        return scan_recipe_arms(self.root)
+
+    def _verdict(self, candidate: dict):
+        return screen_candidate(
+            candidate,
+            arms=self._arms(),
+            items=self.db.list_items(include_dismissed=True),
+            quality=score_candidate(candidate, arms=self._arms()),
+        )
+
+    def _sweep(self, candidate: dict, run_id: str = "cap-sweep"):
+        return run_discovery_sweep(
+            self.db,
+            _FakeOmp([candidate]),  # type: ignore[arg-type]
+            repo_dir=self.root,
+            transcript_dir=self.root / "t",
+            run_id=run_id,
+        )
+
+    def test_exact_duplicate_candidate_is_rejected_and_creates_nothing(self) -> None:
+        verdict = self._verdict(self.duplicate)
+        self.assertFalse(verdict.accepted)
+        self.assertIn(verdict.reason, {"already_published", "duplicate_capability"})
+        self.assertIn(self.LIVE, verdict.detail)
+        res = self._sweep(self.duplicate)
+        self.assertTrue(res.ok)
+        self.assertEqual(res.discovered, ())
+        self.assertEqual(res.screen_report[0].decision, "rejected")
+        self.assertIn(
+            res.screen_report[0].reason, {"already_published", "duplicate_capability"}
+        )
+        self.assertEqual(self.db.list_items(include_dismissed=True), [])
+
+    def test_empty_model_repo_feature_card_matches_capability_without_vector_url(self) -> None:
+        candidate = {
+            **self.duplicate,
+            "source_urls": [
+                "https://github.com/msuiche/weightless",
+                "https://weightle.ss/",
+            ],
+        }
+        verdict = self._verdict(candidate)
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "duplicate_capability")
+        self.assertIn(self.LIVE, verdict.detail)
+        self.assertIn("claims a new vector and checkpoint", verdict.detail)
+
+        # Negative control: a plain repo-less runtime release still passes.
+        plain = {
+            "title": "Hyperflare Inference v0.7.2",
+            "kind": "runtime",
+            "model_repo": "",
+            "runtime_name": "other",
+            "license": "apache-2.0",
+            "rationale": "GB10-native runtime release.",
+            "source_urls": [
+                "https://github.com/NVIDIA/hyperflare-inference/releases"
+            ],
+        }
+        self.assertTrue(self._verdict(plain).accepted)
+
+    def test_feature_candidate_matches_attic_capability(self) -> None:
+        (self.root / self.LIVE).unlink()
+        _write_feature_arm(
+            self.root,
+            self.ATTIC,
+            model="deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            runtime="sglang",
+            vector_repo=self.VECTOR,
+            vector_revision=self.VECTOR_REV,
+        )
+        candidate = {
+            **self.duplicate,
+            "source_urls": [
+                "https://github.com/msuiche/weightless",
+                "https://weightle.ss/",
+            ],
+        }
+        verdict = self._verdict(candidate)
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "deprecated_attic")
+        self.assertIn(self.ATTIC, verdict.detail)
+
+    def test_feature_candidate_requires_structured_identity(self) -> None:
+        vague = {
+            "title": "weightless steering plugin update",
+            "kind": "runtime",
+            "model_repo": "",
+            "runtime_name": "vllm",
+            "license": "mit",
+            "rationale": "adds steering.",
+            "source_urls": ["https://github.com/msuiche/weightless"],
+        }
+        verdict = self._verdict(vague)
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "identity_required")
+        self.assertIn("missing:", verdict.detail)
+        ambiguous = {
+            **self.duplicate,
+            "title": (
+                "weightless steering plugin for DeepSeek-V4.1-Flash-1214 "
+                "and Acme-V2-Flash-1315"
+            ),
+            "source_urls": [
+                "https://github.com/msuiche/weightless",
+                "https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
+                "https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L50",
+            ],
+            "why_not_duplicate": "new vector",
+        }
+        ambiguous_verdict = self._verdict(ambiguous)
+        self.assertFalse(ambiguous_verdict.accepted)
+        self.assertEqual(ambiguous_verdict.reason, "identity_required")
+
+    def test_all_source_urls_are_compared_against_live_items(self) -> None:
+        existing = self.db.create_item(
+            kind=ItemKind.RUNTIME,
+            title="Known lead",
+            model_repo="",
+            spec={"source_urls": ["https://example.com/lead"]},
+        )
+        candidate = {
+            "title": "Different title",
+            "kind": "runtime",
+            "model_repo": "",
+            "runtime_name": "other",
+            "license": "apache-2.0",
+            "rationale": "runtime release.",
+            "source_urls": [
+                "https://github.com/new-project/runtime/releases",
+                "https://example.com/lead",
+            ],
+        }
+        verdict = self._verdict(candidate)
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "in_pipeline")
+        self.assertIn(existing.id, verdict.detail)
+
+    def test_free_text_why_not_duplicate_is_not_a_bypass(self) -> None:
+        _write_feature_arm(
+            self.root,
+            "recipes/qwen4/shipped.yaml",
+            model="Qwen/Qwen4-35B-A3B",
+            runtime="vllm",
+            vector_repo="",
+            vector_revision="",
+        )
+        # Remove the feature wording so this is a plain family candidate.
+        (self.root / "recipes/qwen4/shipped.yaml").write_text(
+            "model: Qwen/Qwen4-35B-A3B\nruntime: vllm\nmetadata:\n  quantization: nvfp4\n",
+            encoding="utf-8",
+        )
+        candidate = {
+            "title": "Qwen4 35B",
+            "kind": "model",
+            "model_repo": "acme/qwen4-35b",
+            "quantization": "nvfp4",
+            "license": "mit",
+            "source_urls": ["https://huggingface.co/acme/qwen4-35b"],
+            "why_not_duplicate": "a brand new route for the same weights",
+            "rationale": "measured in the benchmark; NVFP4 weights.",
+        }
+        verdict = self._verdict(candidate)
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "already_published")
+        self.assertIn("proves no new", verdict.detail)
+
+        control = {
+            **candidate,
+            "quantization": "mxfp4",
+            "why_not_duplicate": "new MXFP4 quantization",
+            "rationale": "measured in the benchmark; MXFP4 weights.",
+        }
+        self.assertTrue(self._verdict(control).accepted)
+
+    def test_new_runtime_route_goes_to_an_owner_gate_not_an_asset(self) -> None:
+        candidate = {
+            **self.duplicate,
+            "model_repo": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "source_urls": [
+                "https://github.com/msuiche/weightless",
+                "https://weightle.ss/",
+            ],
+            "why_not_duplicate": (
+                "New vLLM runtime route for the already-served 1214 GLP-L40 vector"
+            ),
+        }
+        verdict = self._verdict(candidate)
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "owner_gate_required")
+        self.assertIn(self.LIVE, verdict.detail)
+
+        res = self._sweep(candidate)
+        self.assertTrue(res.ok)
+        self.assertEqual(len(res.discovered), 1)
+        item = res.discovered[0]
+        self.assertEqual((item.stage, item.status), (Stage.INTAKE_NEW, ItemStatus.AWAITING_APPROVAL))
+        self.assertEqual(res.screen_report[0].reason, "owner_gate_required")
+        self.assertIn("owner_gate_required", item.spec)
+        pending = self.db.list_gates(item_id=item.id)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0].status.value, "pending")
+        from autofactory import gates as gate_helpers
+
+        self.assertEqual(gate_helpers.classify_gate(pending[0]), "owner")
+        self.assertEqual(self.db.list_items(kind=ItemKind.ASSET), [])
+
+    def test_genuinely_new_model_and_vector_passes(self) -> None:
+        candidate = {
+            **self.duplicate,
+            "title": (
+                "weightless-steer GLP v3 plugin with Acme-V2-Flash-1315 GLP-L50 vector"
+            ),
+            "model_repo": "acme/Acme-V2-Flash-1315",
+            "source_urls": [
+                "https://huggingface.co/msuiche/Acme-V2-Flash-1315-GLP-L50"
+            ],
+            "why_not_duplicate": "New model and new GLP-L50 vector",
+        }
+        self.assertTrue(self._verdict(candidate).accepted)
+        res = self._sweep(candidate, "cap-new")
+        self.assertTrue(res.ok)
+        self.assertEqual(len(res.discovered), 1)
+        self.assertEqual(res.discovered[0].stage, Stage.INTAKE_NEW)
+        self.assertEqual(self.db.list_gates(), [])
 
 
 if __name__ == "__main__":
