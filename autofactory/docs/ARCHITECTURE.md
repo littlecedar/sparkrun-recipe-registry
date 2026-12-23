@@ -296,8 +296,11 @@ second exception is its repair cards: a maintenance item on the support track wh
 merge code's `merge_fix` block is a merge repair, runs under the optional top-level `merge_repair`
 lever (`scheduler-limits.json`; absent or null = unlimited, the shipped default; a positive integer
 caps with skip reason `at_repair_limit`; 0 stops starts), consumes no support track or
-stage cap, stays bounded by `max_parallel_runs`, and ranks after merges and before production;
-`support_dispatch=false` still stops its agent work.
+nonzero/null stage cap (an explicit zero stage cap on the repair's own stage is absolute and
+refuses the start with `at_stage_limit:<stage>`), stays bounded by `max_parallel_runs`, and ranks
+after merges and before production; `support_dispatch=false` still stops its agent work. The same
+absolute zero stage cap blocks ordinary dispatch and `queued_no_run` forced turns; values above
+zero and absent/null caps keep their existing forced-turn and repair-exemption behavior.
 Beside that lane, one reconcile pass observes GitHub's merge queue instead of landing one PR per
 lane slot. With `[scheduler.merge_batch] enabled = true` (the default) the fill stops direct
 enqueue and queues per-PR merge jobs instead; `enabled = false` restores the legacy fill that

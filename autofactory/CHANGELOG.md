@@ -657,6 +657,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A zero stage cap (`caps.stages.<stage> == 0`) is now an absolute stop for that stage's
+  autofactory dispatch paths: ordinary stage dispatch, `queued_no_run` forced turns
+  (`wait_force_turn`) and merge-repair cards at that stage no longer bypass it, and neither does a
+  zero `merge_repair`/track/global cap for a forced turn. Positive or absent (`null`/unlimited)
+  caps keep their existing forced-turn and repair exemptions, and the mechanical merge-job and
+  asset lanes stay exempt.
 - Merge-queue ejection handoffs no longer strand a PR: `health.resolver_candidates`
   publishes the active `merge_queue_ejection` case while its merge job owns it, so the
   resolver sweep cannot clear it seconds after opening; retiring, dismissing, clearing

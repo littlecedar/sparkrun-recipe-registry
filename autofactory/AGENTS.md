@@ -550,7 +550,11 @@ support runs under the single support track cap. An item queued past `queue_star
 forever. Merge jobs, asset acquisition cards and their repair cards are mechanical lanes that reserve no
 nodes, so they keep their prefix. Asset cards are exempt from the spend hard stop, the production
 track cap and stage caps, and count only toward the global `max_parallel_runs` cap; the scheduler
-dispatches them in the mechanical prefix ahead of ordinary production/agent work. Beside those lanes, the PR reconcile pass observes GitHub's merge queue and, by default, queues
+dispatches them in the mechanical prefix ahead of ordinary production/agent work. A zero stage cap
+is an absolute operator stop for ordinary stage dispatch, `queued_no_run` forced turns and
+merge-repair cards at that stage; only the mechanical merge-job and asset lanes keep their
+stage-cap exemption, and positive or absent (`null`/unlimited) stage caps preserve the existing
+forced-turn and repair exemptions. Beside those lanes, the PR reconcile pass observes GitHub's merge queue and, by default, queues
 per-PR merge jobs instead of filling the queue itself. `[scheduler.merge_batch] enabled` defaults
 true: merge jobs batch in `pipeline/merge_batch.py` (select eligible queued jobs including operator
 Merge-button PRs, same origin only, sequentially rebase onto the predicted main in a throwaway
@@ -622,9 +626,10 @@ creating an agent item; only a genuine repair (conflict, red gate, red CI) creat
 `item-merge-fix-pr-<n>`, which pushes its repair onto the PR's own branch. Repair cards run under
 the optional top-level `merge_repair` live lever (absent or `null` = unlimited, the shipped
 default; a positive integer caps with skip reason `at_repair_limit`; `0` stops their starts): they
-consume no support track or stage cap, stay bounded by `max_parallel_runs`, rank after merges and
-before production (`support_dispatch=false` still stops their
-agent work). Requesting a blocked
+consume no support track or nonzero/null stage cap (an explicit zero cap on their own stage is
+absolute and refuses the start with `at_stage_limit:<stage>`), stay bounded by
+`max_parallel_runs`, rank after merges and before production (`support_dispatch=false` still stops
+their agent work). Requesting a blocked
 PR's merge again (the board's Retry merge button) re-queues that same job. A handler
 must transition its item or return `deferred`; a scheduler pause set mid-turn stops the support retry
 loop before another `omp` child, finishes the run `paused`, and requeues the item to the same stage;
