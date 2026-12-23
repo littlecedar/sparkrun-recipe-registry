@@ -159,9 +159,10 @@ def build_requirement_identity(
     if isinstance(requirement, Mapping):
         dockerfile_sha256 = str(requirement.get("dockerfile_sha256") or "").strip()
     if not dockerfile_sha256 and repo_dir is not None and dockerfile:
-        path = Path(repo_dir) / dockerfile
+        root = Path(repo_dir).resolve()
+        path = (root / dockerfile).resolve()
         try:
-            if path.is_file():
+            if path.is_relative_to(root) and path.is_file():
                 dockerfile_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError:
             dockerfile_sha256 = ""

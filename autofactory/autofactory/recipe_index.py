@@ -54,7 +54,7 @@ _REPO_RE = re.compile(
 )
 _GLP_LABEL_RE = re.compile(r"(?i)\bglp[-_\s]?(?:l)?(\d+)\b")
 _GLP_VERSION_RE = re.compile(r"(?i)\bglp[-_\s]?v(\d+(?:\.\d+)?)\b")
-_CHECKPOINT_TOKEN_RE = re.compile(r"(?<![a-z0-9])[a-z][a-z0-9._-]*[-_.](\d{4})(?![a-z0-9])")
+_CHECKPOINT_TOKEN_RE = re.compile(r"(?<![a-z0-9])[a-z0-9_]+[-_.](\d{4})(?![a-z0-9])")
 _ENV_VALUE_RE = re.compile(r"(?m)^[ \t]*([A-Z][A-Z0-9_]*):[ \t]*['\"]?([^'\"\s#]+)")
 _DIST_ENTRY_RE = re.compile(
     r"(?m)^[ \t]*-[ \t]*name:[ \t]*['\"]?([^'\"\s#]+)"
