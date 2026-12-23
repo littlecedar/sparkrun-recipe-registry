@@ -654,6 +654,28 @@ class OmpRunnerTests(unittest.TestCase):
             allowed["escalation"]["requirements"],
             [{"kind": "retry", "summary": "retry the failed boot on node-35"}],
         )
+        # The requirement loop must not overwrite the validated escalation kind:
+        # a deploy request beside post-deploy retry stays a deploy wait, and an
+        # owner spend request beside a retry stays an owner spend request.
+        self.assertEqual(allowed["escalation"]["kind"], "spend")
+        deploy_and_retry = validate_stage_payload(
+            "verifying",
+            {
+                "verdict": "inconclusive",
+                "checks": [{"name": "boot", "result": "fail", "evidence": "old build"}],
+                "reason": "the fix is not deployed yet",
+                "escalation": {
+                    "kind": "deploy",
+                    "question": "deploy the fix and retry the acquisition",
+                    "options": ["merge and restart"],
+                    "requirements": [
+                        {"kind": "deploy", "summary": "merge and restart autofactory.service"},
+                        {"kind": "retry", "summary": "retry the blocked acquisition"},
+                    ],
+                },
+            },
+        )
+        self.assertEqual(deploy_and_retry["escalation"]["kind"], "deploy")
 
         # A non-object escalation is refused with the field, its type and the
         # expected shape named.
