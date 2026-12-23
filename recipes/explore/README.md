@@ -2058,6 +2058,20 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 
 ## Declined updates
 
+### Update finding `f7504aafa98e` — `jongstra/Spark-X2.6-4B-Sharp-oQ8-fp16` (declined 2026-12-22)
+
+The `D:newer-quantisation` finding is a **false positive** and its proposal is not adopted.
+`jongstra/Spark-X2.6-4B-Sharp-oQ8-fp16` is an Apple MLX 8-bit (oQ8) conversion of the base model
+(HF API: `library_name=mlx`, `quantization_config` bits 8, ~4.37 GB, tags include `mlx`, `omlx`,
+`apple-silicon`; observed HF sha `ffe2cd251e1e42fa323e3e41cf1c4ebcb3701e3a`, Apache-2.0), which the
+lane's CUDA/SGLang runtime cannot load. The pinned
+`recipes/explore/spark-x2.6-4b-bf16-sglang.yaml` arm is also the lane's deliberate bf16 accuracy
+control, so `XHToken/Spark-X2.6-4B` at `e37ab0fa41e1215bb676f4558168ba73ec6feb4c` is unchanged.
+An archival tombstone at
+[`attic/explore/zz-declined-jongstra-spark-x2.6-4b-sharp-oq8-fp16.yaml`](../../attic/explore/zz-declined-jongstra-spark-x2.6-4b-sharp-oq8-fp16.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ### Update finding `03395385193e` — `ElectricGoal/flung-8b-engine` (declined 2026-12-16)
 
 The `D:newer-quantisation` finding proposes swapping the FLUNG 8B arm for
