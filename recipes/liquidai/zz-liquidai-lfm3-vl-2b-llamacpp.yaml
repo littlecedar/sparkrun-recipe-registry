@@ -36,6 +36,15 @@ metadata:
     tool-calling). The fixture is a synthetic solid colour: the same patch grid a photograph would
     present to the tower, so prefill cost and token count are fair, but it can say nothing about
     answering photographic content.
+# Temporary second-boot instrument. The factory stages the adjacent mod and
+# harvests its outputs with the verification receipt; remove this hook when the
+# arm is promoted or retired.
+mods:
+  - mods/vl-second-boot
+post_commands:
+  - |
+    bash "$(dirname "${SPARKRUN_RECIPE_NAME}")/mods/vl-second-boot/post.sh"
+
 executor_config:
   entrypoint: ""
 readiness:

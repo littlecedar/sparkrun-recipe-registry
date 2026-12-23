@@ -423,6 +423,13 @@ and the release's smallest projector (Q8_0). Recipe
 [`zz-liquidai-lfm3-vl-2b-llamacpp.yaml`](zz-liquidai-lfm3-vl-2b-llamacpp.yaml). It keeps `zz-` until
 a second boot reproduces the cells below.
 
+The second-boot verification hook is provided by
+[`mods/vl-second-boot`](mods/vl-second-boot/README.md). It runs the image and
+no-image probe after readiness and harvests `vl.json`, `serve.log`, and
+`probe.log` with the factory boot receipt. The first factory boot on 2026-12-23
+was healthy but did not run this instrument; no second-boot VL receipt or
+promotion decision is claimed yet.
+
 **Measurement (2026-11-07, `.35`, task `sparkrun_7811ff72bdbb3263_72e5480a15ca`, port 8023).** One
 synthetic 512×512 solid-colour fixture, `temperature 0`, `cache_prompt: false`, engine-native
 timings:
