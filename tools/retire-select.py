@@ -88,8 +88,12 @@ SCAN_SKIP = frozenset(
         "tools/recipe-census.json",
         "tools/recipe-updates-accepted.json",
         "tools/refresh-sweep-accepted.json",
+        "tools/retire-accepted.json",
     }
 )
+# Deliberate exceptions to the recent-observation veto. Only that veto is lifted;
+# a live serve, a pending gate or an operator hold still vetoes the arm.
+ACCEPT_DEFAULT = "tools/retire-accepted.json"
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 _SIZE_TOKEN = re.compile(r"^\d+(?:\.\d+)?[Bb]$")
@@ -527,8 +531,10 @@ def rank(
     gate_paths: dict[str, str],
     owner: str,
     now: datetime,
+    accepted_in_work: set[str] | None = None,
 ) -> dict[str, Any]:
     """The ranked document: scored arms, vetoed arms with reasons, and lanes."""
+    accepted_in_work = accepted_in_work or set()
     family_counts: dict[str, int] = {}
     repo_arms: dict[str, list[str]] = {}
     rev_arms: dict[tuple[str, str], list[str]] = {}
@@ -552,7 +558,8 @@ def rank(
         if arm.path in live_paths:
             reasons.append("live serve")
         if (
-            evidence.observed_at is not None
+            arm.path not in accepted_in_work
+            and evidence.observed_at is not None
             and (now - evidence.observed_at).total_seconds() < IN_WORK_DAYS * 86400.0
         ):
             reasons.append(f"in work (newest observation {iso(evidence.observed_at)})")
@@ -807,6 +814,35 @@ def probe_live_tids() -> set[str] | None:
 # ---------------------------------------------------------------------------
 
 
+def load_acceptances(root: Path) -> set[str]:
+    """Arm paths explicitly accepted past the recent-observation veto.
+
+    The file is tracked so the conservation gate reads the same deliberate
+    exception a reviewer sees. Entries need ``path``, ``reason`` and ``since``.
+    """
+    path = root / ACCEPT_DEFAULT
+    if not path.is_file():
+        return set()
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(f"retire-select: {ACCEPT_DEFAULT} is not readable JSON: {error}") from error
+    rows = doc.get("accepted") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        raise SystemExit(f"retire-select: {ACCEPT_DEFAULT} has no `accepted` array")
+    accepted: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("class") or "").strip() != "in_work":
+            continue
+        target = str(row.get("path") or "").strip()
+        if not target or not str(row.get("reason") or "").strip() or not str(row.get("since") or "").strip():
+            raise SystemExit(
+                f"retire-select: {ACCEPT_DEFAULT} in_work entry needs path, reason and since"
+            )
+        accepted.add(target)
+    return accepted
+
+
 def build_document(
     *,
     arms: list[Arm],
@@ -819,6 +855,7 @@ def build_document(
     owner: str,
     now: datetime | None,
     base: str | None,
+    accepted_in_work: set[str] | None = None,
 ) -> dict[str, Any]:
     sizes = listing_sizes(listing)
     _referenced, arm_hits = scan
@@ -849,6 +886,7 @@ def build_document(
         gate_paths=db["gate_paths"],
         owner=owner,
         now=now,
+        accepted_in_work=accepted_in_work,
     )
     recipes_sha = hashlib.sha256(
         "\x00".join(f"{path}\x00{text}" for path, text in sorted(texts.items())).encode("utf-8")
@@ -1148,6 +1186,7 @@ def main(
         owner=repo_owner(root),
         now=parse_iso(args.now) if args.now else None,
         base=args.base,
+        accepted_in_work=load_acceptances(root),
     )
     if args.explain:
         print(render_explain(document, args.explain))

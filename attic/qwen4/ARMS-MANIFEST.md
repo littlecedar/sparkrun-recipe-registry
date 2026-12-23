@@ -231,6 +231,17 @@ Frozen ranked list `retire-949b4908.json` (`tools/retire-select.py --json --now 
 - `attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml` — archival tombstone for update finding `00da1af53f51` (`WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all`), declined 2026-12-16 as incompatible-engine: `.ninfer` container artifacts served only by the custom NInfer-all engine, with no sparkrun runtime/plugin or SGLang loader; not a runnable arm.
 - `attic/qwen4/zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml` — archival tombstone for update finding `be1f705c877d` (`Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt`), declined 2026-12-16 as non-loadable format: lossy single-file Basalt/Stralith v0.8.0 bundle with no safetensors/config/tokenizer/processor files and no SGLang/vLLM/Transformers loader; not a runnable arm.
 
+## Engine-bump probe retired (2026-12-22)
+
+`recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml` — the TP=1 A/B probe for moving the
+b12x engine pin from `cf5a2a53…` to `ed000ba6…` (revision `c7905098…`), archived at
+[`arms/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml`](arms/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml).
+**Rejected, not folded.** The cited `rcpt-7cd5d9bd4725` (C1 61.13 / C2 94.91 / C5 133.77 / C10
+123.76) is the DFlash2 `qwen4-35b-a3b-nvfp4-dflash2-sglang` receipt (item-16470cc1f0e4), not this
+probe's; the probe's own performance receipt `rcpt-5a2bc046275f` has `measured=false` (`rc=1`,
+`cells=[]`), and `rcpt-e4f09dd90d8b` is boot-only. With no ed000ba6 A/B receipt, the nine shipped
+b12x arms stay on `cf5a2a53…`.
+
 ## Ranked retirement for the Muse-Glimmer arm (2026-12-21)
 
 Ranked list `tools/retire-select.py --json --now 2026-12-21T23:27:12Z --base 73b8aba3`

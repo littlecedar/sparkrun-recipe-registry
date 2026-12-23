@@ -335,6 +335,46 @@ class VetoTests(Fixture):
         out = self.run_tool("--now", NOW)
         self.assertIn("in work", out)
 
+    def test_an_accepted_in_work_arm_still_ranks_and_other_vetoes_hold(self) -> None:
+        self.db.add_receipt_history(
+            recipe_path="recipes/lane-c/solo.yaml",
+            observed_at="2026-12-13T00:00:00Z",
+            verdict="healthy",
+            source="house.json",
+        )
+        self.receipt(
+            "recipes/lane-a/arm-a.yaml", created_at="2026-12-13T00:00:00Z", task_id="tid-live"
+        )
+        accept = self.root / "tools" / "retire-accepted.json"
+        accept.parent.mkdir(parents=True, exist_ok=True)
+        accept.write_text(
+            json.dumps(
+                {
+                    "accepted": [
+                        {
+                            "path": "recipes/lane-c/solo.yaml",
+                            "class": "in_work",
+                            "reason": "probe rejected; no measured receipt",
+                            "since": "2026-12-15",
+                        },
+                        {
+                            "path": "recipes/lane-a/arm-a.yaml",
+                            "class": "in_work",
+                            "reason": "accepted in work, still vetoed as a live serve",
+                            "since": "2026-12-15",
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        doc = self.document("--now", NOW, tids={"tid-live"})
+        paths = [row["path"] for row in doc["arms"]]
+        self.assertIn("recipes/lane-c/solo.yaml", paths)
+        self.assertNotIn("recipes/lane-a/arm-a.yaml", paths)
+        out = self.run_tool("--now", NOW, tids={"tid-live"})
+        self.assertIn("live serve", out)
+
     def test_a_pending_gate_vetoes_the_items_recipe(self) -> None:
         self.db.open_gate(
             self.item("recipes/lane-d/gated.yaml"),
