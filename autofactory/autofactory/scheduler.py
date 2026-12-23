@@ -6576,13 +6576,17 @@ class FactoryScheduler:
                     return False, f"deferred:{deferral.reason}"
             return True, ""
 
-        def referenced_items(owner: Item) -> list[Item]:
-            """Support, blocker and gate work the wait depends on."""
+        def referenced_items(owner: Item) -> list[Item] | None:
+            """Support, blocker and gate work the wait depends on.
+
+            ``None`` means a reference lookup failed: the wait freezes rather
+            than letting a bad read expire it.
+            """
             pending: list[Item] = []
             try:
                 pending.extend(self._db.get_unresolved_blockers(owner.id))
             except Exception:  # noqa: BLE001 - a bad dependency read must not expire
-                return []
+                return None
 
             def add_gate_support(owner_id: str) -> None:
                 for gate in self._db.list_gates(item_id=owner_id):
@@ -6591,33 +6595,30 @@ class FactoryScheduler:
                     support_id = gates.support_item_id(gate)
                     work = self._db.get_item(support_id) if support_id else None
                     if work is None:
-                        try:
-                            work = self._db.find_delegated_support_item(gate.id)
-                        except Exception:  # noqa: BLE001
-                            work = None
+                        work = self._db.find_delegated_support_item(gate.id)
                     if work is not None:
                         pending.append(work)
 
-            add_gate_support(owner.id)
-            refs: list[Item] = []
-            seen = {owner.id}
-            while pending:
-                work = pending.pop(0)
-                if work.id in seen:
-                    continue
-                seen.add(work.id)
-                if work.stage in (Stage.DONE, Stage.RETIRED) or work.status in (
-                    ItemStatus.DONE,
-                    ItemStatus.RETIRED,
-                ):
-                    continue
-                refs.append(work)
-                try:
+            try:
+                add_gate_support(owner.id)
+                refs: list[Item] = []
+                seen = {owner.id}
+                while pending:
+                    work = pending.pop(0)
+                    if work.id in seen:
+                        continue
+                    seen.add(work.id)
+                    if work.stage in (Stage.DONE, Stage.RETIRED) or work.status in (
+                        ItemStatus.DONE,
+                        ItemStatus.RETIRED,
+                    ):
+                        continue
+                    refs.append(work)
                     pending.extend(self._db.get_unresolved_blockers(work.id))
-                except Exception:  # noqa: BLE001
-                    pass
-                add_gate_support(work.id)
-            return refs
+                    add_gate_support(work.id)
+                return refs
+            except Exception:  # noqa: BLE001 - any lookup failure freezes the wait
+                return None
 
         def referenced_block(work: Item) -> str:
             """Why referenced work cannot progress right now, or ``""``."""
@@ -6701,7 +6702,10 @@ class FactoryScheduler:
 
         def gate(item: Item, state: str, _started: float) -> tuple[bool, str]:
             if state in ("blocked", "technical_wait") and item.kind is not ItemKind.MERGE_PR:
-                for work in referenced_items(item):
+                refs = referenced_items(item)
+                if refs is None:
+                    return False, "referenced_lookup_error"
+                for work in refs:
                     reason = referenced_block(work)
                     if reason:
                         return False, reason

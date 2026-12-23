@@ -633,6 +633,54 @@ class WaitStateActiveTimeTests(_Base):
 
 
 class DelegatedWaitActiveTimeTests(_Base):
+    def test_referenced_lookup_errors_freeze_blocked_wait(self) -> None:
+        t0 = self.now["ts"]
+        parent = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="parent with lookup fault",
+            stage=Stage.PRE_PRODUCTION,
+            track=Track.PRODUCTION,
+            status=ItemStatus.BLOCKED,
+        )
+        gate = self.db.open_gate(
+            parent.id,
+            GateType.FAILURE_TRIAGE,
+            "delegated without support id",
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "waiting"},
+            },
+            initial_status=GateStatus.DEFERRED,
+            pause_item=False,
+            actor="support",
+        )
+        _stamp(self.db, parent.id, t0)
+        _stamp_gate(self.db, gate.id, t0)
+        sched = self._scheduler(dispatch_slots_fn=lambda: 0)
+        gate_fn = sched._build_active_gate(
+            t0, budget=None, fence=sched.deploy_fence()
+        )
+        with mock.patch.object(
+            self.db, "get_unresolved_blockers", side_effect=RuntimeError("boom")
+        ):
+            self.assertEqual(
+                gate_fn(parent, "blocked", t0),
+                (False, "referenced_lookup_error"),
+            )
+        with mock.patch.object(
+            self.db,
+            "find_delegated_support_item",
+            side_effect=RuntimeError("boom"),
+        ):
+            sched.tick()
+            self.now["ts"] = t0 + 20 * 3600
+            sched.tick()
+            self.assertEqual(_wait_events(self.db, parent.id), [])
+        sched.tick()
+        self.now["ts"] += 7 * 3600
+        sched.tick()
+        self.assertEqual(len(_wait_events(self.db, parent.id)), 1)
+
     def _support_verifying(self, t0: float):
         support = self.db.create_item(
             kind=ItemKind.MODEL,
