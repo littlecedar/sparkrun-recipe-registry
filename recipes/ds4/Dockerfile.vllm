@@ -35,6 +35,9 @@ ENV MODEL_NAME=${MODEL_NAME} \
 
 RUN test -n "${MODEL_NAME}" \
  && test -n "${WEIGHTLESS_STEER_PATH}" \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir \
       "git+https://github.com/msuiche/weightless.git@${WEIGHTLESS_REF}#subdirectory=plugins/vllm"
 
