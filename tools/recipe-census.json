@@ -66,7 +66,7 @@
     "shipped": 0
    },
    "qwen4": {
-    "attic": 40,
+    "attic": 41,
     "shipped": 8
    },
    "rag": {
@@ -75,13 +75,13 @@
    }
   },
   "by_status": {
-   "attic": 206,
+   "attic": 207,
    "shipped": 99
   }
  },
  "counts": {
-  "families": 152,
-  "recipes": 305
+  "families": 153,
+  "recipes": 306
  },
  "families": [
   {
@@ -2142,6 +2142,21 @@
   {
    "attic": 1,
    "family": "qwen4-nvidia-iq4-nl-basalt",
+   "quants": [
+    "nvfp4"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "35B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "qwen4-v1-phonon",
    "quants": [
     "nvfp4"
    ],
@@ -10446,6 +10461,34 @@
    "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
    "draft_model": "",
    "eval_only": false,
+   "family": "qwen4-v1-phonon",
+   "kv_dtype": "",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "pefman/qwen4-35b-a3b-nvfp4-v1-phonon",
+   "model_dtype": "nvfp4",
+   "model_params": "35B",
+   "model_revision": "8b426d112168d3b465f0d27b91af86ded09b5f75",
+   "path": "attic/qwen4/zz-declined-pefman-qwen4-35b-a3b-nvfp4-v1-phonon.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "pefman/qwen4-35b-a3b-nvfp4-v1-phonon",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "phonon",
+    "nvfp4",
+    "qwen4",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
+   "draft_model": "",
+   "eval_only": false,
    "family": "qwen4-nvidia-iq4-nl-basalt",
    "kv_dtype": "",
    "lane": "qwen4",
@@ -10499,6 +10542,6 @@
    ]
   }
  ],
- "source_commit": "4c4b5cdcd73e7ee4c2757aa9b29af6714acf0c6e",
+ "source_commit": "c25e8e7de776f72a64ca942c94dc6a78cf8820cb",
  "version": 1
 }
