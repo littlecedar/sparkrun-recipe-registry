@@ -18,16 +18,16 @@
     "shipped": 7
    },
    "explore": {
-    "attic": 43,
-    "shipped": 22
+    "attic": 44,
+    "shipped": 21
    },
    "glm": {
     "attic": 7,
     "shipped": 0
    },
    "hy": {
-    "attic": 1,
-    "shipped": 4
+    "attic": 2,
+    "shipped": 3
    },
    "ifm": {
     "attic": 7,
@@ -66,8 +66,8 @@
     "shipped": 0
    },
    "qwen4": {
-    "attic": 39,
-    "shipped": 9
+    "attic": 40,
+    "shipped": 8
    },
    "rag": {
     "attic": 0,
@@ -75,8 +75,8 @@
    }
   },
   "by_status": {
-   "attic": 200,
-   "shipped": 105
+   "attic": 203,
+   "shipped": 102
   }
  },
  "counts": {
@@ -641,7 +641,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "hy-mt3-k-m",
    "quants": [
     "q4_k_m"
@@ -649,7 +649,7 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 2,
+   "shipped": 1,
    "shipped_path": "recipes/hy/hy-mt3-30b-a3b-q4km-llamacpp.yaml",
    "sizes": [
     "30.1B total / 3B active"
@@ -666,7 +666,7 @@
     "vllm"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/hy/zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml",
+   "shipped_path": "recipes/hy/hy4-flash-220b-nvfp4-tp2-vllm.yaml",
    "sizes": [
     "220B"
    ]
@@ -1308,7 +1308,7 @@
     "llama-cpp"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/liquidai/zz-liquidai-lfm3-omni-2b-llamacpp.yaml",
+   "shipped_path": "recipes/liquidai/liquidai-lfm3-omni-2b-llamacpp.yaml",
    "sizes": [
     "2B"
    ]
@@ -1983,7 +1983,7 @@
    ]
   },
   {
-   "attic": 32,
+   "attic": 33,
    "family": "qwen3.8-flash-next",
    "quants": [
     "nvfp4"
@@ -1993,7 +1993,7 @@
     "vllm",
     "vllm-distributed"
    ],
-   "shipped": 4,
+   "shipped": 3,
    "shipped_path": "recipes/qwen4/qwen3.8-flash-next-nvfp4-labquant-highcon-sglang.yaml",
    "sizes": [
     "125B",
@@ -2186,7 +2186,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "sage-a1.5-k-m-k-m",
    "quants": [
     "q4_k_m"
@@ -2194,8 +2194,8 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "35.95B"
    ]
@@ -3544,35 +3544,6 @@
   },
   {
    "base_model": "",
-   "container": "scitrera/dgx-spark-llama-cpp:b10549-cu131@sha256:ad14055470c2bd5c2b4c088dc5727d950da00f62408f438f4f3833c704af0dca",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "sage-a1.5-k-m-k-m",
-   "kv_dtype": "fp16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "InternScience/Sage-A1.5-Q4_K_M-GGUF:Q4_K_M",
-   "model_dtype": "q4_k_m",
-   "model_params": "35.95B",
-   "model_revision": "10b179b52f2c841030db327627e707d076b4c8cf",
-   "path": "recipes/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml",
-   "quant": "q4_k_m",
-   "runtime": "llama-cpp",
-   "served": "InternScience/Sage-A1.5",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "vision",
-    "reasoning",
-    "agent",
-    "tools",
-    "apache-2.0"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56",
    "draft_model": "",
    "eval_only": false,
@@ -3600,7 +3571,7 @@
   },
   {
    "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
    "family": "hy-mt3-k-m",
@@ -3641,43 +3612,19 @@
    "model_dtype": "nvfp4",
    "model_params": "220B",
    "model_revision": "30f201acf0b4f9ba178817bcbc04ccfa3ec473f9",
-   "path": "recipes/hy/zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml",
+   "path": "recipes/hy/hy4-flash-220b-nvfp4-tp2-vllm.yaml",
    "quant": "nvfp4",
    "runtime": "vllm",
    "served": "tencent/Hy4-flash",
    "status": "shipped",
    "tags": [
-    "explore",
+    "hy",
+    "hy4",
+    "nvfp4",
     "reasoning",
     "tools",
     "multimodal",
     "large_context"
-   ]
-  },
-  {
-   "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "hy-mt3-k-m",
-   "kv_dtype": "fp16",
-   "lane": "hy",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M",
-   "model_dtype": "q4_k_m",
-   "model_params": "30.1B total / 3B active",
-   "model_revision": "f42e8581c94e4d1b2259d6171fa199a7fae56edd",
-   "path": "recipes/hy/zz-llamacpp-cuda135-engine-bump.yaml",
-   "quant": "q4_k_m",
-   "runtime": "llama-cpp",
-   "served": "tencent/Hy-MT3-30B-A3B",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "mt",
-    "translation"
    ]
   },
   {
@@ -3928,6 +3875,32 @@
    ]
   },
   {
+   "base_model": "https://huggingface.co/LiquidAI/LFM3-Omni-2B",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lfm3-omni-k-m",
+   "kv_dtype": "fp16",
+   "lane": "liquidai",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 0,
+   "model": "LiquidAI/LFM3-Omni-2B-GGUF:Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "2B",
+   "model_revision": "d508b88f08a5b4286f2d2805a6a8d69a0ff44c72",
+   "path": "recipes/liquidai/liquidai-lfm3-omni-2b-llamacpp.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "LiquidAI/LFM3-Omni-2B",
+   "status": "shipped",
+   "tags": [
+    "vision",
+    "audio",
+    "license"
+   ]
+  },
+  {
    "base_model": "",
    "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
    "draft_model": "",
@@ -4031,32 +4004,6 @@
     "audio",
     "asr",
     "tts",
-    "license"
-   ]
-  },
-  {
-   "base_model": "https://huggingface.co/LiquidAI/LFM3-Omni-2B",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lfm3-omni-k-m",
-   "kv_dtype": "fp16",
-   "lane": "liquidai",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 0,
-   "model": "LiquidAI/LFM3-Omni-2B-GGUF:Q4_K_M",
-   "model_dtype": "q4_k_m",
-   "model_params": "2B",
-   "model_revision": "d508b88f08a5b4286f2d2805a6a8d69a0ff44c72",
-   "path": "recipes/liquidai/zz-liquidai-lfm3-omni-2b-llamacpp.yaml",
-   "quant": "q4_k_m",
-   "runtime": "llama-cpp",
-   "served": "LiquidAI/LFM3-Omni-2B",
-   "status": "shipped",
-   "tags": [
-    "vision",
-    "audio",
     "license"
    ]
   },
@@ -5036,30 +4983,6 @@
     "reasoning",
     "long_context",
     "gguf"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:ed000ba638169f27676fdfe22860a2b1630d2d2c8f13cf867cafd48318b5542c",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.8-flash-next",
-   "kv_dtype": "fp8",
-   "lane": "qwen4",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "180B",
-   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
-   "path": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "lcg_favorite"
    ]
   },
   {
@@ -7588,6 +7511,35 @@
   },
   {
    "base_model": "",
+   "container": "scitrera/dgx-spark-llama-cpp:b10549-cu131@sha256:ad14055470c2bd5c2b4c088dc5727d950da00f62408f438f4f3833c704af0dca",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "sage-a1.5-k-m-k-m",
+   "kv_dtype": "fp16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "InternScience/Sage-A1.5-Q4_K_M-GGUF:Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "35.95B",
+   "model_revision": "10b179b52f2c841030db327627e707d076b4c8cf",
+   "path": "attic/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "InternScience/Sage-A1.5",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "vision",
+    "reasoning",
+    "agent",
+    "tools",
+    "apache-2.0"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
    "draft_model": "",
    "eval_only": false,
@@ -7943,6 +7895,32 @@
     "tools",
     "multimodal",
     "large_context"
+   ]
+  },
+  {
+   "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "hy-mt3-k-m",
+   "kv_dtype": "fp16",
+   "lane": "hy",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "30.1B total / 3B active",
+   "model_revision": "f42e8581c94e4d1b2259d6171fa199a7fae56edd",
+   "path": "attic/hy/zz-llamacpp-cuda135-engine-bump.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "tencent/Hy-MT3-30B-A3B",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "mt",
+    "translation"
    ]
   },
   {
@@ -10142,6 +10120,30 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:ed000ba638169f27676fdfe22860a2b1630d2d2c8f13cf867cafd48318b5542c",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8-flash-next",
+   "kv_dtype": "fp8",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "180B",
+   "model_revision": "c7905098299b9db92f4fa6814759be6e609632f7",
+   "path": "attic/qwen4/arms/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
+   "status": "attic",
+   "tags": [
+    "lcg_favorite"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
    "draft_model": "",
    "eval_only": false,
@@ -10498,6 +10500,6 @@
    ]
   }
  ],
- "source_commit": "f70d3e204ba3ccc70bc8c16f303e690730ff00aa",
+ "source_commit": "db508ff0831de5d4702f179d9ea88fdac40c99b5",
  "version": 1
 }

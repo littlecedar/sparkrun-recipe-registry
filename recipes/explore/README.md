@@ -45,8 +45,9 @@ over the LiquidAI LFM3 family, so its digest re-resolution footnote now lives in
 README.
 
 **The Hy arms moved to [`recipes/hy/`](../hy/)** on 2026-12-16: `hy-mt3-30b-a3b-bf16-translation-vllm`,
-the two `zz-hy4-flash-220b` arms and the `zz-llamacpp-cuda135-engine-bump` vehicle now live in the Hy
-lane.
+`hy-mt3-30b-a3b-q4km-llamacpp` and the `zz-hy4-flash-220b-nvfp4-tp2-vllm` probe now live in the Hy
+lane; the BF16 Hy4-flash quartet arm and the `zz-llamacpp-cuda135-engine-bump` vehicle are retired
+under `attic/hy/`.
 
 ## Contents
 
@@ -67,7 +68,6 @@ lane.
 - [zz-ernie-5.5-flash-base-tp4-sglang](#zz-ernie-55-flash-base-tp4-sglang)
 - [ernie-5.5-flash-base-tp4-flashinfer-sparse-sglang](#ernie-55-flash-base-tp4-flashinfer-sparse-sglang)
 - [zz-sage-a1.5-35b-a3b-fp8-sglang](#zz-sage-a15-35b-a3b-fp8-sglang)
-- [zz-sage-a1.5-35b-a3b-q4km-llamacpp](#zz-sage-a15-35b-a3b-q4km-llamacpp)
 - [zz-kimi-k3.1-pro-superexpert-24b-q4p-ref-vllm](#zz-kimi-k31-pro-superexpert-24b-q4p-ref-vllm)
 - [kimi-k3.1-pro-pruned75-mxfp4-vllm-tp4 and siblings retired 2026-11-21](#kimi-k31-pro-pruned75-mxfp4-vllm-tp4-and-siblings-retired-2026-11-21)
 - [Kimi-K3.1-Pro spinoffs: REAPs, drafters and the EXL3 2-bit](#kimi-k31-pro-spinoffs-reaps-drafters-and-the-exl3-2-bit)
@@ -1136,16 +1136,21 @@ the `mad-science/TODO.md` item **Probe `InternScience/Sage-A1.5`**.
 Re-pinned to `lmsysorg/sglang:v1.0.0@sha256:02dea624…` by the 2026-12-01 CVE pass; the fresh boot
 on 2026-12-02 was PASS (`sglang 1.0.0`, ready, chat `finish_reason=length`).
 
-## [zz-sage-a1.5-35b-a3b-q4km-llamacpp](zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml)
+## zz-sage-a1.5-35b-a3b-q4km-llamacpp — retired 2026-12-22
+
+**Retired to [`attic/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml`](../../attic/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml) on 2026-12-22** ([manifest](../../attic/explore/ARMS-MANIFEST.md)): promotion fails the lane C10 bar (**85.2 < 116.27** t/s; C1 72.1 passes 69.28) and the house miss carries a deterministic model reasoning-loop defect. Retired sibling: [`attic/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml`](../../attic/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml).
 
 llama.cpp · **1 node (TP=1)** · **Boot-verified 2026-11-20 at ten slots; receipt
 `head:~/benchmarks/tp2-completion-20261120/sage-a1.5-35b/`**.
 
 The recipe ships `parallel: 4`, which is how the earlier c10 cell ran ten streams over four slots, so
-this boot carried `-o parallel=10` (`--ctx-size 262144 --kv-unified`). Ladder (5 runs/cell, depth 0,
-pp 2048 / tg 128): c1 **1971.2 / 72.1**, c2 **1861.0 / 99.9**, c5 **1748.1 / 100.2**, c10
-**1674.6 / 85.2** t/s, ttfr 939 / 1984 / 4714 / 8238 ms. House battery **36/37** (EASY 19/19,
-HARD 17/18) in 4 m 53 s; the single miss is `trick-1`, an empty reply.
+this boot carried `-o parallel=10` (`--ctx-size 262144 --kv-unified`) — the checked-in recipe never
+carried the measured geometry. Ladder (5 runs/cell, depth 0, pp 2048 / tg 128): c1 **1971.2 / 72.1**,
+c2 **1861.0 / 99.9**, c5 **1748.1 / 100.2**, c10 **1674.6 / 85.2** t/s, ttfr 939 / 1984 / 4714 /
+8238 ms. House battery **36/37** (EASY 19/19, HARD 17/18) in 4 m 53 s; the single miss `hard/trick-1`
+is a deterministic model reasoning loop, not a serve defect — 4/4 empty replies (3/3 on 2026-11-22 in
+108/111 requests: 200 `finish_reason=length`, `content=""`, 16,063 chars of `reasoning_content` at
+4096 tokens). Repeat receipt: `head:~/benchmarks/sage-20261122/run.md`.
 
 The vendor's own Q4_K_M GGUF of Sage-A1.5 — trunk plus the bundled vision projector, architecture
 `qwen35moe` — on the resident scitrera pin. What to watch: `entrypoint: ""` is load-bearing (the image
@@ -1909,7 +1914,8 @@ state, measured histories, selection receipts, serving traps, the candidate rese
 archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe, 4 retired probes
 2026-11-19, 4 retired 2026-11-20, 1 retired 2026-12-17, and the 2026-12-22 retirements: 1 probe, the
 two ranked conservation arms `kolibri-1-apex-24bpw-llamacpp` and
-`mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm`, and MiMo's diagnosis + lane-local mods).
+`mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm`, MiMo's diagnosis + lane-local mods, and
+`zz-sage-a1.5-35b-a3b-q4km-llamacpp`).
 
 
 
@@ -1957,6 +1963,7 @@ two ranked conservation arms `kolibri-1-apex-24bpw-llamacpp` and
 | [`zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap-loadmode.yaml`](../../attic/explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap-loadmode.yaml) | Retired 2026-11-20 — the maintained copy of the mmap A side (revision `4159d684`, `--load-mode none` spelling); mmap ON vs the shipped OFF: **108.80 vs 110.64 / 151.78 vs 151.87 / 196.48 vs 208.28 / 143.45 vs 144.82** t/s, worst cell C5 −5.7 %. Receipt `~/benchmarks/mellum-mmap-20261019/`. |
 | [`lumine2-9.65b-bf16-vision-tools-vllm.yaml`](../../attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml) | Retired 2026-12-17 — **deterministic llama-benchy coherence-gate failure**: four healthy boots (`perf:healthy:clean`, oom clean, TTR ~260 s, quality battery mostly passing) all failed at d0 c1 with `Coherence test FAILED: Expected 'Paris'. Got: The capital of France反过来...`, leaving `throughput.cells` empty; the BC chat template adds no implicit thinking prefix and no recipe knob changes the answer. Evidence: [`LUMINE2-SNAPSHOT.md`](LUMINE2-SNAPSHOT.md#assessment-outcome--retired-2026-12-17); receipt `run-fd509c81bcb8`. |
 | [`zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml`](../../attic/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml) | Retired 2026-12-22 — boot-verified reference route only (receipt `head:~/benchmarks/tp2-completion-20261120/sensenova-loop-9b/`), no serving measurement path; llama.cpp registers no `sensenova_loop`, vLLM PR #64832 and SGLang PR #47281 were unmerged. |
+| [`zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml`](../../attic/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml) | Retired 2026-12-22 — **promotion fails the lane C10 bar (85.2 < 116.27)**; 2026-11-20 ten-slot ladder C1 **72.1** / C2 **99.9** / C5 **100.2** / C10 **85.2** t/s (prefill 1971.2 / 1861.0 / 1748.1 / 1674.6), house **36/37** (EASY 19/19, HARD 17/18). The one miss `hard/trick-1` is a deterministic model reasoning loop, not a serve defect: **4/4** empty replies across 2026-11-20 and 2026-11-22 (3/3 in 108/111; 200 `finish_reason=length`, `content=""` with 16,063 chars of `reasoning_content` at 4096 tokens). The recipe shipped `parallel: 4` while the measured ten-slot ladder ran `-o parallel=10`, so the checked-in geometry was never the measured one. Receipts `head:~/benchmarks/tp2-completion-20261120/sage-a1.5-35b/` and `head:~/benchmarks/sage-20261122/run.md`. Retired sibling: [`attic/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml`](../../attic/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml). |
 
 
 ---
