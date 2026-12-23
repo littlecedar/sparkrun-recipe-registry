@@ -78,16 +78,9 @@ command: >
   --load-mode {load_mode}
   --cont-batching
   --metrics
-# Verification probe, wired into the support boot. sparkrun keeps the serve up
-# for 180 s after readiness and the factory harvests the container's
-# /tmp/sparkrun_serve.log plus the staged remote-stage directory (including
-# outputs/). post_commands runs on the head node (the control machine), where
-# python3 and the drama fixture live, and stages the lane's copy of
-# tools/audio-asr-tts-probe.py beside the recipe as mods/lfm3-audio-probe.
-# Scores the same three cells as the 2026-11-07 first boot (ASR, TTS,
-# roundtrip), records HTTP status, latency, WER, WAV properties, container
-# cgroup memory and llama-server VmHWM, and always exits 0 so a failed cell is
-# evidence rather than a launch failure.
+# Host-side verification probe; not a container pre_exec mod. Keep the hook
+# outside the folded `command:` scalar so sparkrun does not append it to the
+# llama-server argv.
 post_commands:
   - command: >-
       set +e;
