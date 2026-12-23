@@ -8,8 +8,10 @@ import sqlite3
 import stat
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
+import urllib.request
 from pathlib import Path
 
 from autofactory.config import load_fleet_config
@@ -4160,6 +4162,33 @@ class ParentRunIdTests(unittest.TestCase):
         for value, parent in cases.items():
             with self.subTest(value=value):
                 self.assertEqual(parent_run_id(value), parent)
+
+
+class TestServerThreadConnectionTests(unittest.TestCase):
+    def test_requests_close_their_handler_thread_db_connection(self) -> None:
+        from autofactory.api import FactoryAPI
+        from tests.support import FactoryTestServer
+
+        with tempfile.TemporaryDirectory() as td:
+            db = FactoryDB(Path(td) / "factory.db")
+            db.initialize()
+            db.close_thread_connection()
+            server = FactoryTestServer(FactoryAPI(db)).start(background=True)
+            try:
+                for path in ("/api/status", "/api/events?once=1"):
+                    with self.subTest(path=path):
+                        with urllib.request.urlopen(f"{server.base_url}{path}", timeout=5) as resp:
+                            resp.read()
+                        deadline = time.monotonic() + 2.0
+                        while db._connections and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                        self.assertFalse(
+                            db._connections,
+                            f"{path}: handler thread leaked its FactoryDB connection",
+                        )
+            finally:
+                server.stop()
+                db.close()
 
 
 if __name__ == "__main__":

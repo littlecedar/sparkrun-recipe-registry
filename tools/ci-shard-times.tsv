@@ -317,7 +317,7 @@ ms	tests	kind	unit
 716	35	module	tests.test_container_build
 282	1	module	tests.test_dagr_board
 1483	59	module	tests.test_daily_report
-1192	101	module	tests.test_db
+1794	102	module	tests.test_db
 390	6	module	tests.test_deferral_dedupe
 653	39	module	tests.test_deploy_fence
 68109	33	module	tests.test_deploy_script
