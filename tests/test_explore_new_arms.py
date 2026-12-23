@@ -55,7 +55,7 @@ EXPLORE = REPO_ROOT / "recipes" / "explore"
 ARMS = (
     "poolside-laguna-m1-nvfp4-vllm-tp2.yaml",
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
-    "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
+    "ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
 )
 
 LAGUNA_M1 = "poolside-laguna-m1-nvfp4-vllm-tp2.yaml"
@@ -69,9 +69,9 @@ LAGUNA_M1 = "poolside-laguna-m1-nvfp4-vllm-tp2.yaml"
 # of the older child.
 RIPPLE_ARMS = (
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
-    "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
+    "ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
 )
-RIPPLE_DFLASH = "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml"
+RIPPLE_DFLASH = "ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml"
 RIPPLE_BF16 = "zz-ripple-65b-preview-bf16-tp2-vllm.yaml"
 RIPPLE_DRAFT = "ricursiveAI/Ripple-65B-Preview-DFlash2"
 # The BF16 cell booted the fleet-local relayed copy of the older arm64 child

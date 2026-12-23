@@ -243,6 +243,7 @@ Lane doc: [`recipes/explore/README.md`](recipes/explore/README.md).
 | muse-glimmer-30b-q4km-thinking-tools-llamacpp | ✨🐢🧠🔧 | 12.5 | 24.6 | 29.4 | 61.3 | 16.76GB | — | /v1/chat/completions | 1 | [Model][meta-models/Muse-Glimmer-30B-GGUF] |
 | ternary-bonsai-2-9b-q2_0-llamacpp             | 👀🚀🧠   |        75.5 |  129.2 |  152.0 |   129.8 |               2.38GB |     — | /v1/chat/completions |  1 | [Model][prism-ml/Ternary-Bonsai-2-9B-gguf]                                                                                                                                                                                                                               |
 | spark-x2.6-4b-bf16-sglang                     | 🧠🦾🔧   |       20.38 |  46.38 |  99.27 |  156.20 |                8.22GB |   85% | /v1/chat/completions |  1 | [Model][XHToken/Spark-X2.6-4B] |
+| ripple-65b-preview-nvfp4-tp1-dflash2-vllm | ✨🐢🧠🦾🔧 | 9.9 | 16.5 | 24.2 | 34.5 | 57.2GB + 8.07GB draft | 75% | /v1/chat/completions | 1 | [Model][ricursiveAI/Ripple-65B-Preview-NVFP4] [Draft][ricursiveAI/Ripple-65B-Preview-DFlash2] |
 | ernie-5.5-flash-base-tp4-flashinfer-sparse-sglang | ✨📜 | — | — | — | — | 268.65GB | 78% | /v1/completions | 4 | [Model][baidu/ERNIE-5.5-Flash-Base] |
 | twil-8b-bf16-reasoning-sglang                 | 🧠📜    |           — |      — |      — |       — |               17.6GB |     — | /v1/chat/completions |  1 | [Model][webAI-Official/TwIL-8B] |
 | minicpm5-15b-a2.5b-bf16-longctx-tools-vllm | 🐢🚚🔧 | 38.23 | 56.04 | 82.30 | 110.50 | 15B-A2.5B bf16 · 524k ctx | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) |
@@ -390,6 +391,8 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [ornith-ai/Ornith-1.5-9B-NVFP4]: https://huggingface.co/ornith-ai/Ornith-1.5-9B-NVFP4
 [ornith-ai/Ornith-1.5-9B-DFlash]: https://huggingface.co/ornith-ai/Ornith-1.5-9B-DFlash
 [poolside/Laguna-M.1-NVFP4]: https://huggingface.co/poolside/Laguna-M.1-NVFP4
+[ricursiveAI/Ripple-65B-Preview-NVFP4]: https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4
+[ricursiveAI/Ripple-65B-Preview-DFlash2]: https://huggingface.co/ricursiveAI/Ripple-65B-Preview-DFlash2
 [XHToken/Spark-X2.6-4B]: https://huggingface.co/XHToken/Spark-X2.6-4B
 [webAI-Official/TwIL-8B]: https://huggingface.co/webAI-Official/TwIL-8B
 [Viggle/Viggle-Remake]: https://huggingface.co/Viggle/Viggle-Remake
