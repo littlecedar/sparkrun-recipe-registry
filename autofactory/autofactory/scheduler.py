@@ -250,7 +250,10 @@ def _repair_finished_on_branch(item: Item, branch: str, head_sha: str) -> bool:
     """
     if not head_sha:
         return False
-    if item.stage is not Stage.DONE and item.status is not ItemStatus.DONE:
+    if (
+        item.stage is not Stage.DONE
+        and item.status not in {ItemStatus.DONE, ItemStatus.AWAITING_MERGE}
+    ):
         return False
     if item.pr_branch == branch and _content_final(item, head_sha)[0]:
         return True
@@ -452,6 +455,16 @@ def _owner_decision(
         ),
         None,
     )
+    if done_fix is None:
+        done_fix = next(
+            (
+                item
+                for item in repairs
+                if item.pr_branch == branch
+                and _repair_finished_on_branch(item, branch, head_sha)
+            ),
+            None,
+        )
     owners = [item for item in candidates if not is_merge_repair(item)]
     if len(owners) > 1:
         return "", "owning_item_ambiguous", {
