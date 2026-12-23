@@ -78,3 +78,41 @@ command: >
   --load-mode {load_mode}
   --cont-batching
   --metrics
+# Verification probe, wired into the support boot. sparkrun keeps the serve up
+# for 180 s after readiness and the factory harvests the container's
+# /tmp/sparkrun_serve.log plus the staged remote-stage directory (including
+# outputs/). post_commands runs on the head node (the control machine), where
+# python3 and the drama fixture live, and stages the lane's copy of
+# tools/audio-asr-tts-probe.py beside the recipe as mods/lfm3-audio-probe.
+# Scores the same three cells as the 2026-11-07 first boot (ASR, TTS,
+# roundtrip), records HTTP status, latency, WER, WAV properties, container
+# cgroup memory and llama-server VmHWM, and always exits 0 so a failed cell is
+# evidence rather than a launch failure.
+post_commands:
+  - command: >-
+      set +e;
+      recipe=$(docker inspect -f '{{index .Config.Labels "sparkrun.recipe"}}' {container_name} 2>/dev/null);
+      stage=$(cd "$(dirname "$recipe")/../.." 2>/dev/null && pwd);
+      out="$stage/outputs/asr-tts.json";
+      log="$stage/outputs/audio-probe.log";
+      mkdir -p "$stage/outputs";
+      {
+      echo "=== lfm3-audio-probe $(date -u +%Y-%m-%dT%H:%M:%SZ) base=http://{head_ip}:{port} recipe=$recipe ===";
+      python3 "$(dirname "$recipe")/mods/lfm3-audio-probe/probe.py" --base-url http://{head_ip}:{port} --wav "$HOME/benchmarks/omni-repin-20261107/drama-weights/drama.wav" --statement "The quarterly report is due on Thursday, so please finish it by noon." --lang en --json "$out";
+      echo "probe_rc=$?";
+      echo "--- container cgroup memory (memory.current / memory.peak bytes) ---";
+      docker exec {container_name} cat /sys/fs/cgroup/memory.current 2>/dev/null || echo unreadable;
+      docker exec {container_name} cat /sys/fs/cgroup/memory.peak 2>/dev/null || true;
+      echo "--- llama-server VmHWM ---";
+      docker exec {container_name} sh -c 'for d in /proc/[0-9]*; do [ "$(cat "$d/comm" 2>/dev/null)" = llama-server ] && { echo "$d"; grep -H VmHWM "$d/status"; }; done';
+      echo "--- asr-tts.json ---";
+      cat "$out" 2>/dev/null || echo missing;
+      } > "$log" 2>&1;
+      docker exec {container_name} sh -c ': >> /tmp/sparkrun_serve.log; chmod 0666 /tmp/sparkrun_serve.log' 2>/dev/null;
+      docker exec -i {container_name} sh -c 'cat >> /tmp/sparkrun_serve.log' < "$log" 2>/dev/null;
+      bench="$HOME/benchmarks/tp12-$(date +%Y%m%d)/zz-liquidai-lfm3-audio-2b-llamacpp";
+      mkdir -p "$bench";
+      cp "$out" "$log" "$bench/" 2>/dev/null;
+      cat "$log";
+      exit 0
+    timeout: 240
