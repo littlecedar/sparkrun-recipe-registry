@@ -18205,3 +18205,32 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   the AGENTS.md metadata-snapshot row. Workload stopped cleanly on `node-35` and the lease was
   released. Validation: `sparkrun recipe validate --json
   recipes/liquidai/liquidai-lfm3-omni-2b-llamacpp.yaml` passed (0 errors, 0 warnings).
+
+## 2026-12-23 — Unified flare-glp runtime hardware verification and merge
+
+- **Landed.** PR #837 (branch `agent/flare-glp-runtime-unify`) merged through the merge queue as
+  `f0c79019bb21e612948de8aadba73c84412ae600`. All six `flare-glp` recipes now pin the single
+  unified image `sha256:36caded5f9b72a9662e49fd84bf77dc889415dc1c59831c4d8004017ea190f17`
+  (`flare-glp/pin.json`, Hyperflare v0.7.10 prep `1e4df717`), with the shared proxy/plugin
+  carrying `no_log_path` suppression and `allow_origin` rendering. Follow-up fixes in the same
+  PR regenerated `APPMAP.md`/CI shard weights (`674396df`) and fixed `tools/boot-watchdog.py`
+  to arm under the head's Python 3.12 (`532d594b`).
+- **Hardware verification.** On the WOPR fleet with the worktree recipe paths: preflight
+  `flare inspect --all --json` on the materialized NemoChonk/DS4/Muse cores matched the recipe
+  comments (TP 1/4/1, max_active 8/32/4, page_tokens 64/128/128, engram_tables 0/2/0); NemoChonk
+  TP=1, DS4 TP=4 and Muse TP=1 boots all passed protocol verification (6/6), request logging,
+  default `/metrics`/`/health`/`/v1/models` suppression (exact path, query ignored), custom
+  `no_log_path=/tokenize` suppression with forwarding intact, and origin controls (keyless
+  cross-origin POST 403; allowlisted origin and no-Origin 200). DS4 all four ranks joined over
+  RoCE (concurrency 16, 8,388,608 KV tokens/65,536 pages, 16,384 MiB embedding row cache);
+  Muse used `gb10-tp1`, MTP 15 and disk prefix cache. Receipts: head
+  `~/benchmarks/flare-glp-unify-20261223/` and local `.scratch/flare-glp-unify-20261223/`.
+- **Decisions/limits.** DS4 rendezvous token auth stays deferred by settled design (warning
+  path verified, no `--rendezvous-token-file`). DS4 single-host `flare plan` refuses TP=4 with a
+  pointer to `flare orbit run CORE --dry-run`; GLP GGUF vectors were verified by SHA-256 since
+  `flare inspect` only accepts safetensors. Boots used the standard recipes; custom suppression
+  and allow-origin overrides were exercised on NemoChonk TP=1. Autofactory was stopped for the
+  operator-authorized window and remains stopped; the fleet has no running containers.
+- **Remains.** No open work for this change; the dedicated session record was appended on this
+  follow-up PR. Restore autofactory with `systemctl --user start autofactory-logs.service
+  autofactory.service` when the next window is wanted.
