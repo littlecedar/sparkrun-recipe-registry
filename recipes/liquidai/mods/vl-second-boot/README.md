@@ -6,13 +6,23 @@ mod when the arm is promoted or retired.
 
 `run.sh` is only a pre-launch guard. After readiness, the recipe's
 `post_commands` hook runs `post.sh` on sparkrun's control machine. That script
-finds the serving container by its staged recipe label, copies the engine log,
-and runs `probe.py` against the image and no-image forms of the same prompt.
-The probe uses the synthetic solid-colour fixture and a 512-token answer budget.
+uses `SPARKRUN_HEAD_HOST` to reach the serving node over SSH, finds the rank-0
+container by its staged recipe label, copies the engine log through the same
+connection, and runs `probe.py` against the image and no-image forms of the same
+prompt. The probe uses the synthetic solid-colour fixture and a 512-token answer
+budget.
 
-The hook runs on the factory head and uses its SSH access to copy the engine log
-from the serving container. It records the staged recipe path, task/cluster id,
-container name, model revision, and image reference in the JSON receipt.
+The hook environment provides the staged recipe path as `SPARKRUN_RECIPE_NAME`
+and the serving node as `SPARKRUN_HEAD_HOST`. Docker commands therefore run on
+the serving node, not on the control machine; `post.sh` wraps them in one SSH
+helper and quotes every argument for the remote shell. It records the staged
+recipe path, task/cluster id, container name, model revision, and image
+reference in the JSON receipt.
+
+The first factory boot on 2026-12-23 was healthy, but `post.sh` looked for the
+container with local `docker ps` on the control machine. It found none and exited
+before running the probe, so that boot produced no VL receipt. The SSH path above
+is the correction for the confirming boot; it has not yet produced a receipt.
 
 The receipt contains `vl.json`, `serve.log`, and `probe.log` under the staged
 `outputs/vl-second-boot/` directory, which the factory harvests with the boot.

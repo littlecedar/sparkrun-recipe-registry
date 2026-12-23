@@ -427,8 +427,11 @@ The second-boot verification hook is provided by
 [`mods/vl-second-boot`](mods/vl-second-boot/README.md). It runs the image and
 no-image probe after readiness and harvests `vl.json`, `serve.log`, and
 `probe.log` with the factory boot receipt. The first factory boot on 2026-12-23
-was healthy but did not run this instrument; no second-boot VL receipt or
-promotion decision is claimed yet.
+was healthy, but the hook looked for the serving container with local `docker ps`
+on the control machine instead of reaching the selected node over SSH. It exited
+before running the probe, so no second-boot VL receipt or promotion decision was
+produced. The hook now uses `SPARKRUN_HEAD_HOST` for the node-side container and
+log operations; a confirming boot has not yet been recorded.
 
 **Measurement (2026-11-07, `.35`, task `sparkrun_7811ff72bdbb3263_72e5480a15ca`, port 8023).** One
 synthetic 512×512 solid-colour fixture, `temperature 0`, `cache_prompt: false`, engine-native

@@ -18,15 +18,31 @@ stage_root="$(cd "${recipe_dir}/../.." && pwd)"
 output_dir="${stage_root}/outputs/vl-second-boot"
 mkdir -p "${output_dir}"
 
-# post_commands runs on the factory head. SPARKRUN_RECIPE_NAME is the exact
-# staged recipe path used for the serving container's sparkrun.recipe label.
-container="$(docker ps --filter "label=sparkrun.recipe=${recipe_path}" --format '{{.Names}}')"
-container="${container%%$'\n'*}"
-if [[ -z "${container}" ]]; then
-  log "no serving container carries the staged recipe label"
+# post_commands runs on the control machine, while the serving container runs
+# on the selected node. Docker is therefore local to the node, not to this
+# shell. SPARKRUN_HEAD_HOST is the node running rank 0; the factory labels its
+# container with the exact staged recipe path used in SPARKRUN_RECIPE_NAME.
+head_host="${SPARKRUN_HEAD_HOST:?SPARKRUN_HEAD_HOST is required}"
+ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR)
+
+remote_docker() {
+  local remote_cmd
+  # Quote each argument for the remote shell instead of interpolating a
+  # hand-built docker command line.
+  printf -v remote_cmd '%q ' docker "$@"
+  ssh "${ssh_opts[@]}" -n "${head_host}" "${remote_cmd}"
+}
+
+if ! container="$(remote_docker ps --filter "label=sparkrun.recipe=${recipe_path}" --format '{{.Names}}')"; then
+  log "could not query serving containers on ${head_host}"
   exit 1
 fi
-image_ref="$(docker inspect --format '{{.Config.Image}}' "${container}")"
+container="${container%%$'\n'*}"
+if [[ -z "${container}" ]]; then
+  log "no serving container carries the staged recipe label on ${head_host}"
+  exit 1
+fi
+image_ref="$(remote_docker inspect --format '{{.Config.Image}}' "${container}")"
 
 if [[ -n "${SPARKRUN_BASE_URL:-}" ]]; then
   base_url="${SPARKRUN_BASE_URL%/v1}"
@@ -35,10 +51,11 @@ else
   base_url="http://${SPARKRUN_HEAD_IP:?SPARKRUN_HEAD_IP is required}:${SPARKRUN_PORT:?SPARKRUN_PORT is required}"
 fi
 
-# The engine writes its log inside the container. The post_commands hook runs
-# on the factory head, so Docker is local to this script.
-if docker exec "${container}" test -r /tmp/sparkrun_serve.log; then
-  docker cp "${container}:/tmp/sparkrun_serve.log" "${output_dir}/serve.log"
+# The engine writes its log inside the container on the serving node. Copy it
+# through SSH so the receipt contains the log even though this hook is not on
+# that node.
+if remote_docker exec "${container}" test -r /tmp/sparkrun_serve.log; then
+  remote_docker exec "${container}" cat /tmp/sparkrun_serve.log > "${output_dir}/serve.log"
 else
   : > "${output_dir}/serve.log"
   log "serve log was not readable; footprint will be marked not provided"
@@ -63,8 +80,8 @@ set -e
 cat "${output_dir}/probe.log"
 printf 'probe_exit_code=%s\n' "${probe_rc}" >> "${output_dir}/probe.log"
 
-if docker exec "${container}" test -r /tmp/sparkrun_serve.log; then
-  docker cp "${container}:/tmp/sparkrun_serve.log" "${output_dir}/serve.log" || \
+if remote_docker exec "${container}" test -r /tmp/sparkrun_serve.log; then
+  remote_docker exec "${container}" cat /tmp/sparkrun_serve.log > "${output_dir}/serve.log" || \
     log "could not refresh serve.log; retaining the pre-probe copy"
 fi
 
