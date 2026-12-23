@@ -1,0 +1,64 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE - not a runnable arm and never booted.
+#
+# Records the decline of update finding 6c02910b87c0 for
+# williamliao/Qwen4-35B-A3B-NVFP4-MTP-GGUF (HF API repo sha
+# 13fc0a5379e1ba9c01ed966989102661914cb8c0, recorded as the declined repo's
+# identity only - no model_revision is pinned here). The Hugging Face API reports
+# license apache-2.0, library_name gguf, and tags gguf/llama.cpp plus
+# base_model: nvidia/Qwen4-35B-A3B-NVFP4 (quantized); its tree contains only
+# .gitattributes, README.md, Qwen4-35B-A3B-Dflash2-Q8_0.gguf and
+# Qwen4-35B-A3B-NVFP4-FP8.gguf. It is an unofficial community llama.cpp
+# conversion: there is no config.json, tokenizer, processor or preprocessor
+# file, and no safetensors. The shipped recipe
+# recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml serves the vendor NVIDIA
+# ModelOpt NVFP4 safetensors snapshot nvidia/Qwen4-35B-A3B-NVFP4 at
+# 8e5a3e908c39c939720386f56dccabdcc4da79d1, and its pre_exec hook and SGLang
+# ModelOpt NVFP4 + NEXTN MTP load path require that NVIDIA snapshot layout;
+# repinning to a GGUF would make the arm unservable. The finding carries no
+# resolved 40-character model_revision, so none is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: williamliao/Qwen4-35B-A3B-NVFP4-MTP-GGUF
+container: lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 6c02910b87c0:
+  williamliao/Qwen4-35B-A3B-NVFP4-MTP-GGUF. An unofficial community llama.cpp
+  GGUF conversion (library_name: gguf, two .gguf files, no config.json,
+  tokenizer, processor or safetensors) that SGLang cannot serve in place of the
+  pinned vendor nvidia/Qwen4-35B-A3B-NVFP4 ModelOpt NVFP4 safetensors snapshot.
+  Repinning the shipped SGLang arm would make it unservable. Not adopted;
+  archival only.
+
+metadata:
+  model_url: https://huggingface.co/williamliao/Qwen4-35B-A3B-NVFP4-MTP-GGUF
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "35B"
+  model_dtype: nvfp4
+  tags: declined, gguf, llama.cpp, nvfp4, fp8, qwen4, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: williamliao/Qwen4-35B-A3B-NVFP4-MTP-GGUF
+  tokenizer_path: nvidia/Qwen4-35B-A3B-NVFP4
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.65
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tokenizer-path {tokenizer_path}
+  --tp {tensor_parallel}
+  --host {host}
+  --port {port}
