@@ -21,8 +21,13 @@ Implements the owner's scheduling policy:
    merge job is a serialized slot exempt from every cap; a merge-repair card
    (the merge code's maintenance item carrying ``spec.merge_fix``) runs under
    ``merge_repair`` (absent or null = unlimited, the shipped default; 0 stops
-   starts), exempt from the support track and stage caps but subject to the
-   overall cap, ordered after merges and before production.
+   starts), exempt from the support track and stage caps except an explicit
+   zero stage cap on its own stage (an absolute stop), but subject to the
+   overall cap, ordered after merges and before production. A zero stage cap is
+   absolute for ordinary and repair dispatch and for forced turns: neither a
+   forced turn nor a repair exemption bypasses it, while the mechanical merge
+   and asset lanes keep their own exemptions; positive caps keep their existing
+   bypasses.
 7. Strict gate enforcement: items with any ``pending`` or ``deferred`` gate are
    never scheduled.
 8. Unhandled exception catch-all: any unexpected exception pauses the item cleanly
@@ -6360,8 +6365,6 @@ class FactoryScheduler:
         budget: Mapping[str, Any] | None = None,
     ) -> str:
         """The one recorded skip reason when a live cap blocks this item, else ``""``."""
-        if _force_turn_pending(item):
-            return ""
         if item.kind is ItemKind.MERGE_PR:
             # The merge lane: its own slot, exempt from the support track,
             # stage caps and the global total (a merge is not a stage turn).
@@ -6374,17 +6377,35 @@ class FactoryScheduler:
             if merge_active >= 1:
                 return "merge_in_flight"
             return ""
-        if is_merge_repair(item):
-            # Repairs have their own live lever; they consume no support track or
-            # stage cap, and the overall cap is checked by the caller. A null cap
-            # is unlimited; 0 still stops starts.
-            cap = limits.merge_repair
-            if cap is not None and repair_active >= cap:
-                return "at_repair_limit"
-            return ""
         if item.kind is ItemKind.ASSET:
             # Acquisition cards are mechanical: exempt from the spend hard stop
             # and production track/stage caps, bounded by the global cap only.
+            return ""
+        stage = item.stage.value
+        stage_cap = limits.stage_cap(stage)
+        # A zero stage cap is an absolute operator stop: it refuses ordinary
+        # dispatch, forced turns and merge-repair cards before their exemptions,
+        # which only bypass a saturated positive (or unset) cap. The mechanical
+        # merge-job and asset lanes returned above and keep their own exemptions.
+        if stage_cap == 0:
+            return f"at_stage_limit:{stage}"
+        if is_merge_repair(item) and limits.merge_repair == 0:
+            return "at_repair_limit"
+        if _force_turn_pending(item):
+            # A forced turn still obeys zero caps (and never starts a disabled
+            # lane), but may bypass a saturated positive cap and spend limits.
+            if not is_merge_repair(item) and limits.track_cap(kind) == 0:
+                return f"at_track_limit:{kind.value}"
+            if limits.stage_cap("troubleshooting") == 0:
+                return "at_stage_limit:troubleshooting"
+            return ""
+        if is_merge_repair(item):
+            # Repairs have their own live lever; they consume no support track or
+            # stage cap, and the overall cap is checked by the caller. A null cap
+            # is unlimited; 0 stops starts (handled above before forced turns).
+            cap = limits.merge_repair
+            if cap is not None and repair_active >= cap:
+                return "at_repair_limit"
             return ""
         if budget:
             # A spend hard stop refuses only new agent work; the two mechanical
@@ -6399,8 +6420,6 @@ class FactoryScheduler:
         track_cap = limits.track_cap(kind)
         if track_active.get(kind.value, 0) >= track_cap:
             return f"at_track_limit:{kind.value}"
-        stage = item.stage.value
-        stage_cap = limits.stage_cap(stage)
         if stage_cap is not None and stage_active.get(stage, 0) >= stage_cap:
             return f"at_stage_limit:{stage}"
         triage_cap = limits.stage_cap("troubleshooting")
@@ -6573,7 +6592,10 @@ class FactoryScheduler:
             if (
                 not is_merge
                 and total_active >= limits.global_total
-                and not _force_turn_pending(entry.item)
+                and (
+                    limits.global_total == 0
+                    or not _force_turn_pending(entry.item)
+                )
             ):
                 continue
             reason = self._limit_skip(

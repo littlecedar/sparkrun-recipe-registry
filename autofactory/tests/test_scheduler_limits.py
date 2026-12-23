@@ -65,7 +65,7 @@ def _view(path: Path, **kwargs: Any) -> CapsView:
     return CapsView(BudgetStore(Path(path), max_cap=max_cap), **kwargs)
 
 
-def _repair_card(db: FactoryDB, number: int):
+def _repair_card(db: FactoryDB, number: int, *, stage: Stage = Stage.BACKLOG):
     """The merge-fix maintenance card the merge code writes for one PR."""
     return db.create_item(
         kind=ItemKind.MAINTENANCE,
@@ -73,7 +73,7 @@ def _repair_card(db: FactoryDB, number: int):
         item_id=f"item-merge-fix-pr-{number}",
         track=Track.SUPPORT,
         source="maintenance",
-        stage=Stage.BACKLOG,
+        stage=stage,
         status=ItemStatus.QUEUED,
         spec={
             "merge_fix": {
@@ -700,6 +700,219 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         self.assertIn(
             "max_parallel_runs", global_scheduler.limits_report()["zero_caps"]
         )
+
+    def test_live_zero_stage_caps_block_ordinary_stage_dispatch(self) -> None:
+        perf = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Perf",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        support = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Verify",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            status=ItemStatus.QUEUED,
+        )
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"stages": {"performance_assessment": 0, "verifying": 0}})
+        scheduler = FactoryScheduler(
+            self.db,
+            caps_view=store,
+            support_dispatch=True,
+            stage_handlers={Stage.PERFORMANCE_ASSESSMENT: lambda item: None},
+            support_handlers={Stage.VERIFYING: lambda item: None},
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.dispatched, ())
+        self.assertEqual(report.support_dispatched, ())
+        self.assertEqual(
+            report.skipped_reasons[perf.id],
+            "at_stage_limit:performance_assessment",
+        )
+        self.assertEqual(
+            report.skipped_reasons[support.id],
+            "at_stage_limit:verifying",
+        )
+
+    def test_zero_stage_cap_blocks_queued_no_run_forced_turn_dispatch(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Perf",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.update_item(
+            item.id,
+            expected_version=item.version,
+            actor="test",
+            spec={
+                **(item.spec if isinstance(item.spec, dict) else {}),
+                "wait_force_turn": {
+                    "at": "2026-12-23T00:00:00Z",
+                    "since": "2026-12-22T00:00:00Z",
+                    "state": "queued_no_run",
+                },
+            },
+        )
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"stages": {"performance_assessment": 0}})
+        scheduler = self._scheduler(
+            store,
+            stage_handlers={Stage.PERFORMANCE_ASSESSMENT: lambda item: None},
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.dispatched, ())
+        self.assertEqual(
+            report.skipped_reasons[item.id],
+            "at_stage_limit:performance_assessment",
+        )
+        saved = self.db.get_item(item.id)
+        self.assertIs(saved.status, ItemStatus.QUEUED)
+        self.assertIn("wait_force_turn", saved.spec)
+
+    def test_zero_stage_cap_blocks_merge_repair_exemption(self) -> None:
+        backlog = _repair_card(self.db, 1, stage=Stage.BACKLOG)
+        verifying = _repair_card(self.db, 2, stage=Stage.VERIFYING)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"stages": {"backlog": 0, "verifying": 0}})
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={
+                Stage.BACKLOG: lambda item: None,
+                Stage.VERIFYING: lambda item: None,
+            },
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.support_dispatched, ())
+        self.assertEqual(
+            report.skipped_reasons[backlog.id],
+            "at_stage_limit:backlog",
+        )
+        self.assertEqual(
+            report.skipped_reasons[verifying.id],
+            "at_stage_limit:verifying",
+        )
+        self.assertIs(self.db.get_item(backlog.id).status, ItemStatus.QUEUED)
+        self.assertIs(self.db.get_item(verifying.id).status, ItemStatus.QUEUED)
+
+    def test_nonzero_stage_cap_keeps_forced_turn_and_repair_bypasses(self) -> None:
+        first, forced = (
+            self.db.create_item(
+                kind=ItemKind.MODEL,
+                title=f"Perf {index}",
+                stage=Stage.PERFORMANCE_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+            )
+            for index in range(2)
+        )
+        ordinary = _support_item(self.db, "S0")
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
+        store.write(
+            {"stages": {"performance_assessment": 1, "backlog": 1}}
+        )
+        scheduler = FactoryScheduler(
+            self.db,
+            caps_view=store,
+            support_dispatch=True,
+            stage_handlers={Stage.PERFORMANCE_ASSESSMENT: lambda item: None},
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+
+        first_tick = scheduler.tick(max_dispatches=4)
+        self.assertEqual(len(first_tick.dispatched), 2)
+        self.assertIn(ordinary.id, first_tick.dispatched)
+        self.assertEqual(
+            set(first_tick.dispatched) & {first.id, forced.id},
+            {first.id if first.id in first_tick.dispatched else forced.id},
+        )
+        waiting = forced if first.id in first_tick.dispatched else first
+        self.db.update_item(
+            waiting.id,
+            expected_version=waiting.version,
+            actor="test",
+            spec={
+                **(waiting.spec if isinstance(waiting.spec, dict) else {}),
+                "wait_force_turn": {
+                    "at": "2026-12-23T00:00:00Z",
+                    "since": "2026-12-22T00:00:00Z",
+                    "state": "queued_no_run",
+                },
+            },
+        )
+        repair = _repair_card(self.db, 3)
+
+        second_tick = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(
+            set(second_tick.dispatched),
+            {repair.id, waiting.id},
+        )
+        self.assertEqual(
+            self.db.get_item(waiting.id).status,
+            ItemStatus.RUNNING,
+        )
+        self.assertIs(self.db.get_item(repair.id).status, ItemStatus.RUNNING)
+
+    def test_zero_repair_and_global_caps_block_forced_turns(self) -> None:
+        repair = _repair_card(self.db, 1)
+        self.db.update_item(
+            repair.id,
+            expected_version=repair.version,
+            actor="test",
+            spec={
+                **(repair.spec if isinstance(repair.spec, dict) else {}),
+                "wait_force_turn": {
+                    "at": "2026-12-23T00:00:00Z",
+                    "since": "2026-12-22T00:00:00Z",
+                    "state": "queued_no_run",
+                },
+            },
+        )
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"merge_repair": 0})
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.support_dispatched, ())
+        self.assertEqual(report.skipped_reasons[repair.id], "at_repair_limit")
+
+        item = _production_item(self.db, "P0")
+        self.db.update_item(
+            item.id,
+            expected_version=item.version,
+            actor="test",
+            spec={
+                **(item.spec if isinstance(item.spec, dict) else {}),
+                "wait_force_turn": {
+                    "at": "2026-12-23T00:00:00Z",
+                    "since": "2026-12-22T00:00:00Z",
+                    "state": "queued_no_run",
+                },
+            },
+        )
+        global_store = _view(
+            self.path.with_name("global-zero-limits.json"),
+            default_global_total=4,
+            default_support_cap=2,
+        )
+        global_store.write({"max_parallel_runs": 0})
+        global_scheduler = self._scheduler(global_store)
+
+        self.assertEqual(global_scheduler.tick(max_dispatches=4).dispatched, ())
 
     def test_zero_cap_reports_source_actor_timestamp_on_health_and_wait(self) -> None:
         item = _production_item(self.db, "P0")

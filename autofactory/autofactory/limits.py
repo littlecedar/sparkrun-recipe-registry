@@ -7,12 +7,15 @@ and without a second file. ``scheduler-limits.json`` is only a one-time seed,
 read when the document is first created; ``autofactory scheduler limits reseed``
 is the only way to re-apply it. A malformed document keeps the last good caps
 and is surfaced in health, never applied and never fatal. A cap of ``0`` is
-valid and fails closed: it refuses dispatch rather than meaning unlimited. The
-exceptions are ``merge_repair`` and ``merge_lane_cap``: absent or ``null`` means
-unlimited (the shipped default), a positive integer caps starts, and
-``merge_repair``'s ``0`` still stops repairs; ``merge_lane_cap`` refuses ``0``
-both in config and here. Merge dispatch is single-flight regardless, so
-``merge_lane_cap`` is an upper bound.
+valid and fails closed: it refuses dispatch rather than meaning unlimited, and a
+zero stage cap is absolute for that stage's agent dispatch paths (neither a
+forced turn nor a merge-repair exemption starts work there; the mechanical merge
+and asset lanes keep their own stage-cap exemptions). The exceptions are
+``merge_repair`` and ``merge_lane_cap``: absent or ``null`` means unlimited (the
+shipped default), a positive integer caps starts, and ``merge_repair``'s ``0``
+still stops repairs; ``merge_lane_cap`` refuses ``0`` both in config and here.
+Merge dispatch is single-flight regardless, so ``merge_lane_cap`` is an upper
+bound.
 """
 
 from __future__ import annotations
