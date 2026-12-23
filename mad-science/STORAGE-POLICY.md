@@ -346,6 +346,32 @@ of headroom; `storage-budget.json` is unchanged. Both unpaired bytes and model
 count clear the 110,091,566,076-byte request for
 `local-inference-lab/Qwen3.8-Flash-Next-NVFP4@c7905098299b9db92f4fa6814759be6e609632f7`.
 
+### Executed 2026-12-22 — unpaired-bytes refusal cleared
+
+`item-b6ff8dcd0efb` could not admit
+`Edge0/Edge0-145B-NVFP4` @ `17bb271c83b083de3ac2bc1922911ba1462bc788`
+(113,768,346,524 bytes) because the ledger recorded zero unpaired bytes. The
+retired 397B Ornith arm (`littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm`,
+retired 2026-12-21 in batch `retire-abac56e6a401`, absent from active recipes,
+items, holds, and leases) still held its whole repo on the head's BeeGFS HF
+cache. The repo tree was verified to contain no symlinks or hardlinks and an
+empty `blobs/` directory, so removing it could not orphan shared blobs, and the
+removal was recorded with its measured `df -B1 /mnt/beegfs` used delta:
+
+| receipt | subject | freed bytes |
+|---|---|---:|
+| `retire:littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm@b4864e449b75e694a2f3af95791b50d775dbd8ac` | `littlecedar/Ornith-1.5-397B-NVFP4-MTP-Graft` | 251,257,683,968 |
+
+`autofactory storage status` rechecks report 251,257,683,968 unpaired bytes
+across 1 model (2 rows), no sentinel, `pool_status: ok`, and measured pool use
+of 17,571,993,092,096 bytes against the unchanged 19,000,000,000,000-byte
+target, leaving 1,428,006,907,904 bytes of headroom; no node-floor finding is
+open against the 53,687,091,200-byte floor, and `storage-budget.json` is
+unchanged. The credit clears the 113,768,346,524-byte request for
+`Edge0/Edge0-145B-NVFP4@17bb271c83b083de3ac2bc1922911ba1462bc788`;
+`item-b6ff8dcd0efb` resumes asset acquisition as soon as the delegated
+failure-triage gate resolves.
+
 ---
 
 ## 3. Per-node cache budget, and what enforces it
