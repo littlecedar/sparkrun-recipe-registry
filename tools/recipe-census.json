@@ -26,8 +26,8 @@
     "shipped": 0
    },
    "hy": {
-    "attic": 1,
-    "shipped": 4
+    "attic": 2,
+    "shipped": 3
    },
    "ifm": {
     "attic": 7,
@@ -71,8 +71,8 @@
    }
   },
   "by_status": {
-   "attic": 200,
-   "shipped": 103
+   "attic": 201,
+   "shipped": 102
   }
  },
  "counts": {
@@ -637,7 +637,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "hy-mt3-k-m",
    "quants": [
     "q4_k_m"
@@ -645,7 +645,7 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 2,
+   "shipped": 1,
    "shipped_path": "recipes/hy/hy-mt3-30b-a3b-q4km-llamacpp.yaml",
    "sizes": [
     "30.1B total / 3B active"
@@ -3594,7 +3594,7 @@
   },
   {
    "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
    "family": "hy-mt3-k-m",
@@ -3648,32 +3648,6 @@
     "tools",
     "multimodal",
     "large_context"
-   ]
-  },
-  {
-   "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "hy-mt3-k-m",
-   "kv_dtype": "fp16",
-   "lane": "hy",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M",
-   "model_dtype": "q4_k_m",
-   "model_params": "30.1B total / 3B active",
-   "model_revision": "f42e8581c94e4d1b2259d6171fa199a7fae56edd",
-   "path": "recipes/hy/zz-llamacpp-cuda135-engine-bump.yaml",
-   "quant": "q4_k_m",
-   "runtime": "llama-cpp",
-   "served": "tencent/Hy-MT3-30B-A3B",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "mt",
-    "translation"
    ]
   },
   {
@@ -7882,6 +7856,32 @@
    ]
   },
   {
+   "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "hy-mt3-k-m",
+   "kv_dtype": "fp16",
+   "lane": "hy",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "30.1B total / 3B active",
+   "model_revision": "f42e8581c94e4d1b2259d6171fa199a7fae56edd",
+   "path": "attic/hy/zz-llamacpp-cuda135-engine-bump.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "tencent/Hy-MT3-30B-A3B",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "mt",
+    "translation"
+   ]
+  },
+  {
    "base_model": "",
    "container": "lmsysorg/sglang:v0.5.20-cu130@sha256:06e4f2ed21afde4ff513cda65070124e727ba23ccaeff7712b8c40e1097d611f",
    "draft_model": "",
@@ -10434,6 +10434,6 @@
    ]
   }
  ],
- "source_commit": "fb6c29a8f06531ef68b94dfddd0c0f5c356c4c3e",
+ "source_commit": "79af913ce6c124ab37bc9934f41f6b7875199d17",
  "version": 1
 }
