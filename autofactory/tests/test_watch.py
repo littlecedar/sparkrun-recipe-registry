@@ -19,7 +19,7 @@ import types
 import unittest
 from unittest import mock
 
-from autofactory import roles
+from autofactory import active_time, roles
 from autofactory.db import FactoryDB
 from autofactory.fleet import ReapResult, StopTaskResult
 from autofactory.models import (
@@ -1461,6 +1461,7 @@ class _DBTestCase(unittest.TestCase):
         self.root = Path(self._td.name)
         self.db = FactoryDB(self.root / "factory.db")
         self.db.initialize()
+        active_time.ActiveClock(self.db).mark_process_start(1.0)
         self.addCleanup(self.db.close)
         self.db.sync_nodes_from_fleet(make_test_fleet_config())
         # Watch reads the host journal; pin it to a unit that has no entries so

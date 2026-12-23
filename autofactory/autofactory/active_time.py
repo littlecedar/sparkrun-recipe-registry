@@ -133,9 +133,12 @@ class ActiveClock:
             online = self.online_since()
             floor = self.new_clock_floor()
             baseline = ts
-            if started is not None:
+            # Only a start proven to be after an online cut may accrue before
+            # this first observation. With no process-start metadata, the
+            # baseline is now, so a legacy row cannot charge downtime.
+            if started is not None and online > 0.0:
                 start = min(float(started), ts)
-                if online <= 0.0 or start >= max(online, floor):
+                if start >= max(online, floor):
                     baseline = start
             accrued = max(0.0, ts - baseline) if eligible else 0.0
             stored_budget = budget_s
@@ -201,14 +204,42 @@ class ActiveClock:
         eligible: bool = True,
         reason: str = "",
     ) -> ClockState:
-        """Start a fresh TTL clock (lease acquire, reservation create, renew)."""
-        return self.observe(
-            scope,
-            key,
-            now=now,
-            eligible=eligible,
-            started=now,
-            budget_s=max(0.0, float(budget_s)),
+        """Start or reset a TTL clock (lease acquire, reservation create, renew)."""
+        ts = float(now)
+        budget = max(0.0, float(budget_s))
+        proc = self._process()
+        updated = _iso(ts)
+        with self._db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO active_clocks (
+                  scope, clock_key, budget_s, accrued_s, last_obs,
+                  running, reason, proc, updated_at
+                ) VALUES (?, ?, ?, 0.0, ?, ?, ?, ?, ?)
+                ON CONFLICT(scope, clock_key) DO UPDATE SET
+                  budget_s = excluded.budget_s,
+                  accrued_s = 0.0,
+                  last_obs = excluded.last_obs,
+                  running = excluded.running,
+                  reason = excluded.reason,
+                  proc = excluded.proc,
+                  updated_at = excluded.updated_at
+                """,
+                (
+                    scope,
+                    key,
+                    budget,
+                    ts,
+                    1 if eligible else 0,
+                    reason,
+                    proc,
+                    updated,
+                ),
+            )
+        return ClockState(
+            accrued_s=0.0,
+            budget_s=budget,
+            running=bool(eligible),
             reason=reason,
         )
 

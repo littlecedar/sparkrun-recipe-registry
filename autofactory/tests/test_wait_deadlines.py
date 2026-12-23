@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from autofactory import waits
+from autofactory import active_time, waits
 from autofactory.budgets import BudgetStore, BudgetsError
 from autofactory.db import FactoryDB
 from autofactory.models import (
@@ -36,6 +36,9 @@ class WaitDeadlineTests(unittest.TestCase):
         self._td = tempfile.TemporaryDirectory()
         self.db = FactoryDB(Path(self._td.name) / "factory.db")
         self.db.initialize()
+        # Existing rows age against wall history; online metadata makes the
+        # first observation count that history instead of starting at zero.
+        active_time.ActiveClock(self.db).mark_process_start(1.0)
 
     def tearDown(self) -> None:
         self.db.close()

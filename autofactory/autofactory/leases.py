@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from .active_time import ActiveClock
+from .active_time import ActiveClock, parse_epoch
 from .config import FleetConfig, NodeConfig
 from .db import FactoryDB
 from .fleet import (
@@ -140,6 +140,16 @@ class LeaseManager:
         )
         return lease
 
+    @staticmethod
+    def _legacy_ttl_budget(anchor: Any, expires_at: float, ts: float) -> float:
+        """Original TTL for a pre-ledger row with no clock: never a zero history."""
+        started = parse_epoch(anchor)
+        expires = float(expires_at)
+        if started is not None and expires > started:
+            return expires - started
+        remaining = expires - ts
+        return remaining if remaining > 0.0 else 1.0
+
     def maintain_ttls(
         self,
         *,
@@ -152,7 +162,8 @@ class LeaseManager:
         Must run before any stale-expiry/reap query: a paused, offline, fenced or
         capacity-blocked interval extends every affected expiry instead of expiring
         job-owned holds. Packaged holds count; pending reservations awaiting nodes
-        are frozen until fulfilled.
+        are frozen until fulfilled. A legacy row with no clock row starts a fresh
+        TTL at maintenance instead of expiring on pre-deployment wall time.
         """
         ts = self._clock() if now is None else float(now)
         if eligible is None:
@@ -164,20 +175,26 @@ class LeaseManager:
             if lease.expires_at is None:
                 continue
             existing = clock.projected("lease", lease.id, now=ts)
-            budget = (
-                existing.budget_s
-                if existing is not None
-                else max(0.0, float(lease.expires_at) - ts)
-            )
-            state = clock.observe(
-                "lease",
-                lease.id,
-                now=ts,
-                eligible=bool(eligible),
-                started=ts if existing is None else None,
-                budget_s=budget,
-                reason=reason,
-            )
+            if existing is None:
+                budget = self._legacy_ttl_budget(lease.acquired_at, lease.expires_at, ts)
+                state = clock.seed_ttl(
+                    "lease",
+                    lease.id,
+                    now=ts,
+                    budget_s=budget,
+                    eligible=bool(eligible),
+                    reason=reason,
+                )
+            else:
+                budget = existing.budget_s
+                state = clock.observe(
+                    "lease",
+                    lease.id,
+                    now=ts,
+                    eligible=bool(eligible),
+                    budget_s=budget,
+                    reason=reason,
+                )
             remaining = (
                 0.0
                 if state.budget_s is None
@@ -190,23 +207,31 @@ class LeaseManager:
             if reservation.fence:
                 continue
             existing = clock.projected("reservation", reservation.id, now=ts)
-            budget = (
-                existing.budget_s
-                if existing is not None
-                else max(0.0, float(reservation.expires_at) - ts)
-            )
             pending = self._reservation_remaining(reservation) > 0
             res_eligible = bool(eligible) and not pending
             res_reason = reason if not eligible else ("awaiting_capacity" if pending else "")
-            state = clock.observe(
-                "reservation",
-                reservation.id,
-                now=ts,
-                eligible=res_eligible,
-                started=ts if existing is None else None,
-                budget_s=budget,
-                reason=res_reason,
-            )
+            if existing is None:
+                budget = self._legacy_ttl_budget(
+                    reservation.requested_at, reservation.expires_at, ts
+                )
+                state = clock.seed_ttl(
+                    "reservation",
+                    reservation.id,
+                    now=ts,
+                    budget_s=budget,
+                    eligible=res_eligible,
+                    reason=res_reason,
+                )
+            else:
+                budget = existing.budget_s
+                state = clock.observe(
+                    "reservation",
+                    reservation.id,
+                    now=ts,
+                    eligible=res_eligible,
+                    budget_s=budget,
+                    reason=res_reason,
+                )
             remaining = (
                 0.0
                 if state.budget_s is None

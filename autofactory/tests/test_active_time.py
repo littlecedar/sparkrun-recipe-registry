@@ -132,6 +132,23 @@ class _Base(unittest.TestCase):
 
 
 class WaitStateActiveTimeTests(_Base):
+    def test_wait_without_clock_or_online_metadata_charges_no_historical_time(self) -> None:
+        item = self._queued()
+        _stamp(self.db, item.id, self.now["ts"] - 50 * 3600.0)
+        sched = self._scheduler(dispatch_slots_fn=lambda: 0)
+        sched.tick()
+        self.assertEqual(_wait_events(self.db, item.id), [])
+        with self.db.transaction() as conn:
+            accrued = conn.execute(
+                "SELECT COALESCE(SUM(accrued_s), 0.0) FROM active_clocks "
+                "WHERE scope = 'wait' AND clock_key LIKE ?",
+                (f"%{item.id}%",),
+            ).fetchone()[0]
+        self.assertEqual(accrued, 0.0)
+        self.now["ts"] += 25 * 3600.0
+        sched.tick()
+        self.assertEqual(len(_wait_events(self.db, item.id)), 1)
+
     def _make_wait(self, state: str):
         t0 = self.now["ts"]
         if state == "queued_no_run":
@@ -696,6 +713,89 @@ class StartupAndLeaseBudgetTests(_Base):
             lease2.id, [row.id for row in self.db.list_reapable_leases(now=clock.time())]
         )
 
+    def test_lease_renewal_resets_active_clock_and_grants_full_fresh_ttl(self) -> None:
+        clock = FakeClock(wall=1_764_000_000.0)
+        mgr = LeaseManager(self.db, self.fleet, clock=clock.time)
+        lease = mgr.acquire_nodes(
+            ["node-31"],
+            holder="renewal-check",
+            purpose=LeasePurpose.MANUAL,
+            ttl_s=100.0,
+        )
+        clock.advance(90.0)
+        mgr.maintain_ttls()
+        self.assertEqual(self.db.list_reapable_leases(now=clock.time()), [])
+
+        renewed = mgr.heartbeat(lease.id, ttl_s=100.0)
+        self.assertAlmostEqual(renewed.expires_at, clock.time() + 100.0, places=6)
+        clock.advance(90.0)
+        mgr.maintain_ttls()
+        self.assertNotIn(
+            lease.id, [row.id for row in self.db.list_reapable_leases(now=clock.time())]
+        )
+        clock.advance(10.0)
+        mgr.maintain_ttls()
+        self.assertIn(
+            lease.id, [row.id for row in self.db.list_reapable_leases(now=clock.time())]
+        )
+
+    def test_legacy_unseeded_lease_and_reservation_get_fresh_ttl(self) -> None:
+        clock = FakeClock(wall=1_764_000_000.0)
+        mgr = LeaseManager(self.db, self.fleet, clock=clock.time)
+        lease = mgr.acquire_nodes(
+            ["node-31"],
+            holder="legacy-lease",
+            purpose=LeasePurpose.MANUAL,
+            ttl_s=1000.0,
+        )
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM active_clocks")
+            conn.execute("DELETE FROM active_meta")
+            conn.execute(
+                "UPDATE leases SET acquired_at = ?, expires_at = ? WHERE id = ?",
+                (_iso(clock.time() - 1100.0), clock.time() - 100.0, lease.id),
+            )
+        mgr.maintain_ttls()
+        self.assertAlmostEqual(
+            self.db.get_lease(lease.id).expires_at, clock.time() + 1000.0, places=6
+        )
+        self.assertEqual(self.db.list_reapable_leases(now=clock.time()), [])
+        clock.advance(999.0)
+        mgr.maintain_ttls()
+        self.assertEqual(self.db.list_reapable_leases(now=clock.time()), [])
+        clock.advance(1.0)
+        mgr.maintain_ttls()
+        self.assertIn(
+            lease.id, [row.id for row in self.db.list_reapable_leases(now=clock.time())]
+        )
+        mgr.release(lease.id, actor="test", reason="done")
+
+        reservation = mgr.reserve(
+            ["node-31"], holder="legacy-reservation", ttl_s=1000.0, count=1
+        )
+        self.assertEqual(len(self.db.list_leases(include_released=False)), 1)
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM active_clocks")
+            conn.execute("DELETE FROM active_meta")
+            conn.execute(
+                "UPDATE reservations SET requested_at = ?, expires_at = ? WHERE id = ?",
+                (_iso(clock.time() - 1100.0), clock.time() - 100.0, reservation.id),
+            )
+            conn.execute(
+                "UPDATE leases SET acquired_at = ?, expires_at = ? WHERE released_at = ''",
+                (_iso(clock.time() - 1100.0), clock.time() - 100.0),
+            )
+        self.assertEqual(mgr.expire_reservations(), [])
+        self.assertAlmostEqual(
+            self.db.get_reservation(reservation.id).expires_at,
+            clock.time() + 1000.0,
+            places=6,
+        )
+        clock.advance(999.0)
+        self.assertEqual(mgr.expire_reservations(), [])
+        clock.advance(1.0)
+        self.assertEqual(mgr.expire_reservations(), [reservation.id])
+
     def test_open_run_budget_excludes_downtime_and_pause(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
@@ -717,6 +817,7 @@ class StartupAndLeaseBudgetTests(_Base):
                 (_iso(base - 1800.0), run.id),
             )
         run = self.db.list_stage_runs(item_id=item.id)[0]
+        active_time.ActiveClock(self.db).mark_process_start(base - 7200.0)
         active_time.sync_open_runs(
             self.db, now=base, eligible=True, reason=""
         )
