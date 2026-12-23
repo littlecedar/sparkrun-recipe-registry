@@ -39,6 +39,8 @@ SPARKRUN_PLUGIN_API_VERSION = 1
 
 # Serving options follow NVIDIA/hyperflare-inference v0.7.9 (1eb3ad45), flare-cli/src/cli.rs.
 _FLAGS = {
+    "deployment": "--deployment",
+    "tensor_parallel": "--tensor-parallel",
     "host": "--host",
     "port": "--port",
     "served_model_name": "--served-model-name",
@@ -100,7 +102,7 @@ _BOOLS = frozenset(
         "prestaged",
     }
 )
-_POSITIVE_INTS = {"max_num_seqs", "mtp_verification_token_budget", "mtp_max_verification_token_budget", "embedding_table_workers"}
+_POSITIVE_INTS = {"tensor_parallel", "max_num_seqs", "mtp_verification_token_budget", "mtp_max_verification_token_budget", "embedding_table_workers"}
 _FLOATS = {
     "scheduler_terminal_value",
     "scheduler_terminal_age_price",

@@ -3,7 +3,8 @@
 Shared **staging mod** for serving Hyperflare GLP-steered ("weightless") arms on
 DGX Spark (GB10, SM121) using the stock Hyperflare Rust runtime (`flare`) behind
 the Rust model-alias proxy (`flare-glp-proxy`): DeepSeek-V4.1-Flash-1214 TP=4
-(`recipes/ds4/`) and Mistral 5 NemoChonk-Nano TP=1 (`recipes/mistral/`).
+(`recipes/ds4/`), Mistral 5 NemoChonk-Nano TP=1 (`recipes/mistral/`), and
+Muse-Glimmer 1.5 30B NVFP4 TP=1 (`recipes/muse/`).
 
 The runtime process model lives in the registry's `flare-glp` sparkrun plugin
 (`plugins/flare_glp_runtime.py`). The plugin generates the structured Flare and
@@ -22,8 +23,9 @@ only prepares the persistent container filesystem and optional API key:
 
 The `flare` image is built with the pinned Hyperflare source and
 `flare-glp-proxy` (`recipes/ds4/Dockerfile.flare-dsv41-weightless` for TP=4
-DeepSeek-V4.1 and `recipes/mistral/Dockerfile.flare-mistral-weightless` for
-TP=1 Mistral 5). See
+DeepSeek-V4.1, `recipes/mistral/Dockerfile.flare-mistral-weightless` for TP=1
+Mistral 5, and `recipes/muse/Dockerfile.flare-muse-glimmer` for TP=1
+Muse-Glimmer). See
 [the Flare weightless runbook](https://github.com/littlecedar/hyperflare-inference/blob/main/docs/flare-dsv41-weightless.md) and
 [the plugin install guide](../../recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md).
 
@@ -81,7 +83,8 @@ TP=1 Mistral 5). See
 ## Build, export, publish, and verify scripts
 
 The DeepSeek-V4.1-Flash TP=4 scripts live in `recipes/ds4/`; the Mistral 5
-NemoChonk-Nano TP=1 equivalents live in `recipes/mistral/`:
+NemoChonk-Nano TP=1 equivalents live in `recipes/mistral/`; the Muse-Glimmer
+1.5 30B NVFP4 TP=1 equivalents live in `recipes/muse/`:
 
 | Script / Dockerfile | Purpose |
 |---|---|
@@ -97,6 +100,10 @@ NemoChonk-Nano TP=1 equivalents live in `recipes/mistral/`:
 | `recipes/mistral/build-flare-mistral-weightless-images.sh` | Builds the Mistral 5 serving and preparation images on an arm64 DGX Spark and verifies the core_parameters and Mistral 5 GLP v3 build gates. |
 | `recipes/mistral/export-flare-mistral-weightless-core.sh` | Verifies the pinned NemoChonk read-rank3 GLP GGUF, runs TP=1 `ignition export` with the `mistral5` recipe alias and `--glp-steering`, verifies world=1 and `steering_scale` [0.0,1.0] default 0.0 with `flare inspect`, records `latest-export.env`, and stages the core into Sparkrun's runtime cache. |
 | `recipes/mistral/publish-flare-mistral-weightless-hf.sh` | Promotes the exported TP=1 core with interactive `ignition sign` (Little Cedar profile), writes root `publisher.json` and model card, verifies rank 0, and uploads to Hugging Face. |
+| `recipes/muse/Dockerfile.flare-muse-glimmer` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@1eb3ad4557466162a463270542217440d2ac24da`, v0.7.9) and `flare-glp-proxy` for arm64 GB10; build context is `recipes/ds4` and reuses `flare-glp-proxy/`. |
+| `recipes/muse/Dockerfile.flare-muse-glimmer-prepare` | arm64 GB10 Ignition preparation and signing image for Muse-Glimmer 1.5 30B NVFP4 (`ignition` + `littlecedar/hyperflare-recipes` GLP v3 post-layer residual hook + `flare` + `huggingface-hub`). |
+| `recipes/muse/export-flare-muse-glimmer-core.sh` | Verifies the pinned Muse GLP v3 GGUF (SHA-256 `b9a5a0cb...dbdb26`), runs TP=1 `ignition export` with `--steering-sidecar`, verifies signature, rank 0 and single-host topology with `flare inspect`, records `latest-export.env`, and optionally stages the development core into Sparkrun's runtime cache. |
+| `recipes/muse/publish-flare-muse-glimmer-hf.sh` | Promotes the exported TP=1 core with interactive `ignition sign` (Little Cedar profile), writes root `publisher.json` and model card, verifies rank 0, and uploads to Hugging Face. |
 
 ### Cluster run sequence (run on rank 0 GB10 Spark)
 
@@ -177,6 +184,8 @@ Staging mod variables:
   unit and HTTP/SSE/compression/WebSocket parity tests pass under release build
   and `clippy -D warnings`; `hyperflare-recipes` GLP v3 loader and Triton
   HC-mean fold + companion `o_proj` CUDA parity tests pass on live CUDA.
-- **Not yet run:** Full 4x DGX Spark `ignition export` / `ignition join`, arm64
-  Docker image build, and live TP=4 multi-host serving with co-batched
-  unsteered + steered requests.
+- **Mistral TP=1 and Muse TP=1:** see [`recipes/mistral/README.md`](../../recipes/mistral/README.md)
+  and [`recipes/muse/README.md`](../../recipes/muse/README.md) for the recorded image,
+  core, and boot evidence.
+- **DS4 TP=4:** see [`recipes/ds4/README.md`](../../recipes/ds4/README.md) for the current
+  multi-host qualification record.

@@ -1,0 +1,108 @@
+recipe_version: "2"
+# Top-level model/revision select sparkrun's runtime-cache leaf and served
+# metadata; the serving core comes from flare_glp.source below.
+model: meta-models/Muse-Glimmer-1.5-30B-NVFP4
+model_revision: 10be8b0abc62ea899ac715f7d9ad29517b203604
+flare_glp:
+  source:
+    repository: littlecedar/Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless
+    revision: cdfa63528ace8a3acfc899b1b79196f35b9d7d88
+    publisher_namespace: littlecedar
+    publisher_public_key: cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce
+    publisher_name: Little Cedar Group
+runtime: flare-glp
+executor: flare-glp-docker
+container: ghcr.io/littlecedar/littlecedar-flare@sha256:ecf8b56274fd620e314a14cea3d514d77c143fc4a5fe5e9e0f143dc8486efa92
+distribution_config:
+  models:
+    entries:
+      # Published TP=1 GLP core and steering vector; the top-level model is
+      # the runtime-cache leaf, not the served weights.
+      - name: littlecedar/Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless
+        revision: cdfa63528ace8a3acfc899b1b79196f35b9d7d88
+      - name: msuiche/Muse-Glimmer-1.5-30B-NVFP4-msuiche-steered-GLP
+        revision: f362c111c3bc4134f6b05e53a37eb2007817ee7f
+min_nodes: 1
+max_nodes: 1
+description: >-
+  Debloat-safe production arm: Muse-Glimmer 1.5 30B NVFP4 on one DGX Spark
+  (GB10, SM121) whose stock desktop and non-serving background services are
+  removed, served by the registry's `flare-glp` runtime plugin (stock Hyperflare
+  `flare` behind the Rust `flare-glp-proxy` model-alias proxy), exposing stock
+  `Muse-Glimmer-1.5-30B-NVFP4` (`steering_scale=0.0`) and GLP-steered
+  `Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless` (`steering_scale=0.9`, GLP v3
+  residual-stream post-layer vector, layers 4-51) from one loaded TP=1 runtime
+  core with automatic PrefixHistory cache isolation. Its memory defaults are a
+  faithful clone of the default `-weightless` recipe, with the 10,485,760-token
+  KV cap (81,920 KV pages), and assume a debloated host.
+metadata:
+  model_url: https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4
+  base_model: meta-models/Muse-Glimmer-1.5-30B-NVFP4
+  base_model_revision: 10be8b0abc62ea899ac715f7d9ad29517b203604
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "29.6B"
+  model_dtype: nvfp4
+  model_mtp_dtype: nvfp4
+  # From flare inspect of the published TP=1 core: 23,953,670,144 rank device
+  # bytes plus 36 state rows of 62,914,560 bytes; one rank's KV page is 851,968
+  # bytes per 128 tokens.
+  model_vram: 24.41796875
+  kv_vram_per_token: 0.000006198883056640625
+  kv_dtype: fp8
+  max_model_len: 1048576
+  quantization: nvfp4
+  native_apis: [chat_completions, responses, messages]
+  tags: muse-glimmer, reasoning, agent, vision, tools, large_context, license
+mods:
+  - "mods/flare-glp-launcher"
+  - "mods/glp-vector-stage"
+executor_config:
+  entrypoint: ""
+  network: host
+  cap_add:
+    - IPC_LOCK
+  ulimit:
+    - memlock=-1:-1
+    - nofile=65535:65535
+env:
+  FLARE_NODE_RANK: "{launch.node_rank}"
+  FLARE_NODE_HOST: "{launch.node_host}"
+  FLARE_AUTH: "0"
+  GLP_REPO: msuiche/Muse-Glimmer-1.5-30B-NVFP4-msuiche-steered-GLP
+  GLP_REVISION: f362c111c3bc4134f6b05e53a37eb2007817ee7f
+  GLP_FILE: muse-glimmer-15-ref-last-L4-51-a09-v3.gguf
+  GLP_SHA256: b9a5a0cbb30ff7381d68d202e514e70eed440e66d76d19bb22e889a983dbdb26
+defaults:
+  tensor_parallel: 1
+  deployment: gb10-tp1
+  max_model_len: 1048576
+  port: 8000
+  host: 0.0.0.0
+  internal_host: 127.0.0.1
+  internal_port: 18000
+  offline: true
+  no_advertise: true
+  # Flare's prepared TP=1 core reports max_active=4 and zero Engram tables;
+  # keep the scheduler cap at the published core's concurrency.
+  max_num_seqs: 4
+  # Negative value is Flare's host RAM reserve; the implicit reserve is larger
+  # and leaves KV admission short of the cap.
+  memory_limit: "-7.9GiB"
+  # 10,485,760 tokens = 81,920 KV pages at the core's 128 tokens/page.
+  kv_cache_limit: 10485760
+  prefix_cache_memory: "0G"
+  prefix_cache_disk: /cache/runtime/glimmer-tp1
+  prefix_cache_disk_limit: "4G"
+  mtp_draft_tokens: 15
+  no_mtp_adaptive_verification: true
+  served_model_name: Muse-Glimmer-1.5-30B-NVFP4
+  steered_model_name: Muse-Glimmer-1.5-30B-NVFP4-FLARE-Weightless
+  steered_alpha: 0.9
+  steering_param: steering_scale
+  allow_alpha_override: true
+  max_body_bytes: 134217728
+  proxy_startup_timeout: 180s
+readiness:
+  inference: false
+  port_timeout_s: 2400
+  health_timeout_s: 2400

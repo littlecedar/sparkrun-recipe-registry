@@ -254,6 +254,8 @@ class RuntimeDeclarationTests(unittest.TestCase):
         self.assertEqual(runtime.readiness_health_path, "/health")
         keys = runtime.known_config_keys()
         for key in (
+            "deployment",
+            "tensor_parallel",
             "steered_model_name",
             "steered_alpha",
             "package_path",
@@ -381,6 +383,29 @@ class GlpCommandTests(unittest.TestCase):
             self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
         )
         self.assertEqual(flag_value(proxy, "--startup-timeout"), "180s")
+
+    def test_deployment_and_tensor_parallel_flags_are_forwarded_on_all_ranks(self):
+        recipe = FakeRecipe(
+            defaults=glp_defaults(tensor_parallel=2, deployment="gb10-tp2"),
+            mode="cluster",
+        )
+        for rank in (0, 1):
+            _, role, flare, _ = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 2, rank)
+            )
+            self.assertEqual(role, "head" if rank == 0 else "worker")
+            self.assertEqual(flag_value(flare, "--deployment"), "gb10-tp2")
+            self.assertEqual(flag_value(flare, "--tensor-parallel"), "2")
+
+    def test_deployment_and_tensor_parallel_validate_structured_values(self):
+        with self.assertRaisesRegex(ValueError, "deployment must be a nonempty single-line string"):
+            self.runtime._validated_config(
+                FakeRecipe(defaults=glp_defaults(deployment=""), mode="cluster")
+            )
+        with self.assertRaisesRegex(ValueError, "tensor_parallel must be an integer >= 1"):
+            self.runtime._validated_config(
+                FakeRecipe(defaults=glp_defaults(tensor_parallel=0), mode="cluster")
+            )
 
     def test_worker_command_has_rank_and_no_proxy(self):
         recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")

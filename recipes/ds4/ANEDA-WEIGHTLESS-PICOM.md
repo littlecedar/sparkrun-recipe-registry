@@ -677,7 +677,7 @@ The shipped vector is GLP-27, derived against the checkpoint revision the recipe
 is in section 2.5; the two-name contract, the steering math and the protocol are in
 `recipes/ds4/README.md:3060-3116`. The vector is staged by `mods/glp-vector-stage`, which
 verifies the published sha256 and fails the launch rather than serve unsteered
-(`mods/glp-vector-stage/README.md:36-41`). The 2026-11-29 60-prompt polarity set
+(`mods/glp-vector-stage/README.md:42-46`). The 2026-11-29 60-prompt polarity set
 at alpha 2.0 read 8 refused stock, 0 steered, the same 8 ids moved; upstream's weaponize32
 ladder reads 20/32 stock and 8/32 at alpha 2.0 (`recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml:69-71`).
 

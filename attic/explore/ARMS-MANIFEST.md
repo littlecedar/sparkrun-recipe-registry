@@ -104,6 +104,8 @@ in its manifest row below.
 | `kolibri-1-apex-q4k-llamacpp.yaml` | llama.cpp (fork) | uniform 4.50 bpw; C1 **57.67 ± 0.21**; ladder 56.16 / 90.23 / 83.25 / 67.50; 41.89 GiB; house 37/37 | The 2.4bpw tier wins both measurable axes (−8.8 % d0, −11.3 % d8192, −20/−15/−14 % at c2/c5/c10 for nearly double the weight bytes). Q4_K's only claimed edge is the uploader's KLD figure, which the house battery cannot see — 37/37 has **zero ranking power**. | `~/benchmarks/kolibri-gguf-20261018/q4k/` (`q4k-ladder.json`, `q4k-triage.json`, `q4k-battery.json`). |
 | `kolibri-1-apex-24bpw-llamacpp.yaml` | llama.cpp (fork `kolibri1`) | kept 2026-10-19 as the smallest 262k arm with measured headroom: 22.70 GiB, C1 **63.24 ± 0.50**, ladder 63.83 / 113.35 / 98.30 / 78.62; house 37/37; needle 3/3 @32k/131k/262k | **Ranked conservation retirement 2026-12-22** (#1 at base `13a01806`, score 49.5; paired with the two `recipes/mistral/` NemoChonk Nano arms). The recipe is frozen provenance. | Lane §[kolibri-1-apex-24bpw-llamacpp](../../recipes/explore/README.md#kolibri-1-apex-24bpw-llamacpp); receipts `~/benchmarks/kolibri-gguf-20261018/`, `~/benchmarks/kolibri-apex-suite-20261020/`, `~/benchmarks/spares-20261026/`. |
 | `mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml` | vLLM nightly (NVFP4) | TP=2 NVIDIA `MiMo-V2.6-Flash-RL-NVFP4` trial (309B total / 15B active; text-only 131,072-token cell) | **Ranked conservation retirement 2026-12-22** (#2 at base `13a01806`, score 49.3; paired with the two `recipes/mistral/` NemoChonk Nano arms). No serving ladder or quality receipt: boots marked healthy while every prompt looped `lock` (zero-attention diffkv dispatch, `rcpt-93ca985f7032`). | Lane §[MiMo-V2.6-Flash](../../recipes/explore/README.md#mimo-v26-flash--retired-2026-12-22); [`MIMO-NVFP4-QKV-DIAGNOSIS.md`](MIMO-NVFP4-QKV-DIAGNOSIS.md). |
+| `twil-8b-bf16-reasoning-sglang.yaml` | SGLang `v1.0.0-cu130` | eval-only 8.79B Granite-4.2 derivative; authored 2026-11-16, booted 2026-12-01 (chat PASS), no throughput or quality cell | **Ranked conservation retirement 2026-12-22** (#1 at base `62b34484`, score 43.6; paired with the two `recipes/muse/` Muse-Glimmer 1.5 arms). Eval-only non-commercial license; boot-verified only, never measured. | Lane §[twil-8b-bf16-reasoning-sglang](../../recipes/explore/README.md#twil-8b-bf16-reasoning-sglang); boot PASS in [`PIN-CVE-AUDIT-20261201.md`](../../mad-science/PIN-CVE-AUDIT-20261201.md). |
+| `nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml` | vLLM 0.32 nightly | kept 2026-10-21 as fastest single-node C1 at the smallest footprint: 20.10 GiB, `max_model_len` 32,768; C1 **63.27 ± 0.65**, ladder 63.27 / 90.81 / 122.27 / 144.15; house **37/37** @2048 | **Ranked conservation retirement 2026-12-22** (#2 at base `62b34484`, score 43.5; paired with the two `recipes/muse/` Muse-Glimmer 1.5 arms). Frozen provenance; measurements remain valid. | Lane §[nemotron-3.5-lightning-30b-a3b-nvfp4-vllm](../../recipes/explore/README.md#nemotron-35-lightning-30b-a3b-nvfp4-vllm); receipts `~/benchmarks/reasoning-candidates-20261021/`, `~/benchmarks/tp12-20261103/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm/`. |
 | `kolibri-1-78b-fp8-tensorfold-drafter-sglang.yaml` | SGLang shim + TensorFold fork | C1 **55.6 ± 5.9** (d8192 54.6) at acceptance 1.91; house 37/37; 4 streams @ 262,144 | +18 % C1 over FP8, but **no ladder** (aggregate unmeasured), a 4-slot cap, and it loses the tie to APEX-24bpw (63.8 C1, 22.7 GiB) and to the packs (105.6 c10 at the same cap). The fork also needs one successful completion before it is benchable — a fresh boot can serve 500s behind a ready port. | `~/benchmarks/kolibri-mtp-20261018/mtp-triage.json` + `house/summary.json` + `REPORT.md`. |
 | `kolibri-1-nvfp4a16-fp8-vllm.yaml` | vLLM 0.29 + plugin | 42.69 GiB NVFP4-A16; C1 **52.48 ± 0.21**; ladder 52.11 / 91.64 / 95.15 / 106.39; KV 4,606,739 tok; house **36/37** | Loses the accuracy tie to iSkye's 37/37 (its miss is a needle-budget artifact, but the other pack does not have one), same speed class as the other two packs, no axis lead. | `~/benchmarks/kolibri-quants-20261018/quantinine/` (`c2c5c10-ladder.json`, `triage.json`, `battery.json`). |
 | `kolibri-1-nvfp4-experts-vllm.yaml` | vLLM 0.29 + plugin | 42.6 GiB; C1 **52.37 ± 0.05**; ladder 52.00 / 91.58 / 95.03 / 105.58; KV 4,618,726 tok; house 37/37 | The best of the three packs, but the tie-break decides against it: **APEX-24bpw is faster (63.8 vs 52.4) and smaller (22.7 vs 42.6 GiB) at equal house accuracy**, and Laguna-XS owns high-concurrency 262k with 10 real in-flight requests. The card's 265.9 t/s at c8 does not reproduce (198.6 at 8 slots, 136.1 at the shipped 4). | `~/benchmarks/kolibri-quants-20261018/iskye/` (`c2c5c10-ladder.json`, `triage.json`, `battery-4096.json`). |
@@ -145,7 +147,8 @@ gate.
 
 *Archived 2026-10-13 by the first Explore selection pass; extended 2026-10-18 (Nemotron-Super),
 2026-10-19 (the 10-arm Pareto sweep under the owner's speed / concurrency / accuracy / size directive),
-and 2026-12-22 (ranked conservation retirement of the Kolibri-1 APEX and MiMo-V2.6-Flash trials).*
+and 2026-12-22 (ranked conservation retirement of the Kolibri-1 APEX, MiMo-V2.6-Flash, Twil-8B, and
+Nemotron-3.5-Lightning arms).*
 
 # Probes
 
@@ -217,5 +220,18 @@ requests, receipt `head:~/benchmarks/sage-20261122/run.md`; 200 `finish_reason=l
 16,063 chars of `reasoning_content` at 4096 tokens). The checked-in recipe shipped `parallel: 4` while
 the measured ten-slot ladder booted `-o parallel=10`, so it never carried the measured geometry.
 Retired sibling: `attic/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml`.
+
+*Archived 2026-12-22 under the recipe-conservation gate.*
+
+## Ranked conservation retirement for the Muse-Glimmer 1.5 additions (2026-12-22)
+
+Ranked list `tools/retire-select.py --json` at base `62b34484ca9477df7b1542fd82849f2f9222dc96`,
+retired as the paired conservation retirements for the two `recipes/muse/` Muse-Glimmer 1.5 recipes.
+They are the #1 and #2 eligible arms on that list (scores 43.6 and 43.5).
+
+| file | runtime | what it is | measured cell | receipt |
+|---|---|---|---|---|
+| `twil-8b-bf16-reasoning-sglang.yaml` | SGLang `v1.0.0-cu130` | eval-only 8.79B dense Granite-4.2 derivative; authored 2026-11-16; booted 2026-12-01 with chat PASS; non-commercial license | none — no throughput or quality cell | boot PASS in [`PIN-CVE-AUDIT-20261201.md`](../../mad-science/PIN-CVE-AUDIT-20261201.md); no receipt file |
+| `nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml` | vLLM 0.32 nightly | 30B-A3B Nemotron-H hybrid (Mamba-2 + MoE + attention), 20.10 GiB weights, 32,768-token window | C1 **63.27 ± 0.65**; ladder 63.27 / 90.81 / 122.27 / 144.15 t/s; house **37/37** @2048; standard suite 87/100 | `~/benchmarks/reasoning-candidates-20261021/`, `~/benchmarks/tp12-20261103/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm/` |
 
 *Archived 2026-12-22 under the recipe-conservation gate.*

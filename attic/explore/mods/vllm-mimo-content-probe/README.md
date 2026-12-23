@@ -8,7 +8,7 @@ token.
 ## Why this exists
 
 Three support boots of
-`recipes/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml` reported
+`attic/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml` reported
 `boot_verdict: healthy` while every prompt decoded the constant token `lock`
 to the token limit. sparkrun's readiness probe sends one chat request with
 `max_tokens: 1`, and the watchdog only checks the HTTP status, so one
