@@ -1,12 +1,13 @@
 # Hy lane
 
 Recipes for the **Hy** family from Tencent on NVIDIA DGX Spark (GB10, sm_121): the shipped
-**Hy-MT3-30B-A3B** translation arm, its BF16 vLLM sibling, the boot-verified **Hy4-flash** 220B
-NVFP4 TP2 arm, and its BF16 multimodal MoE probe. The lane was split out of
+**Hy-MT3-30B-A3B** translation arm, its BF16 vLLM sibling, and the boot-verified **Hy4-flash** 220B
+NVFP4 TP2 arm. The lane was split out of
 [`recipes/explore/`](../explore/) on 2026-12-16; hy-mt3's Q4_K_M arm was its first recipe
-(2026-12-05), and the Hy-MT3 BF16 route, the Hy4-flash TP2 and BF16 arms and the llama.cpp
-engine-bump vehicle joined it here. The BF16 Hy4-flash quartet arm was retired to
-[`attic/hy/`](../../attic/hy/) on 2026-12-22.
+(2026-12-05), and the Hy-MT3 BF16 route, the Hy4-flash TP2 arm and the llama.cpp engine-bump
+vehicle joined it here. The BF16 Hy4-flash quartet arm and the llama.cpp engine-bump vehicle were
+retired to [`attic/hy/`](../../attic/hy/) on 2026-12-22 (the vehicle after its 2026-12-08 CUDA
+13.5.0 rebuild was folded into the shipped hy-mt3 arm).
 
 ## Contents
 
@@ -14,17 +15,15 @@ engine-bump vehicle joined it here. The BF16 Hy4-flash quartet arm was retired t
 - [hy-mt3-30b-a3b-q4km-llamacpp](#hy-mt3-30b-a3b-q4km-llamacpp)
 - [hy-mt3-30b-a3b-bf16-translation-vllm](#hy-mt3-30b-a3b-bf16-translation-vllm)
 - [hy4-flash-220b-nvfp4-tp2-vllm](#hy4-flash-220b-nvfp4-tp2-vllm)
-- [zz-llamacpp-cuda135-engine-bump](#zz-llamacpp-cuda135-engine-bump)
 - [Attic index](#attic-index)
 
 ## Arms
 
 | Recipe | Engine | Nodes | Status | Size / memory | Flags | Model Cards |
 |---|---|---|---|---|---|---|
-| `hy-mt3-30b-a3b-q4km-llamacpp.yaml` | llama.cpp | 1 (TP=1) | shipped, measured 2026-12-05 (`rcpt-47e1556221df`) | 19.50 GB Q4_K_M; unified 32,768 KV | ✨🚀 | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |
+| `hy-mt3-30b-a3b-q4km-llamacpp.yaml` | llama.cpp | 1 (TP=1) | shipped, measured 2026-12-05 (`rcpt-47e1556221df`); engine pin `upstream-b80ec40-20261210` promoted 2026-12-22 (ABBA `rcpt-dce570310900`/`rcpt-ebb6af895eed`) | 19.50 GB Q4_K_M; unified 32,768 KV | ✨🚀 | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |
 | `hy-mt3-30b-a3b-bf16-translation-vllm.yaml` | vLLM 0.35.0 | 1 (TP=1) | authored, not booted | 30B BF16; 32,768 window, util 0.78 | — | [Model][tencent/Hy-MT3-30B-A3B] |
-- [hy4-flash-220b-nvfp4-tp2-vllm](#hy4-flash-220b-nvfp4-tp2-vllm)
-| `zz-llamacpp-cuda135-engine-bump.yaml` | llama.cpp | 1 (TP=1) | probe, not shippable — standing engine-bump boot vehicle | 19.50 GB Q4_K_M | — | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |
+| `hy4-flash-220b-nvfp4-tp2-vllm.yaml` | vLLM `hy4-flash` image + [`mods/hy4-sm121-patch`](mods/hy4-sm121-patch/README.md) | 2 (TP=2, expert parallel) | boot-verified 2026-11-20; ladder + house 37/37 + needle 3/3 | 153.36 GiB NVFP4 | 🧠🔧🚚 | [Model][atakans/Hy4-flash-NVFP4] |
 
 Flags are defined in [Recipe Flags](../../README.md#recipe-flags); `zz-` marks a trial probe. The
 Hy4-flash NVFP4 arm's lane-local patch mod is [`mods/hy4-sm121-patch`](mods/hy4-sm121-patch/README.md).
@@ -38,6 +37,18 @@ Quality battery: contract 2/2, needle 2/2 (2k and 8k), hard 1/2, house 2/4, bfcl
 completions — a translation-tuned 30B-A3B, so tool-calling and reasoning flags are omitted. The three
 preceding runs on this recipe produced no usable ladder; the cells above are the first measured
 decode-phase run.
+
+**Engine pin `upstream-b80ec40-20261210` (folded 2026-12-22).** The container now pins
+`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71`
+(the 2026-12-08 CUDA 13.5.0 rebuild of upstream `b80ec40`, previously the standing
+`zz-llamacpp-cuda135-engine-bump` vehicle). ABBA pair on one node (a1/b1/b2/a2, two legs per side;
+2 requests at c1 and 8 at c4, decision-lane d1-Omni-2B instrument): the candidate measured
+**C1 39.13 / C4 50.93 req/s** against the baseline's **36.71 / 51.55** — C1 **+6.6%** (outside the
+5% band, favorable), C4 **−1.2%** (inside), per-cell accuracy **1.0** with 0 failed requests, both
+boots healthy and `oom_verdict: clean`, candidate TTR **13.3 s** (baseline TTR not captured). A
+separate candidate leg on another node read 43.72 / 52.51 req/s, consistent in direction but not
+part of the pair. No eval quality axes apply on this instrument. Receipts `rcpt-dce570310900`
+(baseline), `rcpt-ebb6af895eed` (paired candidate), `rcpt-7c4c4ce828bc` (second-node leg).
 
 ## [hy-mt3-30b-a3b-bf16-translation-vllm](hy-mt3-30b-a3b-bf16-translation-vllm.yaml)
 
@@ -127,20 +138,6 @@ after teardown. `tools/needle-haystack.py --context-length 262144 --depths 10,50
 keeps a thinking arm from spending the budget inside the think block; the watchdog held `unprobeable=0` with
 `mem_avail` 13.3–13.8 % against earlyoom's 4 % line throughout. This is the last unmeasured cell on the arm.
 
-## [zz-llamacpp-cuda135-engine-bump](zz-llamacpp-cuda135-engine-bump.yaml)
-
-**Probe, not shippable — the llama.cpp engine-bump boot vehicle.** Same model, revision, defaults and
-command as the shipped `hy-mt3-30b-a3b-q4km-llamacpp` arm; only `container:` moves, to the
-`upstream-b80ec40-20261210` build (2026-12-08 CUDA 13.5.0 rebuild; the shipped arm carries the
-`upstream-b80ec40-20261208` digest). One chat completion decides the image.
-
-**llama.cpp CUDA 13.5 engine digest re-resolution (2026-12-12).** Before consolidation, the
-`upstream-b80ec40` tag re-resolved `sha256:54a20333…` →
-`sha256:c6eddf71…` with the same upstream build and model revision (`36707287…`), so this is an
-engine digest re-pin, not a new arm. The two builds now live in
-`ghcr.io/littlecedar/littlecedar-llamacpp` as `upstream-b80ec40-20261208` (`54a20333…`) and
-`upstream-b80ec40-20261210` (`c6eddf71…`). The `zz-llamacpp-cuda135-engine-bump` recipe is the standing boot vehicle and mirrors the shipped `hy-mt3-30b-a3b-q4km-llamacpp` arm's launch shape; the hy-mt3 row's cells are unchanged. ABBA pair on one node (a1/b1/b2/a2, two legs per side; 2 requests at c1 and 8 at c4, decision-lane d1-Omni-2B instrument): the candidate measured **C1 39.13 / C4 50.93 req/s** against the baseline's **36.71 / 51.55** — C1 **+6.6%** (outside the 5% band, favorable), C4 **−1.2%** (inside), per-cell accuracy **1.0** with 0 failed requests, both boots healthy and `oom_verdict: clean`, candidate TTR **13.3 s** (baseline TTR not captured). A separate candidate leg on another node read 43.72 / 52.51 req/s, consistent in direction but not part of the pair. No eval quality axes apply on this instrument. Receipts `rcpt-dce570310900` (baseline), `rcpt-ebb6af895eed` (paired candidate), `rcpt-7c4c4ce828bc` (second-node leg).
-
 ## Attic index
 
 Retired arms live in [`attic/hy/`](../../attic/hy/) with their manifest:
@@ -149,6 +146,7 @@ Retired arms live in [`attic/hy/`](../../attic/hy/) with their manifest:
 |---|---|
 | [`ARMS-MANIFEST.md`](../../attic/hy/ARMS-MANIFEST.md) | Manifest for retired Hy-lane arms |
 | [`zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml`](../../attic/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml) | Retired 2026-12-22 — Hy4-flash 220B BF16 TP=4 quartet arm, authored-never-booted, superseded by the NVFP4 TP=2 sibling |
+| [`zz-llamacpp-cuda135-engine-bump.yaml`](../../attic/hy/zz-llamacpp-cuda135-engine-bump.yaml) | Retired 2026-12-22 — llama.cpp engine-bump boot vehicle folded into `hy-mt3-30b-a3b-q4km-llamacpp` (ABBA C1 +6.6%; receipts `rcpt-dce570310900` / `rcpt-ebb6af895eed` / `rcpt-7c4c4ce828bc`) |
 
 <!-- Links -->
 [tencent/Hy-MT3-30B-A3B-GGUF]: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF
