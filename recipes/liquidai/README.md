@@ -178,11 +178,14 @@ cell of 0 on the first boot is a **parser** question before it is a model questi
 serve log's template/tool lines, then add a parser flag only if the engine lists one for this
 template. Receipts belong in `~/benchmarks/liquidai-<date>/`.
 
-## Control arm — `zz-liquidai-lfm3-1.7b-base-f16-llamacpp` (booted 2026-11-07)
+## Control arm — `zz-liquidai-lfm3-1.7b-base-f16-llamacpp` (control; second boot 2026-12-22, local-conversion cells 2026-11-07)
 
-The fine-tune control for this lane's instruct pair: `LiquidAI/LFM3-1.7B-Base`, the same tokenizer
-and conv+attention body without instruction training. It keeps `zz-` until a second boot
-reproduces the cells below. Recipe [`zz-liquidai-lfm3-1.7b-base-f16-llamacpp.yaml`](zz-liquidai-lfm3-1.7b-base-f16-llamacpp.yaml).
+The fine-tune control for this lane's LFM3 instruct pair: `LiquidAI/LFM3-1.7B-Base`, the same
+tokenizer and conv+attention body without instruction training. It is retained as the lane's
+explicit unpromoted control (`zz-`) while the treated pair is live, and retires with the treated
+pair rather than being promoted. The pinned public-mirror arm ran its confirming second boot on
+2026-12-22 (healthy, teardown-clean, OOM-clean, working pin unchanged) and stays `zz-`/unpromoted.
+Recipe [`zz-liquidai-lfm3-1.7b-base-f16-llamacpp.yaml`](zz-liquidai-lfm3-1.7b-base-f16-llamacpp.yaml).
 
 **Why an F16 GGUF and not a vendor mirror.** No first-party base GGUF exists —
 `LiquidAI/LFM3-1.7B-GGUF` carries the *instruct* weights only (BF16/F16/NVFP4/Q4_K_M/Q5_K_M/Q6_K/Q8_0/
@@ -239,10 +242,31 @@ python3 raw-ladder.py     # repeat at c=1 n=5 and quote medians, never one sampl
 absence of a template, not the model. `tools/run-arm.sh` should not drive this arm either: its generic
 branch runs the chat ladder and the standard suite, both of which address `/v1/chat/completions`.
 
-**Measurement (2026-11-07, `.30`, task `sparkrun_8570e971ede06a8c_1bf4b73daabb`).** First boot,
-`raw-ladder.py` against the live serve, medians of five runs per cell, `cache_prompt: false`. These
-cells were taken on the earlier local conversion; the pinned public mirror artifact is distinct and
-needs a fresh boot-proof before the cells are claimed for it:
+**Second boot (2026-12-22, node-30, receipt `rcpt-ba0da5a19c5b`, task
+`sparkrun_5b7c571477b2f4cc_f0d18ccc1a14`) — pinned public mirror.** The verification boot of the
+pinned recipe (same `model`/`model_revision`/container digest, `parallel: 10` at `ctx_size: 32768`,
+raw completions only) loaded
+`mradermacher/LFM3-1.7B-Base-GGUF` snapshot `d38a4ad4d8c96fe96100848c5bc0cc058c4f298b`
+(`LFM3-1.7B-Base.f16.gguf`), reported `n_slots = 10, n_ctx_slot = 32768, kv_unified = 'true'`,
+and listened on `http://0.0.0.0:8000`. Boot verdict **healthy**, teardown **clean**, OOM verdict
+**clean**, TTR 13.5 s. Serve log harvested at
+`run-e300c695e7a1/serve-live-node-30-sparkrun_5b7c571477b2f4cc_f0d18ccc1a14_solo.log`;
+receipt path `~/benchmarks/liquidai-20261222/zz-liquidai-lfm3-1.7b-base-f16-llamacpp/`.
+
+**Acceptance cell (tied to `rcpt-ba0da5a19c5b`):**
+
+| cell | result |
+|---|---|
+| boot health (pinned mirror) | healthy — pinned snapshot loaded, 10 slots at 32,768 ctx, `/v1/models` ready |
+| teardown / oom | clean / clean, TTR 13.5 s |
+| raw-completion c1/c10 pp/tg | not captured in this receipt (readiness probe only, prompt eval 11 tokens); the 2026-11-07 cells below are the earlier local conversion and are not reproduced for the pinned mirror |
+
+**Measurement (2026-11-07, `.30`, task `sparkrun_8570e971ede06a8c_1bf4b73daabb`) — earlier local
+conversion, not the pinned mirror.** First boot, `raw-ladder.py` against the live serve, medians of
+five runs per cell, `cache_prompt: false`. These cells came from the earlier 3,466,613,856 B local
+conversion (`7bca5038…`), not the pinned public mirror
+`mradermacher/LFM3-1.7B-Base-GGUF@d38a4ad4…`; they remain labelled as historical local-conversion
+cells:
 
 | cell | pp t/s | tg t/s |
 |---|---:|---:|
@@ -250,14 +274,15 @@ needs a fresh boot-proof before the cells are claimed for it:
 |c10 (n=5)|2,270.66|37.48|
 
 `prompt_n` 2201, `predicted_n` 128 — engine-native timings, so the cells are the model's own
-prefill and decode rather than a harness's view. Read `c10` as serialisation, not concurrency: the
-arm serves `parallel: 1`. `accuracy_status: n/a` is recorded for the reason above — the house and
+prefill and decode rather than a harness's view. The pinned recipe serves `parallel: 10` at
+`ctx_size: 32768`, so `c10` is a real ten-slot batching cell; the earlier `parallel: 1` reading was
+stale and is corrected. `accuracy_status: n/a` is recorded for the reason above — the house and
 tool batteries speak chat and would score a missing template. Receipt
 `~/benchmarks/tp12-20261107/zz-liquidai-lfm3-1.7b-base-f16-llamacpp/`. No instruct comparison is
 claimed from these numbers alone: the instruct arms were measured under `llama-benchy`'s depth-0
 shape, and a base decoder's `tg` over a filler prompt is not the same measurement.
 
-**Launch (ready for the operator's next `.30` slot):**
+**Launch (second boot confirmed 2026-12-22):**
 
 ```bash
 sparkrun run recipes/liquidai/zz-liquidai-lfm3-1.7b-base-f16-llamacpp.yaml -H <node> --cluster WOPR
@@ -686,7 +711,7 @@ the first forward, 5.17.0 fails at config load).
 
 **Repin measured 2026-12-13; speech cells 2026-11-07.** ABBA pair against the prior digest `sha256:54a20333…`, two healthy legs per side: candidate `sha256:e0eb69dc…` matched the baseline at C1 65.69 vs 65.08, C2 118.90 vs 119.43, and C5 245.27 vs 244.71 tg t/s (all inside the 5% tolerance), with identical quality axes (bfcl 1.0, contract 1.0, hard 0.5, house 0.5, needle 0.5; the 8192 depth truncates at 4096 completion tokens in both), OOM clean, ttr 13.3 s. The arm's actual deliverable is the audio probe, measured 2026-11-07: ASR WER 0.000, `/tts` 4.96 s WAV, round-trip WER 0.000. The digest change is performance-neutral and the audio cells are unchanged; this ships as a pin-line probe, so C1–C10 stay `—` (a text decode rate is not this arm's instrument).
 
-**Repin measured 2026-12-13; instrumented, all four ABBA legs healthy.** Candidate `sha256:e0eb69dc…` matched the prior digest `sha256:54a20333…` at C1 63.19 vs 63.84, C2 116.53 vs 114.67, C5 227.15 vs 218.44, and C10 309.72 vs 301.60 tg t/s (all inside the 5% tolerance), with identical quality axes (bfcl 0.0, contract 1.0, hard 0.5, house 0.5, needle 1.0; base weights, so this is a floor, not a chat claim), OOM clean, and ttr 12.09 s. Each cell aggregates two legs per side, and the Base revision stays pinned at `7bca5038…`. The recipe now serves `parallel: 10` at `ctx_size: 32768`, so this run's C2–C10 are batching cells and the §Control-arm 2026-11-07 text describing a `parallel: 1` arm (c10 37.48 t/s, queue time) is stale. This is the arm's first post-2026-11-08 measurement: compare it only with its ABBA baseline, not the 2026-11-07 uninstrumented cell.
+**Repin measured 2026-12-13 on the earlier local conversion (`7bca5038…`); instrumented, all four ABBA legs healthy.** Candidate `sha256:e0eb69dc…` matched the prior digest `sha256:54a20333…` at C1 63.19 vs 63.84, C2 116.53 vs 114.67, C5 227.15 vs 218.44, and C10 309.72 vs 301.60 tg t/s (all inside the 5% tolerance), with identical quality axes (bfcl 0.0, contract 1.0, hard 0.5, house 0.5, needle 1.0; base weights, so this is a floor, not a chat claim), OOM clean, and ttr 12.09 s. Each cell aggregates two legs per side. This was the earlier local-conversion artifact, not the pinned public mirror (`mradermacher/LFM3-1.7B-Base-GGUF@d38a4ad4…`), which needs the 2026-12-22 confirming second boot. The recipe serves `parallel: 10` at `ctx_size: 32768`, so C2–C10 are batching cells; the 2026-11-07 `parallel: 1` reading was stale. Compare the 2026-12-13 run only with its ABBA baseline, not the 2026-11-07 uninstrumented cell.
 
 **Repin measured 2026-12-13; instrumented, all four ABBA legs healthy.** The `upstream-b80ec40` tag re-resolved after the 2026-12-08 rebuild, from `sha256:54a20333…` to `sha256:c6eddf71…`, so this arm was retested old digest against new, two legs per side, one Spark. At concurrency 1 the pair is 143.27 vs 143.19 tg t/s (0.05% delta, well inside the 5% tolerance), both legs OOM clean, with identical quality axes (bfcl 1.0, contract 1.0, hard 1.0, house 0.5, needle 1.0; the same two house misses on both sides). The recipe remains `parallel: 1`, so the root index's C2–C10 stay `—`: the retest's `c > 1` cells are 10-slot aggregates from the staged recipe on the separate `sha256:e0eb69dc…` digest, a different image resolution that does not fill this row. The 2026-11-07 ladder and house 93 remain the arm's measurement of record.
 
