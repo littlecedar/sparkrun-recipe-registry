@@ -166,9 +166,13 @@ def build_requirements_for_asset(info: Any, item: Item) -> list[dict[str, Any]]:
     for key in ("container_build", "container_builds"):
         value = fit.get(key)
         if isinstance(value, dict):
-            return [dict(value)]
+            return [{**value, "kind": "build"}]
         if isinstance(value, list) and value:
-            return [dict(entry) for entry in value if isinstance(entry, dict)]
+            return [
+                {**entry, "kind": "build"}
+                for entry in value
+                if isinstance(entry, dict)
+            ]
     raise ContainerBuildError(
         "the fit assessment marked this item as needing a container build but no "
         "structured requirement exists; record container_build={package, dockerfile, "
@@ -411,6 +415,9 @@ def ensure_asset_for_consumer(
     elif clean_kind in {"build", "pull"}:
         if not reqs:
             raise ValueError("a build asset needs its structured build requirement")
+        for entry in reqs:
+            if not str(entry.get("kind") or "").strip():
+                entry["kind"] = "build"
         key = build_key(consumer.id, reqs[0])
         title = f"Build container image for {consumer.title}"[:300]
     else:
@@ -1008,6 +1015,10 @@ def run_asset_stage(
         for entry in (asset_block.get("requirements") or [])
         if isinstance(entry, Mapping)
     ]
+    if needs_build:
+        for requirement in requirements:
+            if not str(requirement.get("kind") or "").strip():
+                requirement["kind"] = "build"
 
     run_id = db.new_run_id()
     db.create_stage_run(

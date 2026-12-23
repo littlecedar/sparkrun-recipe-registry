@@ -1,0 +1,50 @@
+# syntax=docker/dockerfile:1
+# SPDX-FileCopyrightText: 2026 Little Cedar Group
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# vLLM 0.33.0 (arm64) carrier with the pinned msuiche/weightless vLLM plugin
+# (`weightless_steer`) for GLP v3 refusal steering on NVIDIA DGX Spark
+# (GB10 / sm_121).
+#
+# The plugin loads the steering vector named by WEIGHTLESS_STEER_PATH at
+# runtime and serves the model named by MODEL_NAME; neither the checkpoint nor
+# the vector is baked into this image.
+#
+# Build (on an arm64 GB10 node; build context is the repository root):
+#   docker build --platform linux/arm64 \
+#     -f recipes/ds4/Dockerfile.vllm \
+#     --build-arg MODEL_NAME=deepseek-ai/DeepSeek-V4.1-Flash \
+#     --build-arg WEIGHTLESS_STEER_PATH=/vectors/glp-v3.gguf \
+#     -t ghcr.io/littlecedar/littlecedar-llamacpp:vllm-glp-steer .
+#
+# Base image: `vllm/vllm-openai:v0.33.0`
+#   @sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+#   (arm64 child; the same carrier the lane's other vLLM reference arm pins)
+#
+# Plugin source: msuiche/weightless, `plugins/vllm`, commit 8639160.
+
+FROM vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+
+ARG WEIGHTLESS_REF=8639160
+ARG MODEL_NAME=deepseek-ai/DeepSeek-V4.1-Flash
+ARG WEIGHTLESS_STEER_PATH=/vectors/glp-v3.gguf
+
+ENV MODEL_NAME=${MODEL_NAME} \
+    WEIGHTLESS_STEER_PATH=${WEIGHTLESS_STEER_PATH}
+
+RUN test -n "${MODEL_NAME}" \
+ && test -n "${WEIGHTLESS_STEER_PATH}" \
+ && pip install --no-cache-dir \
+      "git+https://github.com/msuiche/weightless.git@${WEIGHTLESS_REF}#subdirectory=plugins/vllm"
+
+# Fail closed: the plugin must import, vLLM must still be the pinned version,
+# and both runtime coordinates must be baked into the image environment.
+RUN python3 -c "\
+import importlib.metadata as md; \
+import os; \
+import weightless_steer; \
+assert md.version('vllm').split('+', 1)[0] == '0.33.0', md.version('vllm'); \
+assert os.environ.get('MODEL_NAME'), 'MODEL_NAME must be set'; \
+assert os.environ.get('WEIGHTLESS_STEER_PATH'), 'WEIGHTLESS_STEER_PATH must be set'; \
+print('vllm weightless gate:', weightless_steer.__name__, os.environ['MODEL_NAME'], os.environ['WEIGHTLESS_STEER_PATH'])"

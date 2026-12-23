@@ -357,9 +357,13 @@ def build_requirements(info: AssetCheckResult, item: Item) -> list[dict[str, Any
     for key in ("container_build", "container_builds"):
         value = item.fit.get(key)
         if isinstance(value, dict):
-            return [dict(value)]
+            return [{**value, "kind": "build"}]
         if isinstance(value, list) and value:
-            return [dict(entry) for entry in value if isinstance(entry, dict)]
+            return [
+                {**entry, "kind": "build"}
+                for entry in value
+                if isinstance(entry, dict)
+            ]
     raise ContainerBuildError(
         "the fit assessment marked this item as needing a container build but no "
         "structured requirement exists; record container_build={package, dockerfile, "
