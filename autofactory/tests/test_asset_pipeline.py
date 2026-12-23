@@ -668,6 +668,90 @@ class AssetStageTests(unittest.TestCase):
             [],
         )
 
+    def test_fit_kind_less_container_build_stamps_kind_in_fit_runtime_and_asset(self) -> None:
+        from autofactory.pipeline.asset import build_requirements_for_asset
+        from autofactory.runtime import build_requirements
+
+        kindless = {
+            "package": "littlecedar-llamacpp",
+            "dockerfile": "recipes/ds4/Dockerfile.vllm",
+            "tag": "vllm-glp-steer",
+            "recipe_path": "recipes/ds4/deepseek-v4.1-flash-1017-vllm-weightless.yaml",
+            "build_args": {
+                "MODEL_NAME": "deepseek-ai/DeepSeek-V4.1-Flash",
+                "WEIGHTLESS_STEER_PATH": "/vectors/glp-v3.gguf",
+            },
+        }
+        consumer = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Kindless fit consumer",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.QUEUED,
+            fit={"needs_container_build": True, "container_build": kindless},
+        )
+        fit_reqs = build_requirements_for_asset(
+            SimpleNamespace(needs_container_build=True, details={}), consumer
+        )
+        self.assertEqual(fit_reqs[0]["kind"], "build")
+        runtime_reqs = build_requirements(
+            AssetCheckResult(needs_download=False, needs_container_build=True), consumer
+        )
+        self.assertEqual(runtime_reqs[0]["kind"], "build")
+        ensured = ensure_asset_for_consumer(
+            self.db,
+            consumer,
+            kind="build",
+            requirements=[kindless],
+            actor="test",
+        )
+        self.assertEqual(
+            ensured.asset.spec["asset"]["requirements"][0]["kind"], "build"
+        )
+
+    def test_legacy_kindless_build_card_reaches_acquirer(self) -> None:
+        self._enable_autonomy()
+        requirement = {
+            "package": "littlecedar-llamacpp",
+            "dockerfile": "recipes/ds4/Dockerfile.vllm",
+            "tag": "vllm-glp-steer",
+            "recipe_path": "recipes/ds4/deepseek-v4.1-flash-1017-vllm-weightless.yaml",
+        }
+        key = "build:legacy-kindless:" + "a" * 40
+        asset, _ = self.db.ensure_asset_acquisition(
+            self.consumer.id,
+            key=key,
+            title="Legacy kind-less build card",
+            spec={
+                "asset": {
+                    "key": key,
+                    "kind": "build",
+                    "requirements": [requirement],
+                    "consumer_item_id": self.consumer.id,
+                },
+                "no_pr_reason": "asset acquisition; no repository change",
+            },
+            actor="test",
+        )
+        asset = self.db.transition_item(
+            asset.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        acquired = []
+        result = run_asset_stage(
+            self.db,
+            self.db.get_item(asset.id),
+            asset_checker=None,
+            asset_acquirer=lambda item, info: acquired.append(info)
+            or [{"package": "littlecedar-llamacpp", "digest": "sha256:" + "c" * 64}],
+            actor="test",
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(len(acquired), 1)
+        self.assertTrue(acquired[0].needs_container_build)
+        self.assertEqual(
+            acquired[0].details["requirements"][0]["kind"], "build"
+        )
+        self.assertEqual(self.db.get_item(asset.id).stage, Stage.DONE)
+
     def test_build_card_runs_builder_and_dedups_per_consumer(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "gate-autonomy.json"

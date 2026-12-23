@@ -1,15 +1,17 @@
-"""Guards for the explore arms that remain shipped after the 2026-10-19 selection.
+"""Guards for the explore arms that remain shipped after the 2026-12-22 retirement.
 
 The lane's eight 2026-10-18 arms were scored against the owner's
 speed / concurrency / accuracy / size directive; six were retired to
 `attic/explore/` (see `attic/explore/ARMS-MANIFEST.md`) and their guards went
-with them. The Kolibri APEX-24bpw GGUF arm was retired 2026-12-22 under ranked
-recipe conservation. What remains here is what the shipped lane still needs:
+with them. The 2026-12-22 ranked conservation retirement moved the Kolibri-1
+APEX GGUF arm and the MiMo-V2.6-Flash trial to `attic/explore/` as well. What
+remains here is what the shipped lane still needs:
 
   * `poolside-laguna-m1-nvfp4-vllm-tp2.yaml` — the lane's only two-node arm, booted
     2026-10-20 on `v0.29.0` (not a selection candidate; its `v0.32.0` pin is not
     re-booted yet).
-  * the two Ripple-65B Preview NVFP4 cells — pinned to their measured engines.
+  * the two Ripple-65B Preview probes — the NVFP4 TP=1 cell and its DFlash2
+    drafter cell.
 
 Each invariant below is silent when broken:
 
@@ -26,9 +28,9 @@ Each invariant below is silent when broken:
      repo-id + `--revision=` pair its own CLI takes. Any other bare `org/name`
      in the command must be a model this arm declares -- a sibling's repo id is
      a copy-paste leak, never a setting.
-  N  the two-node arms are exactly the declared set (Laguna-M.1); every other arm
-     is 1/1/TP1. Asserted as an explicit map so a copy-paste cannot quietly make
-     a solo arm two-node, or a two-node arm solo.
+  N  the two-node arms are exactly the declared set (Laguna-M.1, min/max 2,
+     TP=2); every other arm is 1/1/TP1. Asserted as an explicit map so a
+     copy-paste cannot quietly make a solo arm two-node, or a two-node arm solo.
 
 Recipes are parsed as text (stdlib only, no PyYAML) by the parser the other
 lane guards use; an empty parse RAISES rather than returning empty collections.
@@ -53,7 +55,7 @@ EXPLORE = REPO_ROOT / "recipes" / "explore"
 ARMS = (
     "poolside-laguna-m1-nvfp4-vllm-tp2.yaml",
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
-    "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
+    "ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
 )
 
 LAGUNA_M1 = "poolside-laguna-m1-nvfp4-vllm-tp2.yaml"
@@ -67,9 +69,9 @@ LAGUNA_M1 = "poolside-laguna-m1-nvfp4-vllm-tp2.yaml"
 # of the older child.
 RIPPLE_ARMS = (
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
-    "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
+    "ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
 )
-RIPPLE_DFLASH = "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml"
+RIPPLE_DFLASH = "ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml"
 RIPPLE_BF16 = "zz-ripple-65b-preview-bf16-tp2-vllm.yaml"
 RIPPLE_DRAFT = "ricursiveAI/Ripple-65B-Preview-DFlash2"
 # The BF16 cell booted the fleet-local relayed copy of the older arm64 child
@@ -235,9 +237,9 @@ def ripple_engine_violations(name: str, r: dict) -> list[str]:
 
 
 class LaneArms(unittest.TestCase):
-    """Both surviving arms are present and parse to the shape the guards need."""
+    """The shipped arms are present and parse to the shape the guards need."""
 
-    def test_lane_has_the_two_arms(self):
+    def test_lane_has_the_arms(self):
         for name in ARMS:
             self.assertTrue((EXPLORE / name).is_file(), name)
 
@@ -368,7 +370,7 @@ class NegativeControls(unittest.TestCase):
                       node_violations(LAGUNA_M1, parse_text(raw)))
 
     def test_second_two_node_arm_fails_the_exception_guard(self):
-        solo = RIPPLE_ARMS[0]
+        solo = "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml"
         raw = (EXPLORE / solo).read_text(encoding="utf-8")
         raw = mutate(raw, "min_nodes: 1", "min_nodes: 2")
         self.assertTrue(node_violations(solo, parse_text(raw)))

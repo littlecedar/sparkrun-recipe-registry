@@ -475,6 +475,21 @@ class MergeBatchTests(unittest.TestCase):
         self.assertEqual(rejected[0]["pr_number"], 2)
         self.assertIn("conflict", rejected[0]["reason"])
 
+    def test_conflicting_view_candidate_is_kept_when_rebase_succeeds(self) -> None:
+        self._add_pr(1, "a.txt", "alpha\n")
+        self._add_pr(2, "b.txt", "beta\n")
+        self.fixture["prs"]["2"].update(
+            mergeable="CONFLICTING", merge_state="DIRTY"
+        )
+        self._write_fixture()
+        outcome, _gate, _checks = self._run(1)
+        self.assertTrue(outcome.ok, outcome.error)
+        job2 = self._job(2)
+        merge2 = merge_mod._merge_state(job2)
+        self.assertEqual(merge2["state"], "armed")
+        self.assertEqual(merge2["batch_position"], 2)
+        self.assertEqual(len(self._enqueue_lines()), 2)
+
     def _gate_after_advancing_main(self):
         def gate(_tree: Path):
             if not self.fixture.get("advanced"):

@@ -5,20 +5,25 @@ directive): top candidates are optimized for **generation speed, concurrency, ac
 size**; ties break on the owner's 2026-10-11 weighting — **node count (lower) → accuracy (higher) →
 speed (higher) → memory (lower)**. Every measured arm in this lane is 1 node, so node count tied.
 
-The lane now ships the best 262k aggregate at c10, the fastest/smallest GGUF arm, the
-Nemotron-3.5-Lightning 30B-A3B NVFP4 arm booted 2026-10-21 (highest C1 of any single-node chat arm
-here), and the Spark-X2.6 pair (FP8 fast tier + bf16 accuracy control, booted 2026-10-22) — plus one
-authored, eval-only arm (`twil-8b-bf16-reasoning-sglang`, authored 2026-11-16, booted 2026-12-01 on
+The lane ships measured selection arms including the best 262k aggregate at c10, the
+fastest/smallest GGUF arm, the Nemotron-3.5-Lightning 30B-A3B NVFP4 arm booted 2026-10-21 (highest
+C1 of any single-node chat arm here), and the Spark-X2.6 pair (FP8 fast tier + bf16 accuracy
+control, booted 2026-10-22) — plus one authored, eval-only arm
+(`twil-8b-bf16-reasoning-sglang`, authored 2026-11-16, booted 2026-12-01 on
 `v1.0.0-cu130`) and the **2026-11-20 probe** — `zz-edge0-145b-nvfp4-latentmoe-strata`
 (booted 2026-11-22 on `.35`), still unmeasured beyond one cell — plus the
 other **ten** measured arms from the 2026-10-14…18 expansions are
 archived with their receipts in [`attic/explore/`](../../attic/explore/) (manifest:
-[`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md)). The Kolibri-1-APEX-24bpw arm retired
-to the same archive on 2026-12-22 under ranked recipe conservation. The three Ripple-65B Preview cells were
-measured 2026-11-20 (one boot each, `rc=0`, §[Ripple-65B Preview](#ripple-65b-preview-2026-11-08-trial)).
+[`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md)). The three Ripple-65B Preview cells were
+measured 2026-11-20 (one boot each, `rc=0`, §[Ripple-65B Preview](#ripple-65b-preview-2026-11-08-trial)); the
+NVFP4 + DFlash2 cell is promoted to `ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml` (2026-12-22).
 The `zz-sensenova-loop-9b-bf16-thinking-ref-vllm` reference-route probe (boot-verified 2026-11-20 on
 `.30`) had no serving measurement path and was retired to [`attic/explore/`](../../attic/explore/) on
-2026-12-22.
+2026-12-22. On the same date the **Kolibri-1 APEX GGUF arm** and the **MiMo-V2.6-Flash NVFP4 trial**
+were retired to [`attic/explore/`](../../attic/explore/) as the #1- and #2-ranked conservation
+retirements for the two `recipes/mistral/` NemoChonk Nano arms (manifest:
+[`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md); MiMo's archived lane-local mods move with
+it).
 The 17-row decision table with one
 receipt path per arm is [§Selection](#selection-2026-10-19); per-arm measured histories, serving traps
 and the full candidate research live in [`attic/explore/AGENTS.md`](../../attic/explore/AGENTS.md) and
@@ -47,7 +52,8 @@ lane.
 
 - [Easy-traffic selection (2026-10-22)](#easy-traffic-selection-2026-10-22)
 - [Selection (2026-10-19)](#selection-2026-10-19)
-- [kolibri-1-apex-24bpw-llamacpp — retired 2026-12-22](#kolibri-1-apex-24bpw-llamacpp--retired-2026-12-22)
+- [kolibri-1-apex-24bpw-llamacpp — retired 2026-12-22](#kolibri-1-apex-24bpw-llamacpp)
+- [MiMo-V2.6-Flash — retired 2026-12-22](#mimo-v26-flash--retired-2026-12-22)
 - [poolside-laguna-xs-2.1-nvfp4-dflash-vllm](#poolside-laguna-xs-21-nvfp4-dflash-vllm)
 - [poolside-laguna-m1-nvfp4-vllm-tp2](#poolside-laguna-m1-nvfp4-vllm-tp2)
 - [flint-40b-a2.5b-ud-q3k-xl-llamacpp](#flint-40b-a25b-ud-q3k-xl-llamacpp)
@@ -137,7 +143,7 @@ one is set.
 | arm | C1 t/s (d0) | ladder c1 / c2 / c5 / c10 | concurrency ceiling | accuracy (house · needle · ARC · GSM8K · BFCL · TEB) | size · memory | receipt | verdict |
 |---|---|---|---|---|---|---|---|
 | `kolibri-1-78b-fp8-vllm` | 47.2 ± 0.1 | 47.2 / 76.2 / 77.6 / 83.5 (flat past c2) | KV 1,859,922 tok = 7.1×; `max_num_seqs: 4` | 37/37 @8192 · — · — · — · — · — | 74 GB · util 0.78 | `~/benchmarks/ladders-solo-20261018/kolibri-ladder.json`, `kolibri-battery-8192.json`; pool `~/benchmarks/explore-repin-20261014/kolibri-boot.log` | **retire** — its 4-bit packs are smaller/faster; Ling has the deeper accuracy cells |
-| `kolibri-1-apex-24bpw-llamacpp` | 63.24 ± 0.50 | 63.83 / 113.35 / 98.30 / 78.62 (peak c2) | 262,144 × `parallel: 4`, `kv_unified` = **4 slots**; c10 is 10 streams over 4 | 37/37 · **3/3 @32k, 3/3 @131k, 3/3 @262k** · 85.5% · 88.0% · **85.2%** · — | 22.7 GiB mmap · **79 GiB available** while serving 262k · TTR 22.2 s | `~/benchmarks/kolibri-gguf-20261018/apex24-ladder.json`, `apex24-triage.json`, `apex24-battery.json`; suite `~/benchmarks/kolibri-apex-suite-20261020/summary.json` | **RETIRED 2026-12-22 — ranked conservation retirement** |
+| `kolibri-1-apex-24bpw-llamacpp` | 63.24 ± 0.50 | 63.83 / 113.35 / 98.30 / 78.62 (peak c2) | 262,144 × `parallel: 4`, `kv_unified` = **4 slots**; c10 is 10 streams over 4 | 37/37 · **3/3 @32k, 3/3 @131k, 3/3 @262k** · 85.5% · 88.0% · **85.2%** · — | 22.7 GiB mmap · **79 GiB available** while serving 262k · TTR 22.2 s | `~/benchmarks/kolibri-gguf-20261018/apex24-ladder.json`, `apex24-triage.json`, `apex24-battery.json`; suite `~/benchmarks/kolibri-apex-suite-20261020/summary.json` | **retired 2026-12-22 — was KEEP (smallest 262k with measured headroom); ranked conservation retirement** |
 | `kolibri-1-apex-q4k-llamacpp` | 57.67 ± 0.21 | 56.16 / 90.23 / 83.25 / 67.50 | same 4-slot ceiling | 37/37 · — · — · — · — · — | 41.89 GiB · 59 GiB available | `~/benchmarks/kolibri-gguf-20261018/q4k/` (`q4k-ladder.json`, `q4k-triage.json`, `q4k-battery.json`) | **retire** — 2.4bpw wins size and every ladder cell |
 | `kolibri-1-78b-fp8-tensorfold-drafter-sglang` | 55.6 ± 5.9 (d8192 54.6) | — (C1 only; no ladder) | 4 streams @ 262,144 (22.7 GiB caches) | 37/37 @4096 · — · — · — · — · — | 79 GB + 0.8 GB drafter | `~/benchmarks/kolibri-mtp-20261018/mtp-triage.json`, `house/summary.json` | **retire** — no aggregate; 4-slot cap; fork JIT risk |
 | `kolibri-1-nvfp4a16-fp8-vllm` | 52.48 ± 0.21 | 52.11 / 91.64 / 95.15 / 106.39 | KV 4,606,739 tok = 17.6×; cap 4 | **36/37** · — · — · — · — · — | 42.69 GiB · util 0.78 | `~/benchmarks/kolibri-quants-20261018/quantinine/` (`c2c5c10-ladder.json`, `triage.json`, `battery.json`) | **retire** — 36/37 loses the accuracy tie |
@@ -152,7 +158,7 @@ one is set.
 | `spark-x2.6-4b-bf16-sglang` | **20.38 ± 0.09** | 20.38 / 46.38 / 99.27 / **156.20** (still rising at c10) | KV 723,730 tok = **5.52×** at 131,072 (hybrid: 9 full + 27 sliding layers → 24.84 GB + 59.64 GB pools); `max_num_seqs: 32` | **37/37** thinking-on @4096 · **30/37** thinking-off · — · — · tool-call PASS · — | 8.22 GB bf16 loaded as 9.27 GB · util 0.85 (84.48 GB KV, 14.80 GB spare) · TTR 167.4 s port / 252.5 s HTTP | `~/benchmarks/spark-x26-20261022/` (`boot.log`, `serve.log`, `ladder.json`, `battery-thinking-{on,off}.json`) | **accuracy control — 37/37 at C1 20.38; the FP8 tier doubles C1 and ties it** |
 | `zz-spark-x2.6-4b-int8-sglang` | — (never served) | — (never served) | — | — | 5.47 GB resident (4.47 GB checkpoint) · loaded in 28.08 s, died 57 s in | `~/benchmarks/spark-x26-20261022/` (`boot-int8.log`, `serve-int8.log`) | **measured-rejected at the kernel level — `int8_scaled_mm` unimplemented for sm_121**; [retired to `attic/explore/`](../../attic/explore/zz-spark-x2.6-4b-int8-sglang.yaml) 2026-11-20 |
 | `zz-ripple-65b-preview-nvfp4-tp1-vllm` | **4.0** | 4.0 / 7.7 / 17.2 / 25.3 (still rising at c10) | — (KV grant not captured on the 2026-11-20 boot; `max_model_len` 524288 configured) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB weights (~53.3 GiB) · util 0.90 · TTR 375 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the TP=1 reference: 4.0 t/s decode at c1, 25.3 at c10** |
-| `zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm` | **9.9** | 9.9 / 16.5 / 24.2 / 34.5 (still rising at c10) | — (KV grant not captured; same 524288 window, draft capped 131072) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB + 8.07 GB draft · util 0.90 · TTR 520 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the drafter roughly doubles c1 decode and adds ~36 % at c10 against the plain TP=1 cell** |
+| `ripple-65b-preview-nvfp4-tp1-dflash2-vllm` | **9.9** | 9.9 / 16.5 / 24.2 / 34.5 (still rising at c10) | — (KV grant not captured; same 524288 window, draft capped 131072) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB + 8.07 GB draft · util 0.90 · TTR 520 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the drafter roughly doubles c1 decode and adds ~36 % at c10 against the plain TP=1 cell** |
 
 **Memory column read-out:** for vLLM arms it is the shipped `gpu_memory_utilization` cap plus the
 engine's own KV grant (a util is a cap, not a peak); for the llama.cpp arms it is the resident pack
@@ -201,12 +207,13 @@ lane's control and probe set that stays is unchanged: `spark-x2.6-4b-bf16-sglang
 beside the live FP8 tier), `zz-mellum…-mtp` (owner-retained retest harness, 2026-11-03) and its
 `…-a37cc46` plain-decode control.
 
-## kolibri-1-apex-24bpw-llamacpp — retired 2026-12-22
+## [kolibri-1-apex-24bpw-llamacpp](../../attic/explore/kolibri-1-apex-24bpw-llamacpp.yaml)
 
-llama.cpp, fork `kolibri1` build · **1 node (TP=1)** · **retired 2026-12-22 — ranked conservation
-retirement (score 49.5); kept 2026-10-19 as smallest 262k arm with measured headroom**.
-Moved to [`attic/explore/kolibri-1-apex-24bpw-llamacpp.yaml`](../../attic/explore/kolibri-1-apex-24bpw-llamacpp.yaml)
-([manifest](../../attic/explore/ARMS-MANIFEST.md)).
+llama.cpp, fork `kolibri1` build · **1 node (TP=1)** · **kept 2026-10-19 — smallest 262k arm with
+measured headroom; retired 2026-12-22** to
+[`attic/explore/kolibri-1-apex-24bpw-llamacpp.yaml`](../../attic/explore/kolibri-1-apex-24bpw-llamacpp.yaml)
+as the #1-ranked conservation retirement at base `13a01806` for the Mistral lane's two NemoChonk
+arms. The recipe is frozen provenance; the measurements below remain its record.
 
 - **Model:** `Myric/Kolibri-1-APEX-GGUF:APEX-2.4bpw` @ `ed6030d7…` — 24,374,307,840 B / 22.70 GiB,
   2.50 bits/weight (mixed: sliding-window projections Q3_K, experts IQ3_XXS/IQ2_S/IQ2_XXS, the
@@ -249,6 +256,22 @@ Moved to [`attic/explore/kolibri-1-apex-24bpw-llamacpp.yaml`](../../attic/explor
   reproduction of the 2026-10-20 receipt on the same pin, so the battery score's boot variance is 0
   (`~/benchmarks/spares-20261026/kolibri-battery-b2/RECEIPT.md`; the saturation caveat stands).
 - **License:** base `Aleph-Alpha/Kolibri-1` Apache-2.0; the GGUF pack's own terms are on its card.
+
+## MiMo-V2.6-Flash — retired 2026-12-22
+
+The TP=2 `mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml` trial (NVIDIA
+`MiMo-V2.6-Flash-RL-NVFP4`, 309B total / 15B active, text-only cell at 131,072
+tokens) was retired to
+[`attic/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml`](../../attic/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml)
+as the #2-ranked conservation retirement at base `13a01806` for the Mistral
+lane's NemoChonk arms. It never produced a serving ladder or quality receipt:
+two boots marked healthy while every prompt looped the constant token `lock`
+because sm_121's `TRITON_ATTN_DIFFKV` 3D split-KV dispatch returned exactly-zero
+attention (receipt `rcpt-93ca985f7032`). The diagnosis and its lane-local mods
+move with the recipe:
+[`MIMO-NVFP4-QKV-DIAGNOSIS.md`](../../attic/explore/MIMO-NVFP4-QKV-DIAGNOSIS.md)
+and the four archived `attic/explore/mods/vllm-*mimo*` /
+`vllm-fused-qkv-per-shard-scale` mods. Frozen provenance.
 
 ## [poolside-laguna-xs-2.1-nvfp4-dflash-vllm](poolside-laguna-xs-2.1-nvfp4-dflash-vllm.yaml)
 
@@ -1389,7 +1412,7 @@ would be a fork plus a mod, so vLLM wins on evidence, not on the card.
 | cell | recipe | weights | TP | engine support | why |
 |---|---|---|---|---|---|
 | NVFP4 | `zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml` | 57.2 GB (6 shards) → ~53.3 GiB | 1 | vLLM nightly, `modelopt` NVFP4 | the card's own local-serving suggestion; the smallest footprint that fits one Spark |
-| NVFP4 + DFlash2 | `zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml` | 57.2 GB + 8.07 GB draft | 1 | same, `speculative_config.method: dflash` | drafting is where TP=1 bandwidth-bound decode can gain most |
+| NVFP4 + DFlash2 | `ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml` | 57.2 GB + 8.07 GB draft | 1 | same, `speculative_config.method: dflash` | drafting is where TP=1 bandwidth-bound decode can gain most |
 
 **Staged bytes, verified 2026-11-08:** snapshot `da94cc01` holds **27 files, 129,572,840,679 B =
 129.57 GB = 120.67 GiB** — the BF16 cell is fully pool-ready. The NVFP4 repos
@@ -1543,6 +1566,12 @@ memory free at ready.
 The nine `rc=9` attempts each NVFP4 arm made at 02:51–02:52 ET are the recorded evidence for a dead
 `.35` sparkrun daemon — `daemon-preflight.txt` reads `false`, the executor's inactive-daemon refusal
 — and are superseded by these runs; they are not measurements.
+
+**Promotion (2026-12-22).** The NVFP4 + DFlash2 arm promotes to the shipped lane as
+`ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml` on the measured 2026-11-20 evidence: C1 9.9 /
+C2 16.5 / C5 24.2 / C10 34.5 t/s, house 36/37 @4096, needle 3/3 @131072, GSM8K 94.0 %, ARC
+94.0 %, BFCL 91.2 % (reduced shape), TEB 100, rank 33.0 verdict healthy, Apache-2.0 and
+`gated: false`. Its no-drafter NVFP4 TP=1 twin and the BF16 TP=2 control remain `zz-` probes.
 
 ## [zz-edge0-145b-nvfp4-latentmoe-strata](zz-edge0-145b-nvfp4-latentmoe-strata.yaml)
 
@@ -1878,7 +1907,9 @@ receipt `run-fd509c81bcb8` (source item `item-99b0aca74d73`). The recipe was nev
 Everything that is not a shipped recipe lives in [`attic/explore/`](../../attic/explore/) — lane working
 state, measured histories, selection receipts, serving traps, the candidate research, and the
 archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe, 4 retired probes
-2026-11-19, 4 retired 2026-11-20, 1 retired 2026-12-17 and 1 retired 2026-12-22).
+2026-11-19, 4 retired 2026-11-20, 1 retired 2026-12-17, and the 2026-12-22 retirements: 1 probe, the
+two ranked conservation arms `kolibri-1-apex-24bpw-llamacpp` and
+`mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm`, and MiMo's diagnosis + lane-local mods).
 
 
 
@@ -1898,6 +1929,13 @@ archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe
 | [`kolibri-1-nvfp4a16-fp8-vllm.yaml`](../../attic/explore/kolibri-1-nvfp4a16-fp8-vllm.yaml) | Archived 2026-10-19 — 36/37, same speed class as the other packs. |
 | [`kolibri-1-mxfp4-mxwave-vllm.yaml`](../../attic/explore/kolibri-1-mxfp4-mxwave-vllm.yaml) | Archived 2026-10-19 — failed its own strict KL screen (0.0551 > 0.030). |
 | [`kolibri-1-apex-q4k-llamacpp.yaml`](../../attic/explore/kolibri-1-apex-q4k-llamacpp.yaml) | Archived 2026-10-19 — the 4.50 bpw tier; the 2.4bpw pack wins size and every ladder cell. |
+| [`kolibri-1-apex-24bpw-llamacpp.yaml`](../../attic/explore/kolibri-1-apex-24bpw-llamacpp.yaml) | Retired 2026-12-22 — #1-ranked conservation retirement at base `13a01806`; the kept 2026-10-19 smallest-262k arm (C1 63.24, c2 113.4, c10 78.6, house 37/37, needle 3/3 at 32k/131k/262k). Frozen provenance. |
+| [`mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml`](../../attic/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml) | Retired 2026-12-22 — #2-ranked conservation retirement at base `13a01806`; TP=2 309B/15B NVFP4 trial, text-only 131k cell; never produced a ladder or quality receipt (zero-attention diffkv loop, `rcpt-93ca985f7032`). Frozen provenance. |
+| [`MIMO-NVFP4-QKV-DIAGNOSIS.md`](../../attic/explore/MIMO-NVFP4-QKV-DIAGNOSIS.md) | The MiMo-V2.6 NVFP4 fused-QKV / zero-attention diagnosis, archived beside its retired recipe. |
+| [`mods/vllm-fused-qkv-per-shard-scale/`](../../attic/explore/mods/vllm-fused-qkv-per-shard-scale) | Archived 2026-12-22 with its only user, the MiMo-V2.6 trial; patches the ModelOpt per-shard fused-QKV scales. |
+| [`mods/vllm-mimo-diffkv-segment-guard/`](../../attic/explore/mods/vllm-mimo-diffkv-segment-guard) | Archived 2026-12-22 with the MiMo-V2.6 trial; forces the 2D tile-loop path on sm_121. |
+| [`mods/vllm-mimo-content-probe/`](../../attic/explore/mods/vllm-mimo-content-probe) | Archived 2026-12-22 with the MiMo-V2.6 trial; rank-0 content/reasoning probe. |
+| [`mods/vllm-mimo-diffkv-forward-diag/`](../../attic/explore/mods/vllm-mimo-diffkv-forward-diag) | Archived 2026-12-22 with the MiMo-V2.6 trial; read-only forward-attention diagnostic. |
 | [`kolibri-1-78b-fp8-tensorfold-drafter-sglang.yaml`](../../attic/explore/kolibri-1-78b-fp8-tensorfold-drafter-sglang.yaml) | Archived 2026-10-19 — +18 % C1 over FP8 but no ladder, a 4-slot cap and a fork JIT landmine. |
 | [`poolside-laguna-s-2.1-nvfp4-dflash-vllm.yaml`](../../attic/explore/poolside-laguna-s-2.1-nvfp4-dflash-vllm.yaml) | Archived 2026-10-19 — 95.61 GiB, 20.3 t/s, 33/37; dominated by Laguna-XS on every axis. |
 | [`humanizer-12b-vllm.yaml`](../../attic/explore/humanizer-12b-vllm.yaml) | Archived 2026-10-19 — off-brief `/v1/completions` rewriter; 7.6 t/s, no comparable accuracy cells. |
@@ -1919,7 +1957,6 @@ archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe
 | [`zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap-loadmode.yaml`](../../attic/explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap-loadmode.yaml) | Retired 2026-11-20 — the maintained copy of the mmap A side (revision `4159d684`, `--load-mode none` spelling); mmap ON vs the shipped OFF: **108.80 vs 110.64 / 151.78 vs 151.87 / 196.48 vs 208.28 / 143.45 vs 144.82** t/s, worst cell C5 −5.7 %. Receipt `~/benchmarks/mellum-mmap-20261019/`. |
 | [`lumine2-9.65b-bf16-vision-tools-vllm.yaml`](../../attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml) | Retired 2026-12-17 — **deterministic llama-benchy coherence-gate failure**: four healthy boots (`perf:healthy:clean`, oom clean, TTR ~260 s, quality battery mostly passing) all failed at d0 c1 with `Coherence test FAILED: Expected 'Paris'. Got: The capital of France反过来...`, leaving `throughput.cells` empty; the BC chat template adds no implicit thinking prefix and no recipe knob changes the answer. Evidence: [`LUMINE2-SNAPSHOT.md`](LUMINE2-SNAPSHOT.md#assessment-outcome--retired-2026-12-17); receipt `run-fd509c81bcb8`. |
 | [`zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml`](../../attic/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml) | Retired 2026-12-22 — boot-verified reference route only (receipt `head:~/benchmarks/tp2-completion-20261120/sensenova-loop-9b/`), no serving measurement path; llama.cpp registers no `sensenova_loop`, vLLM PR #64832 and SGLang PR #47281 were unmerged. |
-| [`kolibri-1-apex-24bpw-llamacpp.yaml`](../../attic/explore/kolibri-1-apex-24bpw-llamacpp.yaml) | Retired 2026-12-22 — kept 2026-10-19 as smallest 262k arm with measured headroom; ranked conservation retirement (score 49.5) for PR #788; receipts `~/benchmarks/kolibri-gguf-20261018/` and suite `~/benchmarks/kolibri-apex-suite-20261020/`. |
 
 
 ---
@@ -1937,13 +1974,13 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
   [`recipes/explore/README.md`](recipes/explore/README.md#nemotron-35-lightning-30b-a3b-nvfp4-vllm)._
 * _The two llama.cpp rows render no util, so their Mem% is `—`: llama.cpp sizes its own pool from `--ctx-size`/`--parallel`. **The Mellum row's bfcl cell is the 4096-budget leg** (`--bfcl-max-tokens 4096`, `~/benchmarks/mellum-gguf-tools4096-20261017/`): at the pre-`ecddfd4` 512 default the same arm scored 73.5 %, with 179 of the two parallel categories' 400 questions cut to no call at all; at 4096 only six are cut and the residual loss there is multi-call shape, not budget._
 * _The **Muse-Glimmer** row is the author org's own GGUF (`meta-models/Muse-Glimmer-30B-GGUF`, Q4_K_M 16.76 GB) booted 2026-11-20 on `.30` (`head:~/benchmarks/tp2-completion-20261120/muse-glimmer-30b/`): ten slots, ladder @ d0 pp2048 tg128 n=5, and one ATEM tool round trip; quality was not re-scored, because the lane already rejected this checkpoint on 2026-10-21. Shipped 2026-11-22 (owner, ViBoard thread t26) with the checkpoint's Apache-2.0 grant plus its separate `USAGE_POLICY.md` obligations carried, not waived — the `#88` decision._
-* _The **APEX-24bpw** row is one boot, decode rows only (`is_context_prefill_phase: false`): ladder `bench_d165fa4b0bea` + triage `bench_a0ecb791dfe6` in `~/benchmarks/kolibri-gguf-20261018/`, whose same-boot C1s are 63.83 / 63.24._
-* _**2026-10-19 selection:** five measured chat arms remain — accuracy leader (ling), smallest 262k with measured headroom (APEX-24bpw, retired 2026-12-22), best 262k aggregate at c10 (Laguna-XS), fastest/smallest GGUF (Mellum Q4_K_M), and the 2026-10-21 Lightning boot (fastest single-node C1 in the lane at 20.1 GiB). Ten measured arms were retired to [`attic/explore/`](attic/explore/) with one receipt per arm in [`ARMS-MANIFEST.md`](attic/explore/ARMS-MANIFEST.md); the media-gen, TTS and text-rewriter arms moved to the [Media](#media) lane on 2026-10-22; the lane's full 17-row decision table is in [`recipes/explore/README.md`](recipes/explore/README.md#selection-2026-10-19)._
+* _The **APEX-24bpw** row is one boot, decode rows only (`is_context_prefill_phase: false`): ladder `bench_d165fa4b0bea` + triage `bench_a0ecb791dfe6` in `~/benchmarks/kolibri-gguf-20261018/`, whose same-boot C1s are 63.83 / 63.24. Retired 2026-12-22 to `attic/explore/kolibri-1-apex-24bpw-llamacpp.yaml` as a ranked conservation retirement._
+* _**2026-10-19 selection:** five measured chat arms remain — accuracy leader (ling), smallest 262k with measured headroom (APEX-24bpw; retired 2026-12-22), best 262k aggregate at c10 (Laguna-XS), fastest/smallest GGUF (Mellum Q4_K_M), and the 2026-10-21 Lightning boot (fastest single-node C1 in the lane at 20.1 GiB). Ten measured arms were retired to [`attic/explore/`](../../attic/explore/) with one receipt per arm in [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md); the media-gen, TTS and text-rewriter arms moved to the [Media](../media/README.md) lane on 2026-10-22; the lane's full 17-row decision table is in [`recipes/explore/README.md`](README.md#selection-2026-10-19)._
 * _A **Kolibri-1 1M constant-state** arm was measured 2026-10-18 (`~/benchmarks/kolibri-state-20261018/`) and gets **no row**: it is not a recipe. That release is PolyForm-Noncommercial-1.0.0, so the arm was eval-only — nothing entered `recipes/` or `mods/`. Result: a 999,155-token needle passes in 829.7 s with GPU KV at 0.2 % of a 10.63 M-token pool (the plugin patches FlashInfer fp8 KV on SM121 cleanly), but the real per-request cost is a **10.44 GiB host archive per 1M request** — ~54× the release's billed 0.208 GB — so concurrency at 1M is 1._
 * _The **Ternary-Bonsai** row is a gate-passing alternative, not the selected arm (Mellum2.1 keeps the SELECTED row): the easy-traffic bar (C1 ≥ 69.28 / C10 ≥ 116.27 / house ≥ 36/37) cleared on a quiet node — C1 **75.51 ± 1.38** / C10 **129.79 ± 0.90**, house 36/37 @4096 thinking-on — at **2.38 GiB** resident, ~1/5 of Mellum's footprint. A bare `-H` launch dies in sparkrun's GGUF quant matcher; launch against `--cluster WOPR`. Vision round-trips on an http-URL image (base64 data-URIs fail in this build). Receipts `head:~/benchmarks/tplt4-20261024/bonsai/`; lane section [`recipes/explore/README.md`](recipes/explore/README.md#ternary-bonsai-2-9b-q2_0-llamacpp)._
 * _The **Laguna-M.1** row is the family's **two-node ceiling reference** (2026-10-20 test pair, `bench_6ca06d393d60`, 129.75 GiB staged, 259.51 GiB distributed): C1 **12.85 ± 0.08** → C10 **34.64 ± 0.06** t/s, flattening past c5; house 37/37, needle 3/3 at 262,144, tools 60.5 % (the whole loss is `parallel`/`parallel_multiple` emitting one call per response). The recipe's `container:` was bumped to `vllm-openai:v0.32.0` on 2026-10-22 for a CVE and has **not** been re-booted on it — every cell here is the `v0.29.0` boot. Receipt `~/benchmarks/laguna-m1-20261020/`; lane section [`recipes/explore/README.md`](recipes/explore/README.md#poolside-laguna-m1-nvfp4-vllm-tp2)._
 * _The **Spark-X2.6** rows are the lane's 2026-10-22 tier A/B (`~/benchmarks/spark-x26-20261022/`): bf16 is the accuracy control (house **37/37** thinking-on, 30/37 thinking-off) and FP8 the shipped fast tier (C1 +100 % / C10 +39 % over it, house 37/37 on the rerun). The FP8 recipe carries no `metadata.tags`, so its Flags cell stays `—`. Its one rated risk: `trick-2` runs away at a 4096-token cap (`max_tokens` ≥ 8192 answers 3/3, 0 empty)._
-* _**Ripple-65B Preview** (dense 65B, 80 layers, 2M positions, card claim 80.52 TerminalBench 2.1) is **authored and measured but not indexed**: three `zz-` probes — NVFP4 TP=1, the same plus the DFlash2 drafter, and BF16 TP=2 as the unquantized control and the only 1M-context cell — measured on 2026-11-20 on the `vllm/vllm-openai:nightly@sha256:390a656b…` digest (vLLM ≥ 0.33.0 is the only build with `ricursive`), with the DFlash2 cell since re-pinned to `sha256:201cdf35…` (Docker Hub manifest list, 2026-12-13) after the 2026-12-12 parity A/B on `sha256:61491ab1…` (receipt `rcpt-f3b51e44e59f`) and the BF16 cell on the relayed copy of the 390a656b arm64 child, so they carry no index row yet. Flags: ✨🚚🧠🦾🔧 (🚀 only if C1 clears 50 t/s). Quant matrix, fit arithmetic, the boot discriminators and the named unknowns: [`recipes/explore/README.md`](recipes/explore/README.md#ripple-65b-preview-2026-11-08-trial)._
+* _**Ripple-65B Preview** (dense 65B, 80 layers, 2M positions, card claim 80.52 TerminalBench 2.1): the **NVFP4 + DFlash2** arm is promoted to the shipped lane as `recipes/explore/ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml` on the 2026-11-20 measurements (C1 9.9 / C2 16.5 / C5 24.2 / C10 34.5 t/s, house 36/37 @4096, needle 3/3 @131072, GSM8K 94.0 %, ARC 94.0 %, BFCL 91.2 % reduced shape, TEB 100; rank 33.0, verdict healthy; Apache-2.0, `gated: false`). Flags: ✨🐢🧠🦾🔧 (C1 < 40 t/s; shipped `max_model_len` 131072 is below the large-context threshold). Its no-drafter NVFP4 TP=1 twin and the BF16 TP=2 control remain `zz-` probes, measured on 2026-11-20 on the `vllm/vllm-openai:nightly@sha256:390a656b…` digest (vLLM ≥ 0.33.0 is the only build with `ricursive`), with the DFlash2 cell since re-pinned to `sha256:201cdf35…` (Docker Hub manifest list, 2026-12-13) after the 2026-12-12 parity A/B on `sha256:61491ab1…` (receipt `rcpt-f3b51e44e59f`) and the BF16 cell on the relayed copy of the 390a656b arm64 child. Quant matrix, fit arithmetic, the boot discriminators and the named unknowns: [`recipes/explore/README.md`](recipes/explore/README.md#ripple-65b-preview-2026-11-08-trial)._
 
 **Ripple-65B Preview DFlash2 pin bump (2026-12-11).** The model repo revision moved `99eea447` → `b4b4e36` with only non-weight files changed (README.md, generation_config.json, inference/local/model.py), so this is a parity check, not a new arm. ABBA pair on one image digest (`sha256:390a656b…`; a1/b1/b2/a2, two legs per side, 10 samples per rung, d0 pp2048/tg128): the candidate measured C1 **9.41** / C2 **16.83** / C5 **24.55** / C10 **35.38** t/s against the baseline's 9.56 / 16.28 / 24.11 / 34.56 — every rung inside the 5 % tolerance band (worst 3.4 % at C2; 1.5 % below baseline at C1) — and identical quality at **12/12** on the paired instrument (contract 2/2, house 4/4, hard 2/2, needle 2/2, BFCL 2/2), with both boots healthy and `oom_verdict: clean`. Candidate TTR 578 s at `gpu_memory_utilization: 0.75`. The earlier full battery on the same weights stands unchanged (house 36/37; GSM8K 94.0 %, ARC 94.0 %, BFCL 91.2 % reduced shape, TEB 100). The bump is behavior-neutral; the new pin is adopted.
 

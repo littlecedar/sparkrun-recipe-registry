@@ -3,7 +3,8 @@
 Shared **staging mod** for serving Hyperflare GLP-steered ("weightless") arms on
 DGX Spark (GB10, SM121) using the stock Hyperflare Rust runtime (`flare`) behind
 the Rust model-alias proxy (`flare-glp-proxy`): DeepSeek-V4.1-Flash-1214 TP=4
-(`recipes/ds4/`) and Muse-Glimmer 1.5 30B NVFP4 TP=1 (`recipes/muse/`).
+(`recipes/ds4/`), Mistral 5 NemoChonk-Nano TP=1 (`recipes/mistral/`), and
+Muse-Glimmer 1.5 30B NVFP4 TP=1 (`recipes/muse/`).
 
 The runtime process model lives in the registry's `flare-glp` sparkrun plugin
 (`plugins/flare_glp_runtime.py`). The plugin generates the structured Flare and
@@ -22,7 +23,8 @@ only prepares the persistent container filesystem and optional API key:
 
 The `flare` image is built with the pinned Hyperflare source and
 `flare-glp-proxy` (`recipes/ds4/Dockerfile.flare-dsv41-weightless` for TP=4
-DeepSeek-V4.1 and `recipes/muse/Dockerfile.flare-muse-glimmer` for TP=1
+DeepSeek-V4.1, `recipes/mistral/Dockerfile.flare-mistral-weightless` for TP=1
+Mistral 5, and `recipes/muse/Dockerfile.flare-muse-glimmer` for TP=1
 Muse-Glimmer). See
 [the Flare weightless runbook](https://github.com/littlecedar/hyperflare-inference/blob/main/docs/flare-dsv41-weightless.md) and
 [the plugin install guide](../../recipes/ds4/FLARE-GLP-PLUGIN-INSTALL.md).
@@ -80,8 +82,9 @@ Muse-Glimmer). See
 
 ## Build, export, publish, and verify scripts
 
-The DeepSeek-V4.1-Flash TP=4 scripts live in `recipes/ds4/`; the
-Muse-Glimmer 1.5 30B NVFP4 TP=1 equivalents live in `recipes/muse/`:
+The DeepSeek-V4.1-Flash TP=4 scripts live in `recipes/ds4/`; the Mistral 5
+NemoChonk-Nano TP=1 equivalents live in `recipes/mistral/`; the Muse-Glimmer
+1.5 30B NVFP4 TP=1 equivalents live in `recipes/muse/`:
 
 | Script / Dockerfile | Purpose |
 |---|---|
@@ -91,7 +94,12 @@ Muse-Glimmer 1.5 30B NVFP4 TP=1 equivalents live in `recipes/muse/`:
 | `export-flare-dsv41-weightless-core.sh` | Runs preflight on 4 Sparks, verifies `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` (SHA-256 `8361f1d1...b633`) from the configured HF cache, seeds the shared `0600` `agent.token` and development trust files, runs concurrent 4-rank `ignition export` / `ignition join` (`sparkarena` GB10 TP=4 profile), verifies all 4 ranks with `flare inspect --json`, and optionally stages a local development core copy into `sparkrun`'s model-keyed host runtime cache (`~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077/flare/{core,trust}`, legacy path; use `--no-stage` for published-source serving). |
 | `publish-flare-dsv41-weightless-hf.sh` | Runs interactive `ignition keygen` (optional) and `ignition sign` on rank 0, writes root `publisher.json` and a model-card `README.md`, verifies all 4 ranks offline with `flare inspect`, pushes the core to Hugging Face via resumable `HfApi.upload_large_folder` (`HF_XET_HIGH_PERFORMANCE=1`), and optionally re-stages the signed core into the local runtime cache (`--stage-hosts`; legacy local-copy path, not published-source serving). |
 | `verify-flare-dsv41-weightless.sh` | Zero-dependency Python 3 verifier testing `GET /v1/models`, `GET /v1/models/{model}`, `POST /tokenize`, non-streaming + SSE `POST /v1/chat/completions`, `POST /v1/responses` (including explicit `core_parameters.steering_scale` override), and RFC 6455 WebSocket `GET /v1/responses` on both model names. |
-| `build-flare-dsv41-weightless.sh` | Top-level cluster runner chaining image build/distribution, 4-rank TP=4 export (with optional legacy local staging), and optional Hugging Face signing + upload. |
+| `build-flare-dsv41-weightless.sh` | Top-level cluster runner chaining image build/distribution, 4-rank TP=4 export (with optional legacy local staging), and optional Hugging Face signing + upload |
+| `recipes/mistral/Dockerfile.flare-mistral-weightless` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@1eb3ad4557466162a463270542217440d2ac24da`, v0.7.9) and `flare-glp-proxy` for arm64 GB10; build context is `recipes/` and reuses `ds4/flare-glp-proxy/`. |
+| `recipes/mistral/Dockerfile.flare-mistral-weightless-prepare` | arm64 GB10 Ignition preparation and signing image for Mistral 5 NemoChonk Nano (`ignition` + `littlecedar/hyperflare-recipes` GLP v3 read hook + `flare` + `huggingface-hub`). |
+| `recipes/mistral/build-flare-mistral-weightless-images.sh` | Builds the Mistral 5 serving and preparation images on an arm64 DGX Spark and verifies the core_parameters and Mistral 5 GLP v3 build gates. |
+| `recipes/mistral/export-flare-mistral-weightless-core.sh` | Verifies the pinned NemoChonk read-rank3 GLP GGUF, runs TP=1 `ignition export` with the `mistral5` recipe alias and `--glp-steering`, verifies world=1 and `steering_scale` [0.0,1.0] default 0.0 with `flare inspect`, records `latest-export.env`, and stages the core into Sparkrun's runtime cache. |
+| `recipes/mistral/publish-flare-mistral-weightless-hf.sh` | Promotes the exported TP=1 core with interactive `ignition sign` (Little Cedar profile), writes root `publisher.json` and model card, verifies rank 0, and uploads to Hugging Face. |
 | `recipes/muse/Dockerfile.flare-muse-glimmer` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@1eb3ad4557466162a463270542217440d2ac24da`, v0.7.9) and `flare-glp-proxy` for arm64 GB10; build context is `recipes/ds4` and reuses `flare-glp-proxy/`. |
 | `recipes/muse/Dockerfile.flare-muse-glimmer-prepare` | arm64 GB10 Ignition preparation and signing image for Muse-Glimmer 1.5 30B NVFP4 (`ignition` + `littlecedar/hyperflare-recipes` GLP v3 post-layer residual hook + `flare` + `huggingface-hub`). |
 | `recipes/muse/export-flare-muse-glimmer-core.sh` | Verifies the pinned Muse GLP v3 GGUF (SHA-256 `b9a5a0cb...dbdb26`), runs TP=1 `ignition export` with `--steering-sidecar`, verifies signature, rank 0 and single-host topology with `flare inspect`, records `latest-export.env`, and optionally stages the development core into Sparkrun's runtime cache. |
@@ -176,8 +184,8 @@ Staging mod variables:
   unit and HTTP/SSE/compression/WebSocket parity tests pass under release build
   and `clippy -D warnings`; `hyperflare-recipes` GLP v3 loader and Triton
   HC-mean fold + companion `o_proj` CUDA parity tests pass on live CUDA.
-- **Muse TP=1:** signed core and arm64 serving image are published; see
-  [`recipes/muse/README.md`](../../recipes/muse/README.md) for the recorded
-  verification and any remaining GB10 boot checks.
-- **DS4 TP=4:** see [`recipes/ds4/README.md`](../../recipes/ds4/README.md) for
-  the current multi-host qualification record.
+- **Mistral TP=1 and Muse TP=1:** see [`recipes/mistral/README.md`](../../recipes/mistral/README.md)
+  and [`recipes/muse/README.md`](../../recipes/muse/README.md) for the recorded image,
+  core, and boot evidence.
+- **DS4 TP=4:** see [`recipes/ds4/README.md`](../../recipes/ds4/README.md) for the current
+  multi-host qualification record.

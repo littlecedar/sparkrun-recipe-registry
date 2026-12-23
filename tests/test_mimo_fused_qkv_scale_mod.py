@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Guard the MiMo-V2.6 / ModelOpt NVFP4 fused-qkv scale mod.
 
-`recipes/explore/mods/vllm-fused-qkv-per-shard-scale` patches vLLM's
+`attic/explore/mods/vllm-fused-qkv-per-shard-scale` (archived 2026-12-22 with
+its MiMo-V2.6 recipe owner) patches vLLM's
 `QKVParallelLinear.weight_loader_v2`, which assumed a fused-on-disk per-tensor
 scale carries one value for the whole fused matrix and fed it to
 `PerTensorScaleParameter._load_into_shard_id`'s `assert loaded_weight.shape[0]
@@ -30,7 +31,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MOD_DIR = REPO_ROOT / "recipes" / "explore" / "mods" / "vllm-fused-qkv-per-shard-scale"
+MOD_DIR = REPO_ROOT / "attic" / "explore" / "mods" / "vllm-fused-qkv-per-shard-scale"
 SCRIPT = MOD_DIR / "patch-fused-qkv-per-shard-scale.py"
 
 # The exact upstream block the anchor was cut from (vllm main, 2026-12-08).

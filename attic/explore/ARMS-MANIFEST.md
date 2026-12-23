@@ -102,6 +102,8 @@ in its manifest row below.
 |---|---|---|---|---|
 | `kolibri-1-78b-fp8-vllm.yaml` | vLLM 0.29 + plugin | the 2026-10-13 rank-2 pick; 74 GB FP8; C1 **47.2 ± 0.1**, ladder 47.2 / 76.2 / 77.6 / 83.5; KV 1,859,922 tok; house 37/37 | **No axis lead.** Its own 4-bit packs are 42.6 GiB at 52.4 t/s / 105.6 c10 / 37/37, and Ling carries the deeper accuracy evidence (ARC 94.5 / GSM8K 94.0 / BFCL 88.0). Not fastest, not best aggregate, not smallest, not accuracy leader. | Ladder `~/benchmarks/ladders-solo-20261018/kolibri-ladder.json`, battery `kolibri-battery-8192.json`; history in [`AGENTS.md`](AGENTS.md) §Kolibri-1. |
 | `kolibri-1-apex-q4k-llamacpp.yaml` | llama.cpp (fork) | uniform 4.50 bpw; C1 **57.67 ± 0.21**; ladder 56.16 / 90.23 / 83.25 / 67.50; 41.89 GiB; house 37/37 | The 2.4bpw tier wins both measurable axes (−8.8 % d0, −11.3 % d8192, −20/−15/−14 % at c2/c5/c10 for nearly double the weight bytes). Q4_K's only claimed edge is the uploader's KLD figure, which the house battery cannot see — 37/37 has **zero ranking power**. | `~/benchmarks/kolibri-gguf-20261018/q4k/` (`q4k-ladder.json`, `q4k-triage.json`, `q4k-battery.json`). |
+| `kolibri-1-apex-24bpw-llamacpp.yaml` | llama.cpp (fork `kolibri1`) | kept 2026-10-19 as the smallest 262k arm with measured headroom: 22.70 GiB, C1 **63.24 ± 0.50**, ladder 63.83 / 113.35 / 98.30 / 78.62; house 37/37; needle 3/3 @32k/131k/262k | **Ranked conservation retirement 2026-12-22** (#1 at base `13a01806`, score 49.5; paired with the two `recipes/mistral/` NemoChonk Nano arms). The recipe is frozen provenance. | Lane §[kolibri-1-apex-24bpw-llamacpp](../../recipes/explore/README.md#kolibri-1-apex-24bpw-llamacpp); receipts `~/benchmarks/kolibri-gguf-20261018/`, `~/benchmarks/kolibri-apex-suite-20261020/`, `~/benchmarks/spares-20261026/`. |
+| `mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml` | vLLM nightly (NVFP4) | TP=2 NVIDIA `MiMo-V2.6-Flash-RL-NVFP4` trial (309B total / 15B active; text-only 131,072-token cell) | **Ranked conservation retirement 2026-12-22** (#2 at base `13a01806`, score 49.3; paired with the two `recipes/mistral/` NemoChonk Nano arms). No serving ladder or quality receipt: boots marked healthy while every prompt looped `lock` (zero-attention diffkv dispatch, `rcpt-93ca985f7032`). | Lane §[MiMo-V2.6-Flash](../../recipes/explore/README.md#mimo-v26-flash--retired-2026-12-22); [`MIMO-NVFP4-QKV-DIAGNOSIS.md`](MIMO-NVFP4-QKV-DIAGNOSIS.md). |
 | `kolibri-1-78b-fp8-tensorfold-drafter-sglang.yaml` | SGLang shim + TensorFold fork | C1 **55.6 ± 5.9** (d8192 54.6) at acceptance 1.91; house 37/37; 4 streams @ 262,144 | +18 % C1 over FP8, but **no ladder** (aggregate unmeasured), a 4-slot cap, and it loses the tie to APEX-24bpw (63.8 C1, 22.7 GiB) and to the packs (105.6 c10 at the same cap). The fork also needs one successful completion before it is benchable — a fresh boot can serve 500s behind a ready port. | `~/benchmarks/kolibri-mtp-20261018/mtp-triage.json` + `house/summary.json` + `REPORT.md`. |
 | `kolibri-1-nvfp4a16-fp8-vllm.yaml` | vLLM 0.29 + plugin | 42.69 GiB NVFP4-A16; C1 **52.48 ± 0.21**; ladder 52.11 / 91.64 / 95.15 / 106.39; KV 4,606,739 tok; house **36/37** | Loses the accuracy tie to iSkye's 37/37 (its miss is a needle-budget artifact, but the other pack does not have one), same speed class as the other two packs, no axis lead. | `~/benchmarks/kolibri-quants-20261018/quantinine/` (`c2c5c10-ladder.json`, `triage.json`, `battery.json`). |
 | `kolibri-1-nvfp4-experts-vllm.yaml` | vLLM 0.29 + plugin | 42.6 GiB; C1 **52.37 ± 0.05**; ladder 52.00 / 91.58 / 95.03 / 105.58; KV 4,618,726 tok; house 37/37 | The best of the three packs, but the tie-break decides against it: **APEX-24bpw is faster (63.8 vs 52.4) and smaller (22.7 vs 42.6 GiB) at equal house accuracy**, and Laguna-XS owns high-concurrency 262k with 10 real in-flight requests. The card's 265.9 t/s at c8 does not reproduce (198.6 at 8 slots, 136.1 at the shipped 4). | `~/benchmarks/kolibri-quants-20261018/iskye/` (`c2c5c10-ladder.json`, `triage.json`, `battery-4096.json`). |
@@ -125,7 +127,11 @@ after this pass. They moved beside the archived recipes so the archived arms sti
 |---|---|---|
 | `mods/install-kolibri-plugin/` | `recipes/explore/mods/` | every user (FP8 base + the three 4-bit packs) is archived |
 | `mods/kolibri-drafter-launcher/` | `recipes/explore/mods/` | its only user (the TensorFold drafter arm) is archived |
-| `Dockerfile.kolibri1-tensorfold-drafter` | `recipes/explore/` | build provenance for the retired drafter image; `Dockerfile.kolibri1-llamacpp` stays for the kept APEX arm |
+| `Dockerfile.kolibri1-tensorfold-drafter` | `recipes/explore/` | build provenance for the retired drafter image; `Dockerfile.kolibri1-llamacpp` stays for the archived APEX arm's build provenance |
+| `mods/vllm-fused-qkv-per-shard-scale/` | `recipes/explore/mods/` | archived 2026-12-22 with its only user, the MiMo-V2.6 trial; per-shard ModelOpt fused-QKV scales |
+| `mods/vllm-mimo-diffkv-segment-guard/` | `recipes/explore/mods/` | archived 2026-12-22 with the MiMo-V2.6 trial; forces the 2D tile-loop path on sm_121 |
+| `mods/vllm-mimo-content-probe/` | `recipes/explore/mods/` | archived 2026-12-22 with the MiMo-V2.6 trial; rank-0 content/reasoning probe |
+| `mods/vllm-mimo-diffkv-forward-diag/` | `recipes/explore/mods/` | archived 2026-12-22 with the MiMo-V2.6 trial; read-only forward-attention diagnostic |
 | `test_kolibri_plugin_mod.py` | `tests/` | the mod is no longer shipped, so its guard is no longer auto-discovered; run it manually as `uv run python -B -m unittest attic.explore.test_kolibri_plugin_mod` |
 | `mods/haru-4b-realtime-launcher/` | `recipes/explore/mods/` | its only user (the Haru-4B duplex probe) is archived |
 
@@ -137,8 +143,9 @@ gate.
 > If a future ranking reverses a call, move the recipe back to `recipes/explore/` and delete its row
 > here (and move its mod back if it has one).
 
-*Archived 2026-10-13 by the first Explore selection pass; extended 2026-10-18 (Nemotron-Super) and
-2026-10-19 (the 10-arm Pareto sweep under the owner's speed / concurrency / accuracy / size directive).*
+*Archived 2026-10-13 by the first Explore selection pass; extended 2026-10-18 (Nemotron-Super),
+2026-10-19 (the 10-arm Pareto sweep under the owner's speed / concurrency / accuracy / size directive),
+and 2026-12-22 (ranked conservation retirement of the Kolibri-1 APEX and MiMo-V2.6-Flash trials).*
 
 # Probes
 
@@ -178,6 +185,20 @@ It is the #1-ranked `explore` arm on that list (score 48.6).
 | `minicpm5-15b-a2.5b-q4k-mxfp4-q8-llamacpp.yaml` | llama.cpp (`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-e18d1b2-20261216`) | GGUF-only MiniCPM5-15B-A2.5B mixed Q4_K/MXFP4/Q8_0 quant sibling (8.41 GiB, 4.82 bpw); never booted | not measured (authored, unbooted) | — |
 
 *Archived 2026-12-18 under the recipe-conservation gate.*
+
+## Ranked conservation retirement for the Mistral lane (2026-12-22)
+
+Ranked list `tools/retire-select.py --json` at base `13a018065c446e9b2bb051a65b725d5834f93c9f`
+(the PR #822 merge base after #805 merged), retired as the paired conservation retirements for the
+two `recipes/mistral/` NemoChonk Nano recipes. They are the #1 and #2 eligible arms on that list
+(scores 49.5 and 49.3, both `failed` verdicts).
+
+| file | runtime | what it is | measured cell | receipt |
+|---|---|---|---|---|
+| `kolibri-1-apex-24bpw-llamacpp.yaml` | llama.cpp (fork `kolibri1`) | the 2026-10-19 kept smallest-262k GGUF arm (22.70 GiB, 10-slot recipe) | C1 **63.24 ± 0.50**; ladder 63.83 / 113.35 / 98.30 / 78.62; house 37/37; needle 3/3 @32k/131k/262k | `~/benchmarks/kolibri-gguf-20261018/`, `~/benchmarks/kolibri-apex-suite-20261020/`, `~/benchmarks/spares-20261026/` |
+| `mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml` | vLLM nightly (NVFP4) | TP=2 309B-total / 15B-active omni trial; text-only 131,072-token cell; four lane-local mods archived with it | none — never reached a ladder or quality cell (zero-attention diffkv loop, `rcpt-93ca985f7032`) | — |
+
+*Archived 2026-12-22 under the recipe-conservation gate.*
 
 ## Operator drain for retired zz probes (2026-12-22)
 

@@ -62,7 +62,7 @@ ms	tests	kind	unit
 249	8	module	tests.test_ernie55_flashinfer_sparse_mod
 81	3	module	tests.test_executable_modes
 60	14	module	tests.test_explore_llamacpp_arm
-73	28	module	tests.test_explore_new_arms
+83	23	module	tests.test_explore_new_arms
 315	12	module	tests.test_fix_fastsafetensors_tp2_mod
 480	11	module	tests.test_flare_export_seeding
 1085	46	module	tests.test_flare_glp_runtime
@@ -91,6 +91,7 @@ ms	tests	kind	unit
 215	13	module	tests.test_metrics_rollout
 161	5	module	tests.test_mimo_fused_qkv_scale_mod
 58	5	module	tests.test_mistral_multimodal_embed
+124	14	module	tests.test_mistral_recipes
 116	20	module	tests.test_mods_lane_locality
 10171	52	module	tests.test_needle_haystack
 95	3	class	tests.test_needle_haystack.NegativeControls

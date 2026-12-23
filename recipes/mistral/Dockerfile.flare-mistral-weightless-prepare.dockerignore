@@ -1,0 +1,4 @@
+*
+!mistral/Dockerfile.flare-mistral-weightless-prepare
+!mistral/Dockerfile.flare-mistral-weightless-prepare.dockerignore
+!ds4/check_flare_prepare_dependencies.py
