@@ -79,10 +79,11 @@ defaults:
   # rejects an embedding row cache on this core. The prepared core captures
   # max_active 8; Flare rejects --max-concurrency above the captured maximum.
   max_num_seqs: 8
-  # Negative value is Flare's host RAM reserve. -12GiB leaves ~10 GiB host
-  # MemAvailable on the 121.7 GiB GB10, safely above the fleet earlyoom
-  # SIGTERM line (-m 4,1); -7.9GiB left ~5-6 GiB and was killed at 4.00%.
-  memory_limit: "-12GiB"
+  # Negative value is Flare's host RAM reserve. -15GiB leaves ~14 GiB host
+  # MemAvailable on the 121.7 GiB GB10 (>=10% of the pool), safely above the
+  # fleet earlyoom SIGTERM line (-m 4,1); -12GiB measured 11.2 GiB (9.0%) on
+  # the 2026-12-23 production boot, and -7.9GiB was killed at 4.00%.
+  memory_limit: "-15GiB"
   # 10,485,760 tokens = 163,840 KV pages at NemoChonk's 64 tokens/page
   # (DS4's 128 tokens/page gives 81,920 pages for the same token target);
   # debloat-safe production default. The desktop-full arm keeps 8,388,608
