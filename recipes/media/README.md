@@ -9,8 +9,8 @@ or whose job is to transform text rather than answer — lives here. Everything 
 The lane's recipe count is derived by `tools/doc-census.py` rather than restated here; the arms
 group as measured arms (drama TTS, Kokoro TTS, phonon TTS, Qwen-Image on both routes, LTX-2.5,
 humanizer Q6_K, Kromoss image, and the Unlimited-SVG BF16 image-to-SVG control), probe/draft arms
-(`zz-inworld-voice-isolator-gpu-script`), the archived `zz-minimax-h3` TP=1/TP=4 probes,
-the archived pyannote diarizer, the retired Qwen-Image 4-step probe, and authored-not-booted arms — eval-only
+(`zz-inworld-voice-isolator-gpu-script`),
+the archived pyannote diarizer and the retired MiniMax-H3 T2VA, MiniMax-H3 TP4 and Qwen-Image 4-step probes, and authored-not-booted arms — eval-only
 (`idol-1.8b-bf16-3dgs-script`, image to 3D Gaussian splats, 2026-11-08 — see its prerequisites; and
 `viggle-remake-h3-lora-v2v-comfyui-script`, MiniMax-H3 video remake through ComfyUI, 2026-11-16),
 license-clean (`moss-image-sft-5b-bf16-diffusers-script`, the vendor MOSS-Image pair's serving
@@ -51,7 +51,6 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [viggle-remake-h3-lora-v2v-comfyui-script](#viggle-remake-h3-lora-v2v-comfyui-script)
 - [ltx-2.5-22b-nvfp4-t2v-comfyui-script](#ltx-25-22b-nvfp4-t2v-comfyui-script)
 - [LTX-2.5 measured cells (runbook)](#ltx-25-measured-cells-runbook)
-- [zz-minimax-h3-fl2va-t2va-sglang](#zz-minimax-h3-fl2va-t2va-sglang)
 - [humanizer-12b-q6k-llamacpp](#humanizer-12b-q6k-llamacpp)
 - [zz-pyannote-community-1-diarization-cpu](#zz-pyannote-community-1-diarization-cpu)
 - [zz-inworld-voice-isolator-gpu-script](#zz-inworld-voice-isolator-gpu-script)
@@ -125,7 +124,7 @@ below are by design, not missing measurements.
 | `audio8-realistic-air-0.6b-bf16-transformers-tts` | **never booted** (authored 2026-11-22) | 2.39 GiB repo (1.20 GB bf16 weights + 1.35 GB codec) | none — no RTF, no wav round-trip, no WER | — |
 | `ltx-2.5-22b-nvfp4-t2v-comfyui-script` | **78.1 s/clip warm** (100.13 s cold) @1344×768, 121 f, 24 fps | 36.9 GB · peak **83.45–84.00 GiB** | ffprobe (h264 + AAC) and a decoded frame | `~/benchmarks/ltx25-recipe-20261021/` |
 | `humanizer-12b-q6k-llamacpp` | **C1 17.92 ± 0.04 t/s** @ d0 (`/v1/completions`) | 10.03 GB · TTR 10.8 s | 40-rewrite fact-fidelity instrument: **0 genuine fact errors** (bf16 baseline 1) | `~/benchmarks/humanizer-20261022-q6k/` |
-| `zz-minimax-h3-fl2va-t2va-sglang` | **booted 2026-12-02 on 1.0.0** — TTR 675 s (warmup incl.); one t2va clip (1344x768, 4.46 s, 4 steps) **200 s** | 40.1 GB components · **46.6 GiB peak** | overrides loaded for all four components; `completed` job's strict delivery = h264/yuv420p 24 fps + 32 kHz stereo AAC, A/V 4.458/4.450 s | `head:~/benchmarks/minimax-rewrite-20261202/` |
+| `zz-minimax-h3-fl2va-t2va-sglang` | **retired 2026-12-22** — the 2026-12-02 manual boot is one uninstrumented single-request probe (TTR 675 s; one 1344x768/4 s/4-step t2va clip in 200 s), **not a serving benchmark**; factory receipt `rcpt-0ea66c6082d1` was `preflight_failed` (BeeGFS snapshot absent on node-30; serve never launched) | 40.1 GB components · **46.6 GiB peak** (manual probe only) | strict delivery checked once (h264/yuv420p 24 fps + 32 kHz stereo AAC, A/V 4.458/4.450 s); **no quality instrument exists**; non-US deployment only | `head:~/benchmarks/minimax-rewrite-20261202/` |
 | `zz-minimax-h3-fl2va-t2va-tp4-sglang` | **measured negative 2026-10-24** — four-rank serve deadlocks in the first video request (denoise exchange; see the arm section) | 13.94 GiB/node resident at TP=4 | walls 1–2 fixed in-recipe; wall 3 is engine-side | `head:~/benchmarks/tp4-window-20261024/H3-TP4-CELL-RESULT.md` |
 | `zz-qwen-image-…-4step-diffusers-script` | 4-step request **6.365 s** on the launcher's native `sigmas` path | same peak as the shipped arm | retired 2026-12-22 (duplicate probe, archived in `attic/media/`) | `head:~/benchmarks/vllm-032-20261022/qwen-image/` |
 | `zz-pyannote-community-1-diarization-cpu` | **TTR 9.56 s**, RTF **0.247** (real two-voice dialogue) / 0.62 (30 s synthetic) on 5 cores, no GPU | 8.1M params, 33.7 MB repo, CPU only | **DER = JER 2.83 %** on `tier-b-two-voice.wav` (real speech, correct 2-speaker count, deterministic); **one speaker** on 2- and 3-voice synthetic tonal files (DER 50.0 / 69.9 %) | `.35:~/benchmarks-pyannote/` |
@@ -771,12 +770,13 @@ fps unless noted. Receipt `~/benchmarks/ltx25-20261018/REPORT.md`.
   sampler step 12 s, cold tiled VAE decode 82.7 s vs 43.5 s warm). It decodes to the same frame hash
   as the resident-model seed-42 rep — content is seed-deterministic, the h264 mux is not.
 
-## [zz-minimax-h3-fl2va-t2va-sglang](../../attic/media/zz-minimax-h3-fl2va-t2va-sglang.yaml)
+## zz-minimax-h3-fl2va-t2va-sglang — retired 2026-12-22
 
-**Retired to [`attic/media/`](../../attic/media/ARMS-MANIFEST.md) 2026-12-22** as the #1 ranked conservation retirement for the Muse-Glimmer 1.5 30B NVFP4 TP=1 arm; the measurement below stays as provenance.
+**Retired to [`attic/media/zz-minimax-h3-fl2va-t2va-sglang.yaml`](../../attic/media/zz-minimax-h3-fl2va-t2va-sglang.yaml) on 2026-12-22** ([manifest](../../attic/media/ARMS-MANIFEST.md)). The 2026-12-02 manual boot is an **uninstrumented single-request feasibility probe, not a serving benchmark**: one 1344x768/4 s/4-step t2va clip in 200 s, one seed, no cold/warm passes. **No quality instrument exists** (the single MP4's h264/yuv420p 24 fps + 32 kHz stereo AAC delivery is a format check, not a quality axis), and the territorial license permits deployment only outside the Excluded Territories, so no valid measured cell could be recorded here. The only factory receipt, `rcpt-0ea66c6082d1` (item `item-00317e6a65e0`, node-30), is `preflight_failed`, `measured=0`: BeeGFS snapshot preflight found node-30's snapshot directory absent, so the serve never launched — an environmental/cache failure, not a negative serving verdict.
 
 SGLang diffusion · **1 node** · **booted 2026-12-02 on `lmsysorg/sglang:v1.0.0-cu130`** — TTR 675 s
 (warmup included), one t2va request `completed` in 200 s. Not a cell: 4 denoise steps, one seed.
+
 
 > **LICENSE — territorial condition.** `MiniMaxAI/MiniMax-H3` is under the **MiniMax H3 Community
 > License Agreement** (`license: other`). It is not a revenue license and not an open license: the
@@ -804,7 +804,7 @@ SGLang diffusion · **1 node** · **booted 2026-12-02 on `lmsysorg/sglang:v1.0.0
   ("No implemented int8_scaled_mm for current compute capability"), so every INT8/W6A8/W4A8
   component in the Hub census is unavailable here, not untested.
 - **Task:** `t2va` / `fl2va` — text or first/last frame → video + 32 kHz stereo audio, 4–15 s,
-  768p, 24 fps. Measured 2026-12-02: the request carries `task:"t2va"` and
+  768p, 24 fps. Single-request probe 2026-12-02 (not a measured cell): the request carries `task:"t2va"` and
   `target:{short_edge, aspect_ratio, duration_seconds}`; 1344x768/4 s/4 steps returned a
   `completed` MP4 (h264/yuv420p, 107 frames, 32 kHz stereo AAC) in 200 s at 46.6 GiB peak.
   The AdaLN question is settled: 1.0 reads the pruned curve table and rejects the AdaLN flags.
@@ -1209,9 +1209,9 @@ Retired media arms live in [`attic/media/`](../../attic/media/) with their manif
 | file | what it holds |
 |---|---|
 | [`zz-minimax-h3-fl2va-t2va-tp4-sglang.yaml`](../../attic/media/zz-minimax-h3-fl2va-t2va-tp4-sglang.yaml) | Retired 2026-11-19 — the four-rank TP=4 video probe; measured negative (deadlock in the first distributed video request) |
-| [`zz-minimax-h3-fl2va-t2va-sglang.yaml`](../../attic/media/zz-minimax-h3-fl2va-t2va-sglang.yaml) | Retired 2026-12-22 — top-ranked conservation retirement for the Muse-Glimmer TP=1 arm; single-node t2va/fl2va video+audio arm, booted 2026-12-02 at 46.6 GiB peak |
 | [`zz-pyannote-community-1-diarization-cpu.yaml`](../../attic/media/zz-pyannote-community-1-diarization-cpu.yaml) | Retired 2026-12-17 — CPU speaker-diarization instrument; ranked conservation retirement |
 | [`zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml`](../../attic/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml) | Retired 2026-12-22 — probe of the shipped Qwen-Image arm's native `sigmas` path; 4-step cell 6.365 s, duplicate/no-longer-relevant |
+| [`zz-minimax-h3-fl2va-t2va-sglang.yaml`](../../attic/media/zz-minimax-h3-fl2va-t2va-sglang.yaml) | Retired 2026-12-22 — MiniMax-H3 T2VA single-node probe; the 2026-12-02 boot is an uninstrumented single-request probe, not a serving benchmark, and no quality instrument exists; factory receipt `rcpt-0ea66c6082d1` was `preflight_failed` (BeeGFS snapshot absent on node-30; serve never launched); territorial license, non-US deployment only |
 
 ## Lane notes
 
@@ -1255,7 +1255,7 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 * _The **Audio8** row is an **authored arm, not a booted one** (2026-11-22): a 0.6B DualAR TTS with a bundled 44.1 kHz codec, served by the repo's own custom Transformers code under a staged venv — the card's ceiling is `transformers<5`, so it cannot ride the sibling diffusers arms' 5.x venv. 2.39GB is `model.safetensors` 1.20 + `codec.pth` 1.35. Apache-2.0 and ungated, so no `📜`; `🤏` is the 0.6B body. The lane's TTS contract is `POST /v1/audio/speech`, and no RTF, wav round-trip or WER is measured. Lane section [`recipes/media/README.md`](recipes/media/README.md#audio8-realistic-air-06b-bf16-transformers-tts)._
 * _The **Idol** row is an **authored arm, not a booted one** (2026-11-08): the recipe, the SDK-staging mod and the one-shot trial shape exist and `sparkrun recipe validate` clean, but no number in the row is measured — the task-rate and Mem% cells are `—` and `3.08GB` is the repo's five weight files (the two gated encoders add **3.70 GB** on disk: DINOv3 `model.safetensors` 3.36 GB + FLUX.2 `vae/` 336 MB). The card's **7.2 GB peak** and every benchmark cell are its own 1 × H100 measurements — no GB10 row exists. **Not booted for two external reasons:** the two gated encoders are not staged — read on the head 2026-11-08, each pool repo holds only `refs/main` and no `snapshots/` directory, which matches the account probe (`/raw/main/config.json` answers **403** for both) — and the fleet window belongs to the campaign. The idol weights themselves are staged and byte-complete (snapshot `2731c2291f…`, 3.08 GB). The arm is runnable once a node is free: TP=1 by construction. Lane section [`recipes/media/README.md`](recipes/media/README.md#idol-18b-bf16-3dgs-script)._
 * _The **Qwen-Image vLLM-OMNI** row is the Diffusers row's checkpoint (`fc13ba19…`, CFG=1, 8-step) on the engine that ships its own `QwenImage21Pipeline`: **8.610–8.704 s warm** at 1024² against the Diffusers route's 11.3–11.4 s (11.0 s first request of a boot), 10/10 PNGs byte-identical, TTR 251 s cold / 209 s warm — but the step knob is inert there (4/8/12 steps identical) and the OMNI route misses the two-ink prompt (6 hue families where the Diffusers arm renders two). Receipt `~/benchmarks/omni-qwen-image-20261022/`; lane section [`recipes/media/README.md`](recipes/media/README.md#qwen-image-21-turbo-7b-bf16-vllm-omni)._
-* _No unindexed probe remains: both the archived `zz-minimax-h3` record and the retired `zz-qwen-image-…-4step` probe are under `attic/media/`. No row is given to an arm with no receipt unless the row carries no measured cell and says why (the Idol row above is that case: authored and registered, not booted)._
+* _Not indexed yet: the `zz-minimax-h3` T2VA and `zz-qwen-image-…-4step` probes are retired in `attic/media/`. No row is given to an arm with no receipt unless the row carries no measured cell and says why (the Idol row above is that case: authored and registered, not booted)._
 
 **Measured 2026-12-08 on one DGX Spark (receipt `rcpt-e26637b82800`):** the image-to-SVG route with the DeepSeek-OCR patch answered 1/1 task with a format-valid 1,196 B SVG in 18.54 s (0.0539 img/s), TTR 146.5 s, OOM clean. Two earlier runs on the text-to-SVG route were format-rejected (SVG fragments with no `<svg>` root) and are unmeasured. Quality is format validity only; no fidelity score against the source image has been recorded.
 

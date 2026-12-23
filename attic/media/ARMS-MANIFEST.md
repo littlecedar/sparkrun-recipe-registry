@@ -36,22 +36,16 @@ arm on that list.
 
 *Archived 2026-12-17 under the recipe-conservation gate.*
 
-## Ranked retirement for the Muse-Glimmer Flare arm (2026-12-22)
-
-Ranked list `tools/retire-select.py --json --now 2026-12-22T22:58:24Z --base fa39dfb1`
-(base `fa39dfb160cea441617c8f0b090b6cda4c0b7f39`, list digest
-`2884d1830a2dee923c1271df02c5e1edc2b6ec76232d3b5b5d093d6cfc0d8d6b`), retired as
-the paired conservation retirement for the new Muse-Glimmer 1.5 30B NVFP4 TP=1 arm.
-It is the top-ranked arm overall on that list: **#1** · score **51.9** · evidence
-`2026-12-11T16:17:19.822845Z` · verdict **failed** (`measured=False`, autofactory
-receipt `item-00317e6a65e0/run-306bfadf2d07`) · model GB `0.0` · family MiniMax-H3.
-
-| file | runtime | what it is | measured cell | receipt |
-|---|---|---|---|---|
-| `zz-minimax-h3-fl2va-t2va-sglang.yaml` | SGLang 1.0.0-cu130 (`lmsysorg/sglang:v1.0.0-cu130`) | MiniMax-H3 single-node t2va/fl2va video+audio arm (territorial licence, non-US deployment only): AdaLN-pruned FP8 DiT + NVFP4-AWQ Qwen3-VL-32B text encoder + fp16 visual / fp32 audio VAE | booted 2026-12-02: TTR 675 s (warmup incl.), one t2va clip (1344×768, 4.46 s, 4 steps) in **200 s** at **46.6 GiB peak** | `head:~/benchmarks/minimax-rewrite-20261202/` |
-
-*Archived 2026-12-22 under the recipe-conservation gate.*
-
 ## Operator drain for retired zz probes (2026-12-22)
 
 - `recipes/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml` — probe of the shipped Qwen-Image arm's native `sigmas` path (same image and checkpoint as `qwen-image-2.1-turbo-7b-bf16-diffusers-script.yaml`; 4-step cell **6.365 s** on the launcher's native schedule, receipt `head:~/benchmarks/vllm-032-20261022/qwen-image/`). Retired 2026-12-22 as a duplicate/no-longer-relevant probe once the native path became the launcher's sole schedule; model `Qwen/Qwen-Image-2.1-Turbo` stays cited by the shipped arm.
+
+## Operator drain: MiniMax-H3 T2VA probe retired (2026-12-22)
+
+| file | runtime | what it is | measured cell | receipt |
+|---|---|---|---|---|
+| `zz-minimax-h3-fl2va-t2va-sglang.yaml` | SGLang v1.0.0-cu130 (`lmsysorg/sglang:v1.0.0-cu130`) | MiniMax-H3 joint video+stereo-audio diffusion, single-rank TP=1 (AdaLN-pruned FP8 DiT 19.52 GiB + NVFP4-AWQ Qwen3-VL-32B text encoder 14.61 GiB + fp16 video VAE + fp32 audio VAE; 39.54 GiB components) | **No valid measured cell.** The 2026-12-02 manual boot is an **uninstrumented single-request probe, not a serving benchmark**: one 1344x768/4 s/4-step t2va clip in 200 s, TTR 675 s, 46.6 GiB peak, one seed, no cold/warm passes; **no quality instrument exists**. The only factory receipt `rcpt-0ea66c6082d1` (item `item-00317e6a65e0`, node-30) is `preflight_failed`, `measured=0`: BeeGFS snapshot preflight failed because node-30's snapshot directory was absent, so the serve never launched — an environmental/cache failure, not a negative serving verdict. | `head:~/benchmarks/minimax-rewrite-20261202/`; factory `rcpt-0ea66c6082d1` |
+
+**Licence.** MiniMax H3 Community License — territorial: the Applicable Territory is worldwide minus EU/UK/KR/US, so a boot is permitted at a non-US site and not at a US site. Retired 2026-12-22 because no valid measured cell or quality instrument exists and the territorial condition bars a US-site boot; the in-file banner carries the settled authoring ruling (`TODO.md` #89) and the non-US deployment condition.
+
+*Archived 2026-12-22 by the operator drain.*

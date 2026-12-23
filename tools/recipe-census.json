@@ -49,10 +49,6 @@
     "attic": 5,
     "shipped": 19
    },
-   "muse": {
-    "attic": 0,
-    "shipped": 1
-   },
    "ornith": {
     "attic": 14,
     "shipped": 4
@@ -72,12 +68,12 @@
   },
   "by_status": {
    "attic": 198,
-   "shipped": 104
+   "shipped": 103
   }
  },
  "counts": {
   "families": 151,
-  "recipes": 302
+  "recipes": 301
  },
  "families": [
   {
@@ -1587,13 +1583,11 @@
     "nvfp4"
    ],
    "runtimes": [
-    "flare-glp",
     "vllm"
    ],
-   "shipped": 2,
+   "shipped": 1,
    "shipped_path": "recipes/explore/muse-glimmer-1.5-30b-nvfp4-longctx-vllm.yaml",
    "sizes": [
-    "29.6B",
     "30B"
    ]
   },
@@ -4634,36 +4628,6 @@
     "denoising",
     "streaming",
     "draft"
-   ]
-  },
-  {
-   "base_model": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
-   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:ecf8b56274fd620e314a14cea3d514d77c143fc4a5fe5e9e0f143dc8486efa92",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "muse-glimmer-1.5",
-   "kv_dtype": "fp8",
-   "lane": "muse",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "29.6B",
-   "model_revision": "10be8b0abc62ea899ac715f7d9ad29517b203604",
-   "path": "recipes/muse/muse-glimmer-1.5-30b-nvfp4-tp1-flare-weightless.yaml",
-   "quant": "nvfp4",
-   "runtime": "flare-glp",
-   "served": "Muse-Glimmer-1.5-30B-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "muse-glimmer",
-    "reasoning",
-    "agent",
-    "vision",
-    "tools",
-    "large_context",
-    "license"
    ]
   },
   {
@@ -10388,6 +10352,6 @@
    ]
   }
  ],
- "source_commit": "a28cf2e40635ba920007d7887319773aba66a299",
+ "source_commit": "5fd021c1eb0ade1241a245fbb1f6afd40bb9c20f",
  "version": 1
 }

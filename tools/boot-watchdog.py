@@ -14,9 +14,10 @@ distinction explicit and acts on it:
     401 from a keyed front-end counts)                        -> healthy
     ...unless `--require-inference` is passed: then healthy also needs an
     authenticated `/v1/models` AND one tiny 2xx on the engine's own surface --
+    `/v1/systemone` or `/v1/score` for decision models (never chat),
     `/v1/chat/completions`, else `/v1/completions`, else `/v1/embeddings`, else
     `/v1/rerank`, named in the check line as `inference=ok surface=embeddings` (the
-    embedding and reranking lanes serve only the last two). A `/health` 200 with no
+    embedding, reranking and decision lanes serve only their own surfaces). A `/health` 200 with no
     surface answering is `loading`, never healthy, never exit 0. The bearer is read from
     `--api-key-file` on this host, else through `--node`'s container by `docker exec cat`
     (the picom and aneda arms write it inside the container); when neither reads, the check is
@@ -233,6 +234,11 @@ def http_call(
 # rerank: the RAG lane has no chat endpoint at all (`recipes/rag/`), so the surface is what
 # decides health, never `/health`.
 INFERENCE_SURFACES = (
+    ("decision", "/v1/systemone",
+     {"state": "I was charged twice this month, please refund one of them.",
+      "questions": {"refund": {"type": "noul",
+                                "instructions": "Is the customer asking for a refund?"}}}),
+    ("score", "/v1/score", {"text_1": "ping", "text_2": ["ping"]}),
     ("chat", "/v1/chat/completions",
      {"max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]}),
     ("completions", "/v1/completions",
@@ -241,12 +247,47 @@ INFERENCE_SURFACES = (
     ("rerank", "/v1/rerank", {"query": "ping", "documents": ["ping"]}),
 )
 
+_DECISION_SURFACES = frozenset({"decision", "score"})
+_DECISION_MODALITIES = frozenset({"decision", "decisions"})
+_TEXT_MODALITIES = frozenset({"text", "completion", "completions", "chat"})
+
+
+def _declares_only_decision_outputs(parsed: object) -> bool:
+    """True when `/v1/models` says the serve emits decisions, not chat text."""
+    rows = parsed.get("data") if isinstance(parsed, dict) else None
+    if not isinstance(rows, list):
+        return False
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        arch = row.get("architecture")
+        modalities = (
+            arch.get("output_modalities")
+            if isinstance(arch, dict)
+            else row.get("output_modalities")
+        )
+        if not isinstance(modalities, list):
+            continue
+        names = {str(m).strip().lower() for m in modalities if str(m).strip()}
+        if names & _DECISION_MODALITIES and not (names & _TEXT_MODALITIES):
+            return True
+    return False
+
+
+def _inference_surfaces(parsed: object) -> tuple[tuple[str, str, dict[str, Any]], ...]:
+    if _declares_only_decision_outputs(parsed):
+        return tuple(
+            surface for surface in INFERENCE_SURFACES if surface[0] in _DECISION_SURFACES
+        )
+    return INFERENCE_SURFACES
+
 
 def probe_inference(endpoint: str, api_key: str, timeout: float = 10.0) -> tuple[str, str | None]:
     """(verdict, surface): does the engine really serve inference?
 
     `ok`       : `/v1/models` answered and one of `INFERENCE_SURFACES` returned 2xx; the
-                 surface is named (`chat`, `completions`, `embeddings`, `rerank`).
+                 surface is named (`decision`, `score`, `chat`, `completions`,
+                 `embeddings`, `rerank`). Decision models are never sent a chat probe.
     `down`     : no surface answers yet (a boot in progress), or a key we hold is refused.
     `unprobed` : `/v1/models` refuses us without a bearer and no key was readable, so this
                  instrument cannot tell a served boot from a dead one -- never `ok`, and the
@@ -272,7 +313,13 @@ def probe_inference(endpoint: str, api_key: str, timeout: float = 10.0) -> tuple
     # pooling engine answers 404 or 400 to chat completions), so the next one is tried.
     # Only a 2xx on a real inference surface counts, so trying them all can never make a
     # boot healthier than it is; a 401/403 is the engine refusing us, not a routing miss.
-    for name, path, body in INFERENCE_SURFACES:
+    # Decision surfaces come first: decision models refuse chat (HTTP 501) and answer
+    # /v1/systemone or /v1/score instead.
+    try:
+        parsed = json.loads(models[1])
+    except (ValueError, TypeError):
+        parsed = {}
+    for name, path, body in _inference_surfaces(parsed):
         answer = http_call(endpoint + path, {"model": model, **body}, headers, timeout)
         if answer is None:
             return "down", None
@@ -917,8 +964,9 @@ def main(argv: list[str] | None = None) -> int:
         "--require-inference",
         action="store_true",
         help="opt-in: healthy then needs an authenticated `/v1/models` plus one tiny 2xx on "
-        "the engine's own surface (`/v1/chat/completions`, `/v1/completions`, "
-        "`/v1/embeddings`, `/v1/rerank`), not just a `/health` 200. `run-arm.sh` passes it "
+        "the engine's own surface (`/v1/systemone` or `/v1/score` for decision models, "
+        "`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/rerank`), "
+        "not just a `/health` 200. `run-arm.sh` passes it "
         "for the `recipes/ds4/*picom*` and `recipes/ds4/*aneda*` arms; a manual launch of "
         "either must pass it too",
     )

@@ -12,9 +12,11 @@ Key invariants preserved from operational incidents:
 - Requires two consecutive observed absences (with ``seen_alive`` or a fatal
   serve-log tail line) to declare ``dead``; single transient misses reset.
 - Supports ``--require-inference`` probing ``/v1/models`` plus a real 2xx on
-  ``/v1/chat/completions``, ``/v1/completions``, ``/v1/embeddings``, or
-  ``/v1/rerank``; ``/health`` 200 alone stays ``loading`` and missing auth key
-  is ``no_probe`` (never keyless fallback).
+  the surface the serve actually exposes: ``/v1/systemone`` or ``/v1/score``
+  for decision models (never chat), ``/v1/chat/completions``,
+  ``/v1/completions``, ``/v1/embeddings``, or ``/v1/rerank``; ``/health`` 200
+  alone stays ``loading`` and missing auth key is ``no_probe`` (never keyless
+  fallback).
 - Group-scoped stall detection (600 s default) across ALL ranks in the lease
   tracking I/O delta, serve-log growth, and cgroup memory delta >= 128 MiB; an
   unprobeable rank blocks the stall verdict rather than faking a stall.
@@ -176,6 +178,24 @@ API_KEY_FILES: tuple[str, ...] = (
 
 INFERENCE_SURFACES: tuple[tuple[str, str, dict[str, Any]], ...] = (
     (
+        "decision",
+        "/v1/systemone",
+        {
+            "state": "I was charged twice this month, please refund one of them.",
+            "questions": {
+                "refund": {
+                    "type": "noul",
+                    "instructions": "Is the customer asking for a refund?",
+                },
+            },
+        },
+    ),
+    (
+        "score",
+        "/v1/score",
+        {"text_1": "ping", "text_2": ["ping"]},
+    ),
+    (
         "chat",
         "/v1/chat/completions",
         {"max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]},
@@ -196,6 +216,10 @@ INFERENCE_SURFACES: tuple[tuple[str, str, dict[str, Any]], ...] = (
         {"query": "ping", "documents": ["ping"]},
     ),
 )
+
+_DECISION_SURFACES = frozenset({"decision", "score"})
+_DECISION_MODALITIES = frozenset({"decision", "decisions"})
+_TEXT_MODALITIES = frozenset({"text", "completion", "completions", "chat"})
 
 EARLYOOM_SIGTERM_RE = re.compile(r'sending SIGTERM to process \d+ "([^"]+)"')
 EARLYOOM_VICTIMS: tuple[str, ...] = (
@@ -314,6 +338,36 @@ def endpoint_reachable(
     return False
 
 
+def _declares_only_decision_outputs(parsed: Any) -> bool:
+    """True when ``/v1/models`` says the serve emits decisions, not chat text."""
+    rows = parsed.get("data") if isinstance(parsed, dict) else None
+    if not isinstance(rows, list):
+        return False
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        arch = row.get("architecture")
+        modalities = (
+            arch.get("output_modalities")
+            if isinstance(arch, dict)
+            else row.get("output_modalities")
+        )
+        if not isinstance(modalities, list):
+            continue
+        names = {str(m).strip().lower() for m in modalities if str(m).strip()}
+        if names & _DECISION_MODALITIES and not (names & _TEXT_MODALITIES):
+            return True
+    return False
+
+
+def _inference_surfaces(parsed: Any) -> tuple[tuple[str, str, dict[str, Any]], ...]:
+    if _declares_only_decision_outputs(parsed):
+        return tuple(
+            surface for surface in INFERENCE_SURFACES if surface[0] in _DECISION_SURFACES
+        )
+    return INFERENCE_SURFACES
+
+
 def probe_inference(
     endpoint: str,
     api_key: str,
@@ -325,7 +379,9 @@ def probe_inference(
 
     Returns ``(state, surface)`` where ``state`` is ``"ok"``, ``"down"``, or
     ``"unprobed"`` (when ``/v1/models`` refuses keyless access and no key was
-    available; never falls back to ``/health``).
+    available; never falls back to ``/health``). Decision models are probed on
+    their own ``/v1/systemone`` or ``/v1/score`` surface; they never receive a
+    chat-completion request.
     """
     base = endpoint.rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -340,7 +396,7 @@ def probe_inference(
     except (ValueError, KeyError, IndexError, TypeError):
         return "down", None
 
-    for surface_name, path, body in INFERENCE_SURFACES:
+    for surface_name, path, body in _inference_surfaces(parsed):
         answer = http_call(base + path, {"model": model_id, **body}, headers, timeout)
         if answer is None:
             return "down", None
