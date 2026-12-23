@@ -72,6 +72,7 @@ from autofactory.watch.evidence import (
 )
 from autofactory.watch.handler import (
     INERT_DETECTORS,
+    build_snapshot,
     escalate_finding,
     record_container_scans,
     run_watch,
@@ -2582,6 +2583,24 @@ class WatchPassDeadlineTests(_DBTestCase):
 class HandlerTests(_DBTestCase):
     def _ctx(self, now: float | None = None):
         return _Ctx(self.db, self.root, lambda: now or time.time(), _CFG(self.root))
+
+    def test_resume_after_pause_does_not_stall_on_old_wall_age(self):
+        item = self._stalled_item()
+        resume = time.time() + 6 * 3600
+        active_time.ActiveClock(self.db).freeze_all(resume - 6 * 3600)
+        active_time.ActiveClock(self.db).freeze_all(resume)
+        ctx = self._ctx(resume + 60)
+        snap = build_snapshot(ctx, now=resume + 60)
+        row = next(entry for entry in snap["items"] if entry["id"] == item.id)
+        self.assertIn("active_age_s", row)
+        self.assertLess(row["active_age_s"], 1.0)
+        self.assertEqual(
+            [f for f in detectors(snap) if f.detector == "stalled_item"], []
+        )
+        later = build_snapshot(ctx, now=resume + 60 + 1500)
+        self.assertTrue(
+            any(f.detector == "stalled_item" for f in detectors(later))
+        )
 
     def test_dedupe_same_key_twice_keeps_first_seen(self):
         self._stalled_item()

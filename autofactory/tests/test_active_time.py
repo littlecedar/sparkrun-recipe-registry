@@ -90,6 +90,7 @@ class _Base(unittest.TestCase):
         initially_paused: bool = False,
         deploy_pending_path: Path | None = None,
         lease_manager: LeaseManager | None = None,
+        support_dispatch: bool = True,
         default_global_total: int = 4,
     ) -> FactoryScheduler:
         caps = None
@@ -108,7 +109,7 @@ class _Base(unittest.TestCase):
             support_handlers={
                 stage: (lambda _it: None) for stage in SUPPORT_DISPATCH_STAGES
             },
-            support_dispatch=True,
+            support_dispatch=support_dispatch,
             clock=clock or (lambda: self.now["ts"]),
             caps_view=caps,
             spend_store=spend_store,
@@ -631,6 +632,139 @@ class WaitStateActiveTimeTests(_Base):
         self.assertEqual(len(_wait_events(self.db, retry_item.id)), 1)
 
 
+class DelegatedWaitActiveTimeTests(_Base):
+    def _support_verifying(self, t0: float):
+        support = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="support verifying child",
+            stage=Stage.VERIFYING,
+            track=Track.SUPPORT,
+            status=ItemStatus.QUEUED,
+            node_cost=1,
+        )
+        _stamp(self.db, support.id, t0)
+        return support
+
+    def _blocked_parent_on_gate(self, support_id: str, t0: float):
+        parent = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="blocked parent",
+            stage=Stage.PRE_PRODUCTION,
+            track=Track.PRODUCTION,
+            status=ItemStatus.BLOCKED,
+        )
+        gate = self.db.open_gate(
+            parent.id,
+            GateType.FAILURE_TRIAGE,
+            "parent waiting on support",
+            details={
+                "support_class": "technical",
+                "support_item_id": support_id,
+                "agent_handling": {
+                    "state": "waiting",
+                    "started_at": _iso(t0),
+                    "support_item_id": support_id,
+                },
+            },
+            initial_status=GateStatus.DEFERRED,
+            pause_item=False,
+            actor="support",
+        )
+        _stamp(self.db, parent.id, t0)
+        _stamp_gate(self.db, gate.id, t0)
+        return parent
+
+    def test_blocked_parent_on_verifying_child_freezes_on_stage_cap(self) -> None:
+        t0 = self.now["ts"]
+        support = self._support_verifying(t0)
+        parent = self._blocked_parent_on_gate(support.id, t0)
+        store = BudgetStore(self.tmp / "delegated-verifying-cap.json")
+        store.update({"caps": {"stages": {"verifying": 0}}}, actor="operator")
+        sched = self._scheduler(
+            caps_store=store,
+            available_nodes_fn=lambda: 2,
+            dispatch_slots_fn=lambda: 0,
+        )
+        sched.tick()
+        self.now["ts"] = t0 + 20 * 3600
+        sched.tick()
+        self.assertEqual(_wait_events(self.db, parent.id), [])
+        store.update({"caps": {}}, actor="operator")
+        sched.tick()
+        self.now["ts"] += 7 * 3600
+        sched.tick()
+        self.assertEqual(len(_wait_events(self.db, parent.id)), 1)
+
+    def test_technical_wait_child_freezes_when_no_nodes_are_free(self) -> None:
+        t0 = self.now["ts"]
+        support = self._support_verifying(t0)
+        parent = self._queued(stage=Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            parent.id,
+            GateType.FAILURE_TRIAGE,
+            "technical wait",
+            details={
+                "support_class": "technical",
+                "agent_handling": {
+                    "state": "waiting",
+                    "started_at": _iso(t0),
+                    "waiting_reason": "delegated",
+                    "support_item_id": support.id,
+                },
+            },
+            initial_status=GateStatus.DEFERRED,
+            pause_item=False,
+            actor="support",
+        )
+        _stamp(self.db, parent.id, t0)
+        _stamp_gate(self.db, gate.id, t0)
+        free = {"n": 0}
+        sched = self._scheduler(
+            available_nodes_fn=lambda: free["n"],
+            dispatch_slots_fn=lambda: 0,
+        )
+        sched.tick()
+        self.now["ts"] = t0 + 20 * 3600
+        sched.tick()
+        self.assertEqual(_wait_events(self.db, parent.id), [])
+        free["n"] = 1
+        sched.tick()
+        self.now["ts"] += 13 * 3600
+        sched.tick()
+        self.assertEqual(len(_wait_events(self.db, parent.id)), 1)
+
+    def test_blocked_parent_with_support_blocker_freezes_with_support_dispatch_off(self) -> None:
+        t0 = self.now["ts"]
+        support = self._support_verifying(t0)
+        parent = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="blocked on support dependency",
+            stage=Stage.PRE_PRODUCTION,
+            track=Track.PRODUCTION,
+            status=ItemStatus.BLOCKED,
+        )
+        self.db.add_dependency(support.id, parent.id)
+        _stamp(self.db, parent.id, t0)
+        off = self._scheduler(
+            support_dispatch=False,
+            available_nodes_fn=lambda: 2,
+            dispatch_slots_fn=lambda: 0,
+        )
+        off.tick()
+        self.now["ts"] = t0 + 20 * 3600
+        off.tick()
+        self.assertEqual(_wait_events(self.db, parent.id), [])
+        on = self._scheduler(
+            support_dispatch=True,
+            available_nodes_fn=lambda: 2,
+            dispatch_slots_fn=lambda: 0,
+        )
+        on.tick()
+        self.now["ts"] += 7 * 3600
+        on.tick()
+        self.assertEqual(len(_wait_events(self.db, parent.id)), 1)
+
+
 class StartupAndLeaseBudgetTests(_Base):
     def test_startup_sweep_while_paused_and_after_downtime_credits_zero(self) -> None:
         item = self._queued()
@@ -796,6 +930,73 @@ class StartupAndLeaseBudgetTests(_Base):
         clock.advance(1.0)
         self.assertEqual(mgr.expire_reservations(), [reservation.id])
 
+    def test_open_run_without_clock_counts_zero_not_downtime(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="open run before sync",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            spec={"budget": {"allowed_h": 1.0, "allowed_usd": 10.0}},
+        )
+        base = time_mod.time()
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE stage_runs SET started_at = ?, finished_at = '' WHERE id = ?",
+                (_iso(base - 10 * 3600.0), run.id),
+            )
+        run = self.db.list_stage_runs(item_id=item.id)[0]
+        self.assertEqual(estimates.item_totals(self.db, item)["recorded_h"], 0.0)
+        self.assertIsNone(estimates.item_budget_overrun(self.db, item))
+
+        clock = {"ts": base}
+        sched = self._scheduler(clock=lambda: clock["ts"], dispatch_slots_fn=lambda: 0)
+        active_time.ActiveClock(self.db).mark_process_start(base)
+        sched.tick()
+        self.assertEqual(estimates.item_totals(self.db, item)["recorded_h"], 0.0)
+        clock["ts"] += 1800.0
+        sched.tick()
+        totals = estimates.item_totals(self.db, item)
+        self.assertAlmostEqual(totals["recorded_h"], 0.5, delta=0.01)
+        self.assertIsNone(estimates.item_budget_overrun(self.db, item))
+
+    def test_pending_reservation_stays_frozen_until_fulfilled(self) -> None:
+        clock = FakeClock(wall=1_764_000_000.0)
+        mgr = LeaseManager(self.db, self.fleet, clock=clock.time)
+        holder = mgr.acquire_nodes(
+            ["node-31"],
+            holder="occupier",
+            purpose=LeasePurpose.MANUAL,
+            ttl_s=100000.0,
+        )
+        pending = mgr.reserve(
+            ["node-31"],
+            holder="waiter",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=1000.0,
+        )
+        self.assertEqual(mgr.expire_reservations(), [])
+        clock.advance(5000.0)
+        self.assertEqual(mgr.expire_reservations(), [])
+        reservation = self.db.get_reservation(pending.id)
+        self.assertEqual(reservation.released_at, "")
+        self.assertAlmostEqual(reservation.expires_at, clock.time() + 1000.0, places=6)
+        clock.advance(1000.0)
+        self.assertEqual(mgr.expire_reservations(), [])
+        mgr.release(holder.id, actor="test", reason="free")
+        fulfilled = self.db.get_reservation(pending.id)
+        self.assertTrue(fulfilled.lease_ids)
+        self.assertAlmostEqual(fulfilled.expires_at, clock.time() + 1000.0, places=6)
+        clock.advance(999.0)
+        self.assertEqual(mgr.expire_reservations(), [])
+        clock.advance(1.0)
+        self.assertEqual(mgr.expire_reservations(), [pending.id])
+
     def test_open_run_budget_excludes_downtime_and_pause(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
@@ -885,6 +1086,30 @@ class WatchResolverTroubleshootingTests(_Base):
         active = self._watch_snapshot()
         active["items"][0]["active_age_s"] = 7200.0
         self.assertEqual(len(stalled_item(active)), 1)
+
+    def test_health_snapshot_items_carry_active_age_across_pause_resume(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="paused item",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        t0 = self.now["ts"]
+        _stamp(self.db, item.id, t0 - 5 * 3600.0)
+        clock = {"ts": t0}
+        sched = self._scheduler(clock=lambda: clock["ts"], dispatch_slots_fn=lambda: 0)
+        sched.pause(actor="test", reason="maintenance")
+        clock["ts"] = t0 + 6 * 3600.0
+        sched.resume(actor="test", reason="maintenance")
+        snap = health.snapshot(self.db, now=clock["ts"] + 60.0, free_nodes=2)
+        row = next(entry for entry in snap["items"] if entry["id"] == item.id)
+        self.assertIn("active_age_s", row)
+        self.assertLess(row["active_age_s"], 1.0)
+        self.assertEqual(stalled_item(snap), [])
+        later = health.snapshot(
+            self.db, now=clock["ts"] + 60.0 + 1500.0, free_nodes=2
+        )
+        self.assertTrue(any(f.detector == "stalled_item" for f in stalled_item(later)))
 
     def test_resolver_tier3_and_stuck_triggers_use_active_age(self) -> None:
         item = self.db.create_item(

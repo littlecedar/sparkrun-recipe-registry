@@ -6504,7 +6504,7 @@ class FactoryScheduler:
             except Exception:  # noqa: BLE001 - fall back to no exclusive block
                 pending_exclusive = set()
 
-        def gate(item: Item, _state: str, _started: float) -> tuple[bool, str]:
+        def item_eligible(item: Item) -> tuple[bool, str]:
             kind = item.track
             if item.kind is ItemKind.MERGE_PR:
                 reason = self._limit_skip(
@@ -6575,6 +6575,137 @@ class FactoryScheduler:
                 ):
                     return False, f"deferred:{deferral.reason}"
             return True, ""
+
+        def referenced_items(owner: Item) -> list[Item]:
+            """Support, blocker and gate work the wait depends on."""
+            pending: list[Item] = []
+            try:
+                pending.extend(self._db.get_unresolved_blockers(owner.id))
+            except Exception:  # noqa: BLE001 - a bad dependency read must not expire
+                return []
+
+            def add_gate_support(owner_id: str) -> None:
+                for gate in self._db.list_gates(item_id=owner_id):
+                    if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+                        continue
+                    support_id = gates.support_item_id(gate)
+                    work = self._db.get_item(support_id) if support_id else None
+                    if work is None:
+                        try:
+                            work = self._db.find_delegated_support_item(gate.id)
+                        except Exception:  # noqa: BLE001
+                            work = None
+                    if work is not None:
+                        pending.append(work)
+
+            add_gate_support(owner.id)
+            refs: list[Item] = []
+            seen = {owner.id}
+            while pending:
+                work = pending.pop(0)
+                if work.id in seen:
+                    continue
+                seen.add(work.id)
+                if work.stage in (Stage.DONE, Stage.RETIRED) or work.status in (
+                    ItemStatus.DONE,
+                    ItemStatus.RETIRED,
+                ):
+                    continue
+                refs.append(work)
+                try:
+                    pending.extend(self._db.get_unresolved_blockers(work.id))
+                except Exception:  # noqa: BLE001
+                    pass
+                add_gate_support(work.id)
+            return refs
+
+        def referenced_block(work: Item) -> str:
+            """Why referenced work cannot progress right now, or ``""``."""
+            if work.status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
+                return ""
+            if work.status is not ItemStatus.QUEUED:
+                return f"referenced_work:{work.status.value}"
+            if work.track is Track.SUPPORT and work.kind is not ItemKind.MERGE_PR:
+                if not self._support_dispatch:
+                    return "support_dispatch_off"
+                if work.stage not in SUPPORT_DISPATCH_STAGES:
+                    return f"referenced_stage_not_dispatchable:{work.stage.value}"
+            try:
+                if self._db.get_unresolved_blockers(work.id):
+                    return "referenced_work_blocked"
+                for status in (GateStatus.PENDING, GateStatus.DEFERRED):
+                    if self._db.list_gates(item_id=work.id, status=status):
+                        return "referenced_work_gated"
+            except Exception:  # noqa: BLE001 - freeze on unknown state
+                return "referenced_work_gated"
+            if work.kind is not ItemKind.MERGE_PR:
+                if limits.global_total == 0:
+                    return "at_global_limit"
+                if total_active >= limits.global_total and not _force_turn_pending(work):
+                    return "at_global_limit"
+            reason = self._limit_skip(
+                work.track,
+                work,
+                limits,
+                stage_active=stage_active,
+                track_active=track_active,
+                trouble_active=trouble_active,
+                merge_active=merge_active,
+                repair_active=repair_active,
+                budget=budget,
+            )
+            if reason:
+                return reason
+            if work.track is Track.SUPPORT:
+                blocked = self._support_block_reason(work)
+                if blocked:
+                    return blocked
+                support = work.spec.get("support") if isinstance(work.spec, dict) else None
+                boot = (
+                    support.get("verification_boot")
+                    if isinstance(support, dict)
+                    else None
+                )
+                if (
+                    isinstance(boot, dict)
+                    and bool(boot.get("exclusive"))
+                    and work.stage is Stage.VERIFYING
+                    and work.id in pending_exclusive
+                ):
+                    return "exclusive_waiting"
+            needs_nodes = item_needs_nodes(work.track, work) or (
+                work.track is Track.SUPPORT and work.stage is Stage.VERIFYING
+            )
+            if (
+                needs_nodes
+                and self._available_nodes_fn is not None
+                and not self._item_holds_nodes(
+                    work, item_node_requirement(work.track, work)
+                )
+            ):
+                required = item_node_requirement(work.track, work)
+                if free_nodes is None or required > free_nodes:
+                    return f"insufficient_nodes:need={required},free={free_nodes or 0}"
+            if work.next_retry_at and work.next_retry_at > now:
+                return "retry_backoff"
+            deferral = self._db.get_deferral(work.id)
+            if deferral is not None and deferral.stage == work.stage.value:
+                if (
+                    self._deferral_cooldown_s > 0
+                    and deferral.blockers
+                    == self._db.active_blocker_nodes(now=now)
+                    and now - deferral.last_attempt_at < self._deferral_cooldown_s
+                ):
+                    return f"deferred:{deferral.reason}"
+            return ""
+
+        def gate(item: Item, state: str, _started: float) -> tuple[bool, str]:
+            if state in ("blocked", "technical_wait") and item.kind is not ItemKind.MERGE_PR:
+                for work in referenced_items(item):
+                    reason = referenced_block(work)
+                    if reason:
+                        return False, reason
+            return item_eligible(item)
 
         return gate
 

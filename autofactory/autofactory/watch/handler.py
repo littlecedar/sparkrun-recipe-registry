@@ -386,6 +386,9 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     since = _iso(ts - RUN_WINDOW_S)
     factory_blocked = _factory_block_reason(ctx, ts)
     items = [item.to_dict() for item in db.list_items(include_dismissed=True)]
+    for item in items:
+        # A missing age must never fall back to wall time across a pause/offline gap.
+        item["active_age_s"] = 0.0
     try:
         from autofactory.active_time import ActiveClock
 
@@ -400,7 +403,7 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
                 eligible=not factory_blocked,
                 reason=factory_blocked,
             )
-    except Exception:  # noqa: BLE001 - missing active age falls back to wall age
+    except Exception:  # noqa: BLE001 - keep the safe zero active age
         pass
     all_runs = [run.to_dict() for run in db.list_stage_runs()]
     runs = [run for run in all_runs if str(run.get("started_at") or "") >= since]

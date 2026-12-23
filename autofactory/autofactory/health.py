@@ -1080,6 +1080,20 @@ def snapshot(
         if free_nodes is not None and free_nodes <= 0
         else ""
     )
+    active_clock = ActiveClock(db)
+    item_rows: list[dict[str, Any]] = []
+    for item in db.list_items(include_dismissed=True):
+        row = item.to_dict()
+        started = _epoch(item.updated_at)
+        row["active_age_s"] = active_clock.active_age(
+            "watch_item",
+            f"{item.id}|{item.updated_at}",
+            now=ts,
+            started=started or None,
+            eligible=not factory_blocked,
+            reason=factory_blocked,
+        )
+        item_rows.append(row)
     waits = queue_waits(
         db,
         now=ts,
@@ -1221,6 +1235,7 @@ def snapshot(
         banner = f"{prefix}; {banner}" if banner else prefix
     return {
         "generated_at": utc_now_iso(),
+        "now": ts,
         "scheduler_paused": paused,
         "budget_stopped": budget_stopped,
         "deploy_pending": deploy_info is not None,
@@ -1251,6 +1266,7 @@ def snapshot(
             "not_yet_admitted_depth": len(not_yet_admitted),
         },
         "waiting_items": [w.to_dict() for w in waits],
+        "items": item_rows,
         "dag_unreachable": dag_unreachable,
         "dag_dead_ends": dead_ends,
         "stuck_gates": gates,

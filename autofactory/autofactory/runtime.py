@@ -708,6 +708,7 @@ def empty_health_snapshot() -> dict[str, Any]:
     """
     return {
         "generated_at": None,
+        "now": None,
         "scheduler_paused": False,
         "budget_stopped": False,
         "deploy_pending": False,
@@ -738,6 +739,7 @@ def empty_health_snapshot() -> dict[str, Any]:
             "not_yet_admitted_depth": 0,
         },
         "waiting_items": [],
+        "items": [],
         "dag_unreachable": [],
         "dag_dead_ends": [],
         "stuck_gates": [],

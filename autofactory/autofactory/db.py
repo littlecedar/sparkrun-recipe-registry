@@ -9231,6 +9231,8 @@ class FactoryDB:
                 created.id,
                 now=check_now,
                 budget_s=float(expires_at) - check_now,
+                eligible=False,
+                reason="awaiting_capacity",
             )
         return created
 
