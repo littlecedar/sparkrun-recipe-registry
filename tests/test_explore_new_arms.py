@@ -54,21 +54,17 @@ EXPLORE = REPO_ROOT / "recipes" / "explore"
 
 ARMS = (
     "poolside-laguna-m1-nvfp4-vllm-tp2.yaml",
-    "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
     "ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
 )
 
 LAGUNA_M1 = "poolside-laguna-m1-nvfp4-vllm-tp2.yaml"
 
-# The 2026-11-08 Ripple probes (authored, not booted). The two NVFP4 cells
-# diverged on engine digest after the 2026-12-12 parity A/B; the DFlash2 cell
-# adopted the 2026-12-13 201cdf35 re-resolution, superseding the 2026-12-12
-# a1773c22 one, and the no-drafter cell adopted the 2026-12-13 ce30ed09
-# re-resolution after its own parity check. Each cell's pin is declared here
-# so a silent drift fails the guard; the BF16 cell keeps the relayed copy
-# of the older child.
+# The 2026-11-08 Ripple probes (authored, not booted). The no-drafter cell was
+# retired 2026-12-22; the live DFlash2 cell adopted the 2026-12-13 201cdf35
+# re-resolution, superseding the 2026-12-12 a1773c22 one. Each cell's pin is
+# declared here so a silent drift fails the guard; the BF16 cell keeps the
+# relayed copy of the older child.
 RIPPLE_ARMS = (
-    "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
     "ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
 )
 RIPPLE_DFLASH = "ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml"
@@ -82,9 +78,6 @@ RIPPLE_LOCAL_TAG = (
     "4856ba8c07d52fa0df316413a70d8a14ea8e75a9e9590962bd80a71c4cc7d16f"
 )
 RIPPLE_ENGINES = {
-    "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml":
-        "vllm/vllm-openai:nightly@sha256:"
-        "ce30ed09dd797dc3f846891fc6d87fafa2fe4251be4e2ed0d3d0f6fce1885026",
     RIPPLE_DFLASH:
         "vllm/vllm-openai:nightly@sha256:"
         "201cdf355f51b9d38c41d5ea88d0b49c5dca94dc96781fa03376fce4dfe3b336",
@@ -298,12 +291,6 @@ class RippleArms(unittest.TestCase):
     def test_the_drafter_cell_pins_the_draft(self):
         self.assertEqual(dflash_violations(arm(RIPPLE_DFLASH)), [])
 
-    def test_no_other_ripple_arm_carries_a_drafter(self):
-        for name in RIPPLE_ARMS:
-            if name == RIPPLE_DFLASH:
-                continue
-            self.assertNotIn("speculative_config", arm(name)["defaults"], name)
-
 
 class NodeShape(unittest.TestCase):
     def test_node_shapes_match_the_declared_map(self):
@@ -370,7 +357,7 @@ class NegativeControls(unittest.TestCase):
                       node_violations(LAGUNA_M1, parse_text(raw)))
 
     def test_second_two_node_arm_fails_the_exception_guard(self):
-        solo = "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml"
+        solo = "ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml"
         raw = (EXPLORE / solo).read_text(encoding="utf-8")
         raw = mutate(raw, "min_nodes: 1", "min_nodes: 2")
         self.assertTrue(node_violations(solo, parse_text(raw)))
