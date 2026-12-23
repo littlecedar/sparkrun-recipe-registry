@@ -194,6 +194,7 @@ ms	tests	kind	unit
 73	8	module	tests.test_weightless_recipes
 # suite autofactory
 ms	tests	kind	unit
+1512	23	module	tests.test_active_time
 45032	108	module	tests.test_api
 40401	79	class	tests.test_api.APIServerTests
 516	1	method	tests.test_api.APIServerTests.test_a_claimed_operator_origin_without_a_token_is_refused_and_audited
