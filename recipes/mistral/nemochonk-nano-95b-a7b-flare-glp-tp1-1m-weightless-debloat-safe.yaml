@@ -94,6 +94,7 @@ defaults:
   allow_alpha_override: true
   max_body_bytes: 134217728
   proxy_startup_timeout: 180s
+  no_log_path: [/metrics, /health, /v1/models]
 readiness:
   inference: false
   port_timeout_s: 600

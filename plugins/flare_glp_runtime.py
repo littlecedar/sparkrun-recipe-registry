@@ -37,6 +37,8 @@ from sparkrun.plugins import RuntimePlugin
 
 SPARKRUN_PLUGIN_API_VERSION = 1
 
+_DEFAULT_NO_LOG_PATH = ("/metrics", "/health", "/v1/models")
+
 # Serving options follow NVIDIA/hyperflare-inference v0.7.9 (1eb3ad45), flare-cli/src/cli.rs.
 _FLAGS = {
     "deployment": "--deployment",
@@ -149,6 +151,7 @@ _GLP_KEYS = (
     "internal_host",
     "internal_port",
     "request_log",
+    "no_log_path",
 )
 _PUBLISHED_SOURCE_KEYS = (
     "repository",
@@ -1196,6 +1199,14 @@ class FlareGlpRuntime(RuntimePlugin):
             if not isinstance(request_log, bool):
                 raise ValueError("request_log must be a boolean")
             glp["request_log"] = request_log
+            no_log_path = config.get("no_log_path")
+            if no_log_path is None:
+                no_log_path = list(_DEFAULT_NO_LOG_PATH)
+            elif isinstance(no_log_path, str):
+                no_log_path = [no_log_path]
+            if not isinstance(no_log_path, list):
+                raise ValueError("no_log_path must be a path or list of paths")
+            glp["no_log_path"] = [_text(path, "no_log_path") for path in no_log_path]
         else:
             glp = None
             if any(config.get(key) is not None for key in _GLP_KEYS if key != "steered_model_name"):
@@ -1418,6 +1429,8 @@ class FlareGlpRuntime(RuntimePlugin):
             argv.extend(["--api-key-file", values["api_key_file"]])
         if not glp["request_log"]:
             argv.append("--no-request-log")
+        for path in glp["no_log_path"]:
+            argv.extend(["--no-log-path", path])
         trusted = _sparkrun_proxy_trusted_ips(target_host)
         if trusted:
             argv.extend(["--trusted-proxies", ",".join(trusted)])

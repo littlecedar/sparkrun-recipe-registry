@@ -95,6 +95,7 @@ defaults:
   allow_alpha_override: true
   max_body_bytes: 134217728
   proxy_startup_timeout: 180s
+  no_log_path: [/metrics, /health, /v1/models]
 readiness:
   # The proxy binds 8000 only after Helios loads all ranks and /v1/models
   # advertises steering_scale covering steered_alpha.

@@ -266,6 +266,7 @@ CLI surface and recipe values:
 | `--api-key-file` | unset | set when `FLARE_AUTH=1` | Bearer key for startup `/v1/models` probe |
 | `--startup-timeout` | `30s` | `proxy_startup_timeout` = `180s` | Upstream steering-verification bound |
 | `--no-request-log` | unset (logging on) | set when `request_log: false` | Disable plain stderr request and completion log lines |
+| `--no-log-path` | `/metrics,/health,/v1/models` | `no_log_path` list, rendered as repeated flags | Suppress request and completion log lines for exact URL paths; query strings do not affect matching |
 | `--trusted-proxies` | empty | auto-detected sparkrun proxy node IP when `sparkrun proxy` runs; otherwise omitted | Comma-separated trusted proxy IPs/CIDRs whose forwarding headers are honored |
 
 Startup and readiness:
@@ -529,6 +530,7 @@ Key settings in
 | `defaults.max_body_bytes` | `134217728` | 128 MiB encoded/decoded request limit for large prompts |
 | `defaults.proxy_startup_timeout` | `180s` | Bound on upstream `/v1/models` steering verification; failed boots exit instead of stalling |
 | `defaults.request_log` | unset (default `true`) | Plain stderr request/completion logging into the serve log; `false` passes `--no-request-log` |
+| `defaults.no_log_path` | `[/metrics, /health, /v1/models]` | Exact URL paths whose proxy request and completion records are suppressed |
 | `env.GLP_REPO` / `GLP_REVISION` / `GLP_FILE` / `GLP_SHA256` | 1214 vector pins | Inputs to `glp-vector-stage` |
 | `env.FLARE_AUTH` | `0` | Keyless smoke-test setting; `1` generates the shared 0600 key |
 | `executor_config.entrypoint` | `""` | The upstream image entrypoint cannot run sleep/bash wrappers; the executor supplies the command |

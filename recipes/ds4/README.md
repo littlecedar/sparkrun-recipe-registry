@@ -820,7 +820,9 @@ closed `error`. WS `/v1/responses` adds a handshake pair and one pair per
 `response.create` turn with `turn=<n>` and the same `rid`. Bodies, prompts,
 query strings, cookies, `Authorization`, `X-Api-Key`, and other headers are
 never logged; generated request IDs are log-only. Set `request_log: false` in
-recipe defaults to render `--no-request-log` without changing the image. When
+recipe defaults to render `--no-request-log` without changing the image. The default
+`no_log_path` list suppresses `/metrics`, `/health`, and `/v1/models`; replace it
+with another list of exact URL paths to customize suppression. When
 `sparkrun proxy` runs on the control host, the plugin auto-detects it and passes
 the proxy node's source IP in `--trusted-proxies`; otherwise the flag is omitted
 and direct requests are assumed, with untrusted forwarding headers still logged

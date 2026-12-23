@@ -264,6 +264,7 @@ class RuntimeDeclarationTests(unittest.TestCase):
             "internal_port",
             "max_model_len",
             "request_log",
+            "no_log_path",
         ):
             self.assertIn(key, keys)
 
@@ -573,6 +574,39 @@ class RequestLogProxyFlagTests(unittest.TestCase):
         defaults.pop("steered_model_name")
         with self.assertRaisesRegex(ValueError, "steered_model_name is required"):
             self.runtime._validated_config(FakeRecipe(defaults=defaults, mode="cluster"))
+
+    def test_no_log_path_default_and_custom_rendering(self):
+        with mock.patch.object(PLUGIN, "_sparkrun_proxy_trusted_ips", return_value=[]):
+            recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
+            _, _, glp = self.runtime._validated_config(recipe)
+            self.assertEqual(glp["no_log_path"], ["/metrics", "/health", "/v1/models"])
+            _, _, _, proxy = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertEqual(
+                [proxy[index + 1] for index, value in enumerate(proxy) if value == "--no-log-path"],
+                ["/metrics", "/health", "/v1/models"],
+            )
+
+            custom = FakeRecipe(
+                defaults=glp_defaults(no_log_path=["/internal/status", "/v1/models"]),
+                mode="cluster",
+            )
+            _, _, glp = self.runtime._validated_config(custom)
+            self.assertEqual(glp["no_log_path"], ["/internal/status", "/v1/models"])
+            _, _, _, proxy = parsed_supervisor(
+                self.runtime.generate_node_command(custom, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertEqual(
+                [proxy[index + 1] for index, value in enumerate(proxy) if value == "--no-log-path"],
+                ["/internal/status", "/v1/models"],
+            )
+
+        for bad in ({"path": "/metrics"}, [None], [""]):
+            with self.assertRaises(ValueError):
+                self.runtime._validated_config(
+                    FakeRecipe(defaults=glp_defaults(no_log_path=bad), mode="cluster")
+                )
 
     def test_trusted_proxies_auto_detected_only_when_proxy_runs(self):
         recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")

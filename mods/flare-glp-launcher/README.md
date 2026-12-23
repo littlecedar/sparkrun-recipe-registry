@@ -169,6 +169,7 @@ weightless recipe sets them explicitly):
 | `max_body_bytes` | `134217728` | Proxy request body limit |
 | `proxy_startup_timeout` | `180s` | Maximum wait for upstream `/v1/models` steering verification |
 | `request_log` | `true` | Plain stderr request/completion logging into the serve log; `false` passes `--no-request-log` |
+| `no_log_path` | `[/metrics, /health, /v1/models]` | Exact URL paths whose request and response log lines are suppressed; repeat `--no-log-path` for each entry |
 | `trust_store` / `publisher_keys` | unset | Flare trust files under the runtime cache (`/cache/runtime/flare/trust/`) |
 | `api_key_file` | unset (or `/cache/runtime/flare/run/api-key` when `FLARE_AUTH=1`) | Shared 0600 key for Flare and the proxy |
 

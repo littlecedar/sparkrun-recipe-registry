@@ -58,6 +58,8 @@ pub struct Config {
     pub startup_api_key: Option<String>,
     /// Plain stderr request/response log lines (default true in the CLI).
     pub request_log: bool,
+    /// Exact URL paths whose request and response log lines are suppressed.
+    pub no_log_path: Vec<String>,
     /// Direct peers allowed to supply client-IP forwarding headers.
     pub trusted_proxies: TrustedProxies,
 }
@@ -108,6 +110,7 @@ pub struct Proxy {
     max_body_bytes: usize,
     startup_api_key: Option<String>,
     request_log: bool,
+    no_log_path: Vec<String>,
     trusted_proxies: TrustedProxies,
     logger: RequestLogger,
     client: Client<HttpConnector, ProxyBody>,
@@ -204,6 +207,7 @@ impl Proxy {
             max_body_bytes,
             startup_api_key,
             request_log,
+            no_log_path: cfg.no_log_path,
             trusted_proxies: cfg.trusted_proxies,
             logger,
             client,
@@ -222,6 +226,10 @@ impl Proxy {
 
     pub fn request_log_enabled(&self) -> bool {
         self.request_log
+    }
+
+    fn request_log_suppressed(&self, path: &str) -> bool {
+        self.no_log_path.iter().any(|configured| configured == path)
     }
 
     pub fn trusted_proxies(&self) -> &TrustedProxies {
@@ -373,7 +381,7 @@ impl Proxy {
         req: Request<Incoming>,
         peer: SocketAddr,
     ) -> Response<ProxyBody> {
-        let ctx = if self.request_log_enabled() {
+        let ctx = if self.request_log_enabled() && !self.request_log_suppressed(req.uri().path()) {
             Arc::new(RequestLogContext::from_request(
                 &self.logger,
                 &req,
