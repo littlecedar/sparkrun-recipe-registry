@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -459,6 +460,49 @@ class FleetProbeAndClaimTests(unittest.TestCase):
         self.assertFalse(snap32.ok)
         self.assertEqual(snap32.status, "corrupt")
         self.assertEqual(snap32.missing_shards, ("model-00004.safetensors",))
+
+    def test_beegfs_snapshot_probe_infernix_only_layout(self) -> None:
+        """Infernix-only snapshots are valid weights; zero-byte artifacts stay corrupt."""
+        weight = "Qwen4-35B-A3B-NVFP4-FastQ-RHT16-Infernix.infernix"
+        sidecar = "Qwen4-35B-A3B-NVFP4-Infernix.infernix.ngram"
+        cases = [
+            ("infernix_only", {weight: b"w" * 4096, sidecar: b"n" * 128, "README.md": b"meta"}, "ok", ()),
+            ("zero_byte_weight", {weight: b"", sidecar: b"n" * 128, "README.md": b"meta"}, "corrupt", (weight,)),
+            ("zero_byte_sidecar", {weight: b"w" * 4096, sidecar: b"", "README.md": b"meta"}, "corrupt", (sidecar,)),
+            ("sidecar_only", {sidecar: b"n" * 128, "README.md": b"meta"}, "corrupt", ()),
+            ("gguf_still_ok", {"model.gguf": b"g" * 4096}, "ok", ()),
+            ("safetensors_still_ok", {"model.safetensors": b"s" * 4096}, "ok", ()),
+        ]
+        for name, files, expected_status, expected_zero in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as td:
+                snap = Path(td) / "snapshot"
+                snap.mkdir()
+                for fname, data in files.items():
+                    (snap / fname).write_bytes(data)
+                ssh = FakeSSHTransport(self.fleet)
+
+                def _handle(node, cmd, stdin, _snap=snap):
+                    if cmd == "sh -s" and stdin and "du -sbL" in stdin:
+                        payload = stdin.split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
+                        du = sum(p.stat().st_size for p in _snap.rglob("*") if p.is_file()) or 1
+                        proc = subprocess.run(
+                            [sys.executable, "-c", payload, str(_snap), str(du)],
+                            capture_output=True,
+                            text=True,
+                        )
+                        return SSHResult(node.host, cmd, proc.returncode, proc.stdout, proc.stderr)
+                    return None
+
+                ssh.add_handler(_handle)
+                result = check_beegfs_snapshot(
+                    self.fleet.node_by_id("node-31"), "org/model", "abc123", ssh
+                )
+                self.assertEqual(result.status, expected_status, result.detail)
+                self.assertEqual(result.zero_byte_shards, expected_zero)
+                if name == "infernix_only":
+                    self.assertFalse(result.has_config_json)
+                    self.assertEqual(result.index_shards_expected, 2)
+                    self.assertEqual(result.index_shards_present, 2)
 
     def test_rank0_only_reap_negative_control(self) -> None:
         """Negative control: rank-1 survivor after sparkrun stop MUST be reaped & verified on ALL ranks."""
