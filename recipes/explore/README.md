@@ -1254,11 +1254,16 @@ refused `/v1/chat/completions` with 400 and its LOAD REPORT showed the packed sc
   tool-bearing requests return HTTP 200; the old no-chat-template 400 refusal is gone. The vLLM
   flags `--enable-auto-tool-choice`/`--tool-call-parser` are **not** added: the recipe runs this
   custom launcher, not vLLM's OpenAI server.
-- **Acceptance now.** A boot-proofed run must show scales bound (no unbound-scale error), a decoded
-  raw completion token, HTTP 200 chat JSON for basic and tool-bearing requests, and a route smoke
-  against `serve.py`'s FastAPI app; re-running `performance_assessment` must then produce non-empty
-  throughput cells and zero transport/HTTP errors, with any remaining quality failure naming a real
-  model score rather than `quality_transport_error`.
+- **Post-repair acceptance (not yet receipted, 2026-12-22).** A boot-proofed run must show scales
+  bound (no unbound-scale error), a decoded raw completion token, HTTP 200 chat JSON for basic and
+  tool-bearing requests, and a route smoke against `serve.py`'s FastAPI app; re-running
+  `performance_assessment` must then produce non-empty throughput cells and zero transport/HTTP
+  errors, with any remaining quality failure naming a real model score rather than
+  `quality_transport_error`. The repaired recipe now runs
+  `mods/kimi-superexpert-ref-launcher/smoke.py` as a `post_exec` hook after readiness; it fails the
+  boot unless `/v1/models`, raw `/v1/completions`, and basic plus tool-bearing
+  `/v1/chat/completions` all return 200, and appends one `serving_smoke` JSON line to
+  `/tmp/sparkrun_serve.log` for the boot receipt.
 - **`ARM_EXTRA_CLIENT` stays out of the row.** Its 2026-11-08 hook wrote a house cell of 0/37 with
   37 HTTP 400 transport errors against the old completions-only refusal — an instrument-gap
   artifact, never a quality score. Do not "restore" it as a fix without a measured receipt.
@@ -1283,6 +1288,16 @@ the node cache holds (the validator warning notes a SHA download writes no refs 
 does not change `model_revision`, `container`, or the launch command; re-running
 `performance_assessment` now exercises the chat adapter and raw completions path and must produce
 non-empty throughput cells with zero transport/HTTP errors.
+
+**Post-repair retest status 2026-12-22 (item `item-e84f773752b5`): pending fresh boot and assessment
+receipts; verdict unmeasured.** The 2026-12-18 serving repair is present in the recipe (`container`
+and `model_revision` unchanged), but no post-repair boot or benchmark receipt exists yet. Support
+authoring cannot lease nodes or boot the arm; it requested the verification boot and added the
+`post_exec` serving smoke above. **Concrete blocker:** the ladder/quality cells (C1/C2/C5/C10 plus
+the house battery) require the production benchmark harness on the repaired boot, which authoring
+cannot run. **Outcome:** no promote or retire recommendation is asserted until those fresh receipts
+land; the 2026-12-12 receipt `run-b8c80d969fae` stays pre-repair historical evidence only. Any future
+number is the dense ~24 B artifact's, never a 2.8 T result.
 
 **Read any future number as the dense ~24 B artifact's, never as a 2.8 T result.** The arm
 registers `tp: 1` because the reference route is the only one constructible on one node; its
