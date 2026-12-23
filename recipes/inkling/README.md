@@ -125,6 +125,31 @@ claim is untested.
 
 ## Declined updates
 
+### Update finding `eec01850f64b` — `Pentium95/Inkling-2-Mini-W4A16-g128-gptq` (declined 2026-12-23)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `Pentium95/Inkling-2-Mini-W4A16-g128-gptq` (observed
+HF API head sha `e1d2e9cc85eab2e02552a3c0f0acb283f310f874`, lastModified `2026-12-23T14:58:48Z`;
+ungated, Apache-2.0). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| runtime / patch | the card says the checkpoint is made for HyperInkling and "needs that patch to load; stock vLLM does not know the expert format" (patched vLLM PRs #69028, #69165 and #70581). The lane's pinned `lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de` image has no HyperInkling/patched-vLLM loader, so repinning would make this SGLang arm unservable. |
+| hardware | the card targets one RTX 3090/3090 Ti only ("no other GPU generation, no multi-GPU"), not the lane's GB10 target. |
+| checkpoint kind | INT4 group-128 asymmetric GPTQ/AWQ-packed routed experts (layers 0-19 and 20-23) for Marlin, not the lane's vendor NVFP4+MXFP8 target; HyperInkling additionally converts attention/LM head/embeddings to INT8 g128 at load time, so weights and serving path differ. |
+| drafter / receipt pairing | the repo bundles its own DSpark `mtp.safetensors` drafter rather than qualifying the lane's `incoai/Inkling-2-Mini-DFlash2@4f9088ea…` DFLASH pairing, and adopting it would orphan the 2026-12-13 boot/measurement receipt (`rcpt-04d307726cb6` / `rcpt-0adcfab4e41f`). |
+| quality | the card reports lower tool-call exact accuracy (0.615 vs 0.710 original). |
+| revision pin | the observed HF API head sha `e1d2e9cc85eab2e02552a3c0f0acb283f310f874` is recorded only on the tombstone as the declined repo's identity, not adopted as a `model_revision`; the live pin remains `c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged and still pins
+`thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195` with container
+`lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de`.
+An archival tombstone at
+[`attic/inkling/zz-declined-pentium95-inkling-2-mini-w4a16-g128-gptq.yaml`](../../attic/inkling/zz-declined-pentium95-inkling-2-mini-w4a16-g128-gptq.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ### Update finding `951cfc1b9bfa` — `wallawalla47/Inkling-2-Mini-Infernix` (declined 2026-12-21)
 
 The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
