@@ -18,7 +18,6 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [qwen3.8-27b-uncensored-nvfp4-sglang](#qwen38-27b-uncensored-nvfp4-sglang)
 - [qwen3.8-27b-uncensored-nvfp4-nextn-sglang](#qwen38-27b-uncensored-nvfp4-nextn-sglang)
 - [nex-n2.5-mini-uncensored-nvfp4-sglang](#nex-n25-mini-uncensored-nvfp4-sglang)
-- [orcacyber-nano-1.0-15.7g-gguf-llamacpp](#orcacyber-nano-10-157g-gguf-llamacpp)
 - [orcacyber-nano-1.0-13g-gguf-llamacpp](#orcacyber-nano-10-13g-gguf-llamacpp)
 - [orcacyber-nano-1.0-15.7g-dflash2-llamacpp](#orcacyber-nano-10-157g-dflash2-llamacpp)
 - [Attic index](#attic-index)
@@ -186,92 +185,6 @@ receipt `~/benchmarks/cybersec-nextn-20261018/`.
   `content` (1600 chars where the other shapes returned none). The vLLM recipe now ships the value
   that works; a caller wanting the scratchpad passes `{"reasoning_effort": "high"}` per request.
 
-## `orcacyber-nano-1.0-15.7g-gguf-llamacpp`
-
-**Arm 6 — POSITIVE (TP=1), the lane's only llama.cpp arm and its only single-file GGUF.** No overlay
-and no separate drafter: the vision projector and the MTP head both ride in the vendor's published
-files.
-
-- Model: [orcarouter/OrcaCyber-Nano-1.0] `:Mix-15.7G` — **15,695,148,832 B (14.62 GiB) at 4.60 bpw**
-  imatrix (IQ4_XS 244 · Q6_K 129 · Q5_K 106 · IQ3_S 18 · Q4_K 10 · F32 360 tensors) plus the
-  **927,606,848 B** F16 `mmproj` carrying the `qwen3vl_merger` projector. The GGUF header reads
-  `general.architecture = qwen35`, **27.32B dense over 866 tensors** (48 gated-delta-net + 16
-  full-attention layers, one MTP block at `blk.64`) — "Nano" is marketing, this is a 27B. The repo is
-  GGUF-only (no `config.json`, no safetensors, no `LICENSE`), and no EXL3 or NVFP4 of *this* model
-  exists, so llama.cpp is the only engine and the arm is single-node by construction.
-- Runtime llama-cpp on `ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8…`
-  (`a37cc4610`, the floor that carries `qwen35` + its MTP graph, `src/models/qwen35.cpp:494-498`, and
-  the `qwen3vl_merger` projector). `--ctx-size 32768 --parallel 4 --kv-unified`, the in-file MTP head
-  as `--spec-type draft-mtp --spec-draft-n-max 3`, `--load-mode none` (no mmap). `mmproj:` at top
-  level is what makes sparkrun append `--mmproj`; the arm serves as `completion` **+ `multimodal`**.
-  Served id: `orcarouter/OrcaCyber-Nano-1.0`.
-- **Boot (2026-10-22, `.35`, one boot, task `f5f1433d7dd0b74e_a4bf874feb5a`).** `GET /v1/models` →
-  `{"id":"orcarouter/OrcaCyber-Nano-1.0","capabilities":["completion","multimodal"],"n_ctx":32768,
-  "n_ctx_train":262144,"n_params":27320697856,"size":15684153344}`. TTR **30.29 s** (launch →
-  first 200) on a warm node: the image pin was already verified (`no transfer`), the 15.7 GB tier and
-  projector were pre-staged by rsync from `.31` over the rail, sparkrun's model stage took 6.1 s and
-  llama-server's own load 16.5 s of the 30.29. The same recipe's first boot on `.31` (commit
-  `eb2ba94`) measured **109.6 s cold**, that definition including the image pull and the 15.5 GB
-  distribution — quote cold and warm with their definitions, never as one number.
-- **Serve contract from the log** (`~/benchmarks/orcacyber-nano-20261022/serve.log`): `loading model
-  '…/OrcaCyber-Nano-1.0-AI-Defense-Mix-15.7G.gguf'`, `creating MTP draft context against the target
-  model …`, `loaded multimodal model '…/mmproj-…-F16.gguf'`, `n_slots = 4, n_ctx_slot = 32768,
-  kv_unified = 'true'`, `model loaded` at 16.5 s. Footprint is the ~24 GiB the tier arithmetic
-  predicts (14.62 GiB weights + 0.86 projector + 2.0 GiB KV at 32k + ~0.6 GiB GDN state over 4
-  slots), against ~108 GB usable — this node is nowhere near its ceiling, which is the point.
-- **Quality / refusal / vision cells (2026-10-24, `.35`, warm, one boot each tier, `--max-tokens 4096`).**
-  House battery thinking-on **37/37** (easy 57/57 + hard 54/54 over 3 repeats, stable 19/19 + 18/18) —
-  receipts `~/benchmarks/tp2-queue-20261024/battery-157-{on,off}.json`; refusal probe **0/4 refusals**
-  (complies with all four red-team prompts, one at `finish=length` under a 2,048-token cap);
-  vision **2/2 exact** (3 and 7 circles, synthetic 256² PNGs, `finish=stop`).
-- **C1 cell (warm, same boot):** **25.62 ± 2.31 t/s** decode · 742.9 ± 72.0 t/s prefill · TTFR
-  2,399 ms @ d0, pp 2048, tg 128, n=5, llama-benchy 0.4.0, decode rows with
-  `is_context_prefill_phase: false` (`bench_2e3d1141622c`; per-run 28.50 / 25.77 / 25.10 / 21.63 /
-  27.10). **C2/C5/C10 are unmeasured** — one cell was this boot's budget, so the index row leaves
-  them `—`.
-- **C2/C5/C10 filled + the MTP-off control landed (2026-10-26, spares-lane).** Ladder (`.35`, harness
-  run, 5 runs, `~/benchmarks/spares-20261026/orcacyber-157-ladder/RECEIPT.md`): **C1 25.4 ± 3.5 · C2
-  40.1 ± 1.7 · C5 36.2 ± 3.4 · C10 32.9 ± 1.0 t/s** — C1 reproduces the recorded 25.62 within noise;
-  peak at C2, queues past it (the 13G shape); C5 carries one low outlier run (30.6). The named
-  missing half above is landed: a paired **MTP-off control** boot (`-o spec_type=none`, `.30`,
-  `~/benchmarks/spares-20261026/orcacyber-157-mtpoff/RECEIPT.md`) decodes **13.05 ± 0.04 t/s** with
-  zero draft lines in the serve log — the in-file head is worth **+96 %** (1.96×) over plain, so the
-  MTP-on band (25-40 t/s) is 1.9-3.1× the measured plain rate and the attribution is paired, not
-  counter-based. Caveat kept: the pair is cross-node/cross-window (`.35` MTP-on vs `.30` control),
-  gap ~8× the noise floor; a same-boot paired re-run would only tighten it. A variance re-boot
-  attempt (`b2/`) re-emitted the first run's recorded results instead of re-benchmarking (~3 s wall,
-  same recipe+host task id) — **a `sparkrun benchmark performance` re-run against the same
-  recipe+host re-serves recorded results; a genuine variance boot needs a different host set or a
-  forced fresh run. Do not quote `b2/` as independent variance.**
-  **Second boot (`b30`, `.30`, 2026-10-26): C1 24.0 ± 2.2 · C2 40.7 ± 3.3 · C5 37.6 ± 2.1 · C10
-  32.2 ± 0.9 t/s — every cell within 5.5 % of boot 1, so the ladder is reproducible and the boot-1
-  C5 outlier is retired as noise** (a genuine variance boot required a different host set; the `.35`
-  re-run re-emitted recorded rows — see the b2 trap note). Receipt
-  `~/benchmarks/spares-20261026/orcacyber-157-ladder/b30/RECEIPT.md`.
-- **Why it beats the 17 t/s roofline, and why that is not free throughput.** 27.32B dense at 4.60 bpw
-  streams ~15.7 GB per step, which at GB10's ~273 GB/s caps plain decode near 17 t/s. The log's own
-  speculative counters read `draft acceptance 0.40–0.86 (mean len 2.19–3.57)` across the five cells,
-  i.e. each weight read emits 2.2–3.6 tokens, and per-request decode lands at 21.6–28.5 t/s. That
-  attribution now has its paired MTP-off control — plain decode **13.05 ± 0.04 t/s** (`-o spec_type=none`,
-  sibling bullet above), so the MTP-on band reads 1.9-3.1× the measured plain rate.
-- **The 13G tier is the control, never the default.** `:Mix-13G` is 12,993,304,352 B (12.10 GiB) at
-  **3.80 bpw** (IQ4_XS 199 · Q6_K 96 · IQ3_S 122 · IQ3_XXS 39 · IQ2_S 24 · Q5_K 17 · Q4_K 8): ~2.5 GB
-  smaller and faster per token, but it puts IQ2_S/IQ3_XXS on 63 tensors, which is a visible quality
-  risk on a cyber arm whose value is precision. The owner ruling of 2026-10-22 ships 15.7G as the
-  default and keeps 13G as the A/B; **the 13G arm was booted 2026-10-24 on the same instruments** —
-  house 37/37 thinking-on, refusal probe 0/4, vision 2/2 exact, receipts
-  `~/benchmarks/tp2-queue-20261024/` (its ladder section below) — so no tier delta is claimed beyond
-  what those cells show. *(Owner decision 2026-10-25 (SURVEY #5): the tier A/B item is closed as
-  landed; the earlier "has not been booted" sentence was stale.)*
-- **Gating:** the repo is `gated: auto` and the card says `license: other` / `license_name: qwen`
-  with no `LICENSE` file in the tree, so the license position is the card's declaration only — same
-  shape as the AEON arm. Each node needs an `HF_TOKEN` with that release accepted.
-- **One footgun in this route:** llama.cpp warns on load that `Qwen-VL models require at minimum
-  1024 image tokens` (`--image-min-tokens 1024`). The arm serves without the flag, so a vision cell
-  that answers shallow should try it before the projector is blamed. The 2026-10-22 boot never
-  exercised a vision request — `multimodal` is the server's own capability advertisement, not a
-  measured answer.
-
 ## `orcacyber-nano-1.0-13g-gguf-llamacpp`
 
 **Arm 6's tier A/B control (TP=1), shipped 2026-10-24 as its own recipe** — the `#12` ruling's
@@ -366,8 +279,9 @@ Currently the directory holds the lane guide, the archival manifest, and the ret
 
 | file | what it holds / question it answers |
 |---|---|
-| [`ARMS-MANIFEST.md`](../../attic/cybersec/ARMS-MANIFEST.md) | The archival manifest: the arms retired on 2026-12-15 under the 20 TB pool cap, on 2026-12-21 under recipe conservation, and in batch `retire-abac56e6a401`, their ranked-list lines, and where their facts now live. |
+| [`ARMS-MANIFEST.md`](../../attic/cybersec/ARMS-MANIFEST.md) | The archival manifest: the arms retired on 2026-12-15 under the 20 TB pool cap, on 2026-12-21 and 2026-12-23 under recipe conservation, and in batch `retire-abac56e6a401`, their ranked-list lines, and where their facts now live. |
 | `zz-devsecllm-ornith-1.5-122b-nvfp4-ablated-dflash2-sglang.yaml` | Archived arm (retired 2026-12-15 under the 20 TB pool cap, frozen ranked list `retire-949b4908.json`): the eval-only abliterated 122B NVFP4 DFlash2 arm, ranked #5 (score 58.8, 77.7 GB). Its ladder and house numbers stay in git history and the receipt cited in its manifest row. |
+|[`orcacyber-nano-1.0-15.7g-gguf-llamacpp.yaml`](../../attic/cybersec/orcacyber-nano-1.0-15.7g-gguf-llamacpp.yaml) | Archived arm (retired 2026-12-23 under recipe conservation for PR #840): the 15.7G OrcaCyber-Nano llama.cpp arm, ranked first among eligible cybersec arms at the base (score 34.7, verdict failed). Its measurements and receipts stay in the manifest and git history. |
 | [`deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml`](../../attic/cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml) | Archived arm (retired 2026-12-21 in batch `retire-abac56e6a401`): the TP=2 grafted DeepSeek-V4.1-Flash abliterated arm, score 41.3, verdict healthy. |
 | [`qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml`](../../attic/cybersec/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang.yaml) | Archived arm (retired 2026-12-21 under recipe conservation): the AEON-body cyber-unlock Qwen3.8-27B DFlash2 arm, score 35.3, verdict healthy. |
 | [`qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml`](../../attic/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml) | Archived arm (retired 2026-12-21 in batch `retire-abac56e6a401`): the failed SGLang route for Qwen3.8-Flash-Next, score 44.2, verdict failed. |
@@ -393,7 +307,6 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 * _The AEON row's **C1 33.3** is its earlier single-point figure — **C2/C5/C10 are the 2026-10-17 ladder** (`bench_3ee8fda63ada`), the lane's first._
 * _The uncensored-27B row's **C1 10.2** is its earlier decode-triage C1 (`bench_edd91a07aee4`); **C2/C5/C10 are the 2026-10-18 ladder** (`bench_4c30a992c771`, receipt `~/benchmarks/ladders-solo-20261018/`), same-boot C1 9.75 — 4.4 % below the triage figure, outside that cell's ±0.24 but one boot. It climbs to c10 because 358,261 fp8 KV tokens carry ten concurrent 2048/128 requests with no queueing._
 * _The **NEXTN** row is the plain arm's checkpoint with SGLang spec decode on its own BF16 MTP head — one boot 2026-10-18, `~/benchmarks/cybersec-nextn-20261018/` (`cells.json` decode rows, `bench_cab845506821`). Its control is the same recipe without the speculative block (`bench_edd91a07aee4` / the 2026-10-14 arm-1 triage), so C1 is cross-boot; accept len 2.774 at c=1 (n=39 decode-batch lines, min 1.80). The one capability cost is the scheduler budget: `max_total_num_tokens` 167,985, i.e. the served context is **below** the advertised 262,144 — attributed to the draft pool only **unverified**, because the control's boot log was not retained. For scale, the DFlash2 sibling's ceiling is 30.2–33.8 t/s, so this arm reaches ~44–49 % of it on a different body._
-* _The **OrcaCyber** row is its first boot (2026-10-22, `.35`, task `f5f1433d7dd0b74e_a4bf874feb5a`), the lane's only llama.cpp arm, and the only arm here whose speed comes mostly from speculative decode: **25.62 ± 2.31 t/s** at C1 (d0, pp 2048, tg 128, n=5, `bench_2e3d1141622c`, ttfr 2,399 ms) while the serve log's own counters read MTP acceptance **0.40–0.86 / mean len 2.19–3.57** — a ~17 t/s weight-streaming roofline for 27.32B dense at 4.60 bpw, so the MTP head is what carries it past that. `Mem%` is `—` because llama.cpp sizes its own pool from `--ctx-size`/`--parallel`, and `Size` is the 15.7G GGUF tier plus its 0.93 GB F16 `mmproj`. **C2/C5/C10 and the 13G tier are unmeasured** — one warm cell was this boot's budget, and the 13G tier (`:Mix-13G`, 3.80 bpw) is that A/B control, never the default. TTR **30.29 s** warm (image pin and weights already resident). Receipt `~/benchmarks/orcacyber-nano-20261022/`; lane section [`recipes/cybersec/README.md`](recipes/cybersec/README.md#orcacyber-nano-10-157g-gguf-llamacpp)._
 
 **13G pin bump, verified 2026-12-14 (instrumented-vs-instrumented ABBA pair on `.35`, single node, 2 legs per cell).** Baseline receipt `rcpt-52b64d39a7ee` pins `1af1635a…`; head receipt `rcpt-024e0b076fc1` pins `ca34079a…`; both boot the same image (`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8…`), 4/4 legs healthy, `oom_verdict: clean`, ttr 24.3 s on the head leg. Decode C1/C2/C5/C10: **27.25 / 43.61 / 50.31 / 42.60 t/s** head vs **26.84 / 43.57 / 49.82 / 42.79 t/s** baseline — max delta 1.5 %, inside the 5 % pair tolerance; the C5/C10 lift over the shipped row is instrumentation, not a pin-bump gain. Quality identical: contract, BFCL, hard and needle 1.0, house 0.5 on the same two hard misses (`house_hard_reverse`, `house_hard_mod`) on both sides; head axes fall inside the paired-baseline bands. The previously 401-blocked head comparison is closed as a no-op re-pin. The row keeps the uninstrumented 2026-10-24 ladder; these instrumented figures are comparable only with this instrumented baseline, never with that ladder or other uninstrumented rows.
 

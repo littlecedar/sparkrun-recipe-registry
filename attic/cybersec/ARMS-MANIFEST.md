@@ -27,3 +27,12 @@ Operator-selected retirement batch `retire-abac56e6a401`; each line is the autho
 
 - `recipes/cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml` → `attic/cybersec/deepseek-v4.1-flash-abliterated-cyber-tp2-tensorfold-sglang.yaml` — 41.3 · 2026-12-16T20:35:02Z · verdict healthy · 0.0 GB · DeepSeek-V4.1-Flash. Retired 2026-12-21 in batch `retire-abac56e6a401`.
 - `recipes/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml` → `attic/cybersec/qwen3.8-flash-next-uncensored-nvfp4-sglang.yaml` — 44.2 · 2026-12-14T10:02:40.182462Z · verdict failed · 0.0 GB · Qwen3.8-Flash-Next. Retired 2026-12-21 in batch `retire-abac56e6a401`.
+
+## Recipe-conservation retirement (2026-12-23)
+
+Ranked list from `tools/retire-select.py --json --now 2026-12-23T18:29:30Z --base c267071004c4`
+(retired under the recipe-conservation gate for PR #840). The selected arm was the highest-ranked
+eligible `recipes/cybersec/` arm at the base: score 34.7, newest evidence 2026-12-16T20:22:11Z,
+verdict failed.
+
+- `recipes/cybersec/orcacyber-nano-1.0-15.7g-gguf-llamacpp.yaml` → `attic/cybersec/orcacyber-nano-1.0-15.7g-gguf-llamacpp.yaml` — 34.7 · 2026-12-16T20:22:11Z · verdict failed · 0.0 GB · OrcaCyber-Nano-1.0. Retired 2026-12-23 under recipe conservation for PR #840. Model `orcarouter/OrcaCyber-Nano-1.0` **retained**: the 13G and DFlash2 sibling arms still ship it.
