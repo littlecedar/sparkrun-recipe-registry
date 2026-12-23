@@ -18,8 +18,8 @@
     "shipped": 7
    },
    "explore": {
-    "attic": 45,
-    "shipped": 20
+    "attic": 47,
+    "shipped": 18
    },
    "glm": {
     "attic": 7,
@@ -75,8 +75,8 @@
    }
   },
   "by_status": {
-   "attic": 204,
-   "shipped": 101
+   "attic": 206,
+   "shipped": 99
   }
  },
  "counts": {
@@ -1678,7 +1678,7 @@
    ]
   },
   {
-   "attic": 2,
+   "attic": 3,
    "family": "nvidia-nemotron-3.5-lightning",
    "quants": [
     "nvfp4"
@@ -1686,8 +1686,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "30B"
    ]
@@ -2291,7 +2291,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "twil",
    "quants": [
     "bf16"
@@ -2299,8 +2299,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/twil-8b-bf16-reasoning-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "8.8B"
    ]
@@ -3241,34 +3241,6 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "nvidia-nemotron-3.5-lightning",
-   "kv_dtype": "fp8",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "30B",
-   "model_revision": "bee7596271d1495f6992ae224aefde4410e816b8",
-   "path": "recipes/explore/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "official",
-    "reasoning",
-    "tools",
-    "fast"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
    "draft_model": "",
    "eval_only": false,
@@ -3406,35 +3378,6 @@
     "reasoning",
     "ternary",
     "gguf"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "twil",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "webAI-Official/TwIL-8B",
-   "model_dtype": "bf16",
-   "model_params": "8.8B",
-   "model_revision": "9563ba7dfb70eeca4a26654b195011cbf818e7d9",
-   "path": "recipes/explore/twil-8b-bf16-reasoning-sglang.yaml",
-   "quant": "bf16",
-   "runtime": "sglang",
-   "served": "webAI-Official/TwIL-8B",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "math",
-    "code",
-    "eval-only",
-    "non-commercial"
    ]
   },
   {
@@ -6993,6 +6936,34 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "nvidia-nemotron-3.5-lightning",
+   "kv_dtype": "fp8",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "30B",
+   "model_revision": "bee7596271d1495f6992ae224aefde4410e816b8",
+   "path": "attic/explore/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "official",
+    "reasoning",
+    "tools",
+    "fast"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374",
    "draft_model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark",
    "eval_only": false,
@@ -7150,6 +7121,35 @@
     "ternary",
     "gguf",
     "tool-calling"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "twil",
+   "kv_dtype": "bf16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "webAI-Official/TwIL-8B",
+   "model_dtype": "bf16",
+   "model_params": "8.8B",
+   "model_revision": "9563ba7dfb70eeca4a26654b195011cbf818e7d9",
+   "path": "attic/explore/twil-8b-bf16-reasoning-sglang.yaml",
+   "quant": "bf16",
+   "runtime": "sglang",
+   "served": "webAI-Official/TwIL-8B",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "reasoning",
+    "math",
+    "code",
+    "eval-only",
+    "non-commercial"
    ]
   },
   {
@@ -10499,6 +10499,6 @@
    ]
   }
  ],
- "source_commit": "07035ccd2f149a794e877b923922309679b7e01b",
+ "source_commit": "f7de818b620ed60ba49336c146b26d9578b18770",
  "version": 1
 }

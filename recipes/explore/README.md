@@ -6,13 +6,10 @@ size**; ties break on the owner's 2026-10-11 weighting — **node count (lower) 
 speed (higher) → memory (lower)**. Every measured arm in this lane is 1 node, so node count tied.
 
 The lane ships measured selection arms including the best 262k aggregate at c10, the
-fastest/smallest GGUF arm, the Nemotron-3.5-Lightning 30B-A3B NVFP4 arm booted 2026-10-21 (highest
-C1 of any single-node chat arm here), and the Spark-X2.6 pair (FP8 fast tier + bf16 accuracy
-control, booted 2026-10-22) — plus one authored, eval-only arm
-(`twil-8b-bf16-reasoning-sglang`, authored 2026-11-16, booted 2026-12-01 on
-`v1.0.0-cu130`) and the **2026-11-20 probe** — `zz-edge0-145b-nvfp4-latentmoe-strata`
-(booted 2026-11-22 on `.35`), still unmeasured beyond one cell — plus the
-other **ten** measured arms from the 2026-10-14…18 expansions are
+fastest/smallest GGUF arm, and the Spark-X2.6 pair (FP8 fast tier + bf16 accuracy
+control, booted 2026-10-22) — plus the **2026-11-20 probe** —
+`zz-edge0-145b-nvfp4-latentmoe-strata` (booted 2026-11-22 on `.35`), still unmeasured
+beyond one cell. The other **ten** measured arms from the 2026-10-14…18 expansions are
 archived with their receipts in [`attic/explore/`](../../attic/explore/) (manifest:
 [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md)). The three Ripple-65B Preview cells were
 measured 2026-11-20 (one boot each, `rc=0`, §[Ripple-65B Preview](#ripple-65b-preview-2026-11-08-trial)); the
@@ -25,7 +22,12 @@ The `zz-sensenova-loop-9b-bf16-thinking-ref-vllm` reference-route probe (boot-ve
 were retired to [`attic/explore/`](../../attic/explore/) as the #1- and #2-ranked conservation
 retirements for the two `recipes/mistral/` NemoChonk Nano arms (manifest:
 [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md); MiMo's archived lane-local mods move with
-it).
+it). On the same date the **Twil-8B eval-only SGLang arm** (`twil-8b-bf16-reasoning-sglang`,
+authored 2026-11-16, booted 2026-12-01 on `v1.0.0-cu130`) and the **Nemotron-3.5-Lightning 30B-A3B
+NVFP4 arm** (booted 2026-10-21; highest single-node C1 in this lane) were retired to
+[`attic/explore/`](../../attic/explore/) as the #1- and #2-ranked conservation retirements for the
+two `recipes/muse/` Muse-Glimmer 1.5 arms (manifest:
+[`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md)).
 The 17-row decision table with one
 receipt path per arm is [§Selection](#selection-2026-10-19); per-arm measured histories, serving traps
 and the full candidate research live in [`attic/explore/AGENTS.md`](../../attic/explore/AGENTS.md) and
@@ -62,7 +64,7 @@ under `attic/hy/`.
 - [flint-40b-a2.5b-ud-q3k-xl-llamacpp](#flint-40b-a25b-ud-q3k-xl-llamacpp)
 - [mellum2.1-12b-a2.5b-q4km-thinking-llamacpp](#mellum21-12b-a25b-q4km-thinking-llamacpp)
 - [zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mtp](#zz-mellum21-12b-a25b-q4km-thinking-llamacpp-mtp)
-- [nemotron-3.5-lightning-30b-a3b-nvfp4-vllm](#nemotron-35-lightning-30b-a3b-nvfp4-vllm)
+- [nemotron-3.5-lightning-30b-a3b-nvfp4-vllm — retired 2026-12-22](#nemotron-35-lightning-30b-a3b-nvfp4-vllm)
 - [Kolibri-1 1M constant-state (eval-only, not a recipe)](#kolibri-1-1m-constant-state-eval-only-not-a-recipe)
 - [spark-x2.6-4b-bf16-sglang](#spark-x26-4b-bf16-sglang)
 - [ternary-bonsai-2-9b-q2_0-llamacpp](#ternary-bonsai-2-9b-q2_0-llamacpp)
@@ -76,7 +78,7 @@ under `attic/hy/`.
 - [Ripple-65B Preview (2026-11-08 trial)](#ripple-65b-preview-2026-11-08-trial)
 - [zz-ripple-65b-preview-nvfp4-tp1-vllm — retired 2026-12-22](#zz-ripple-65b-preview-nvfp4-tp1-vllm--retired-2026-12-22)
 - [zz-edge0-145b-nvfp4-latentmoe-strata](#zz-edge0-145b-nvfp4-latentmoe-strata)
-- [twil-8b-bf16-reasoning-sglang](#twil-8b-bf16-reasoning-sglang)
+- [twil-8b-bf16-reasoning-sglang — retired 2026-12-22](#twil-8b-bf16-reasoning-sglang)
 - [muse-glimmer-30b-q4km-thinking-tools-llamacpp](#muse-glimmer-30b-q4km-thinking-tools-llamacpp)
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
 - [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](#nemotron-35-super-vl-120b-a12b-nvfp4-vllm)
@@ -153,7 +155,7 @@ one is set.
 | `kolibri-1-nvfp4-experts-vllm` | 52.37 ± 0.05 | 52.00 / 91.58 / 95.03 / 105.58 | KV 4,618,726 tok = 17.6×; cap 4 | 37/37 · — · — · — · — · — | 42.6 GiB · util 0.78 | `~/benchmarks/kolibri-quants-20261018/iskye/` (`c2c5c10-ladder.json`, `triage.json`, `battery-4096.json`) | **retire** — APEX-24bpw wins speed+size at equal house accuracy |
 | `kolibri-1-mxfp4-mxwave-vllm` | 51.60 ± 0.16 | 51.41 / 92.64 / 96.28 / 108.20 | KV 4,791,929 tok = 18.3×; cap 4 | 37/37 but **strict KL fail** (0.0551 > 0.030) · — · — · — · — · — | 40.93 GiB · util 0.78 | `~/benchmarks/kolibri-quants-20261018/kirill/` (`perf-ladder.json`, `decode-triage.json`, `quality-battery.json`) | **retire** — fails its own quality screen |
 | `poolside-laguna-xs-2.1-nvfp4-dflash-vllm` | 55.3 ± 2.4 | 55.3 / 83.1 / 133.7 / **141.3** (still rising at c10) | KV 1,464,371 tok = **5.59×** at 262,144 (ladder boot; 1,403,263 on the 2026-10-14 boot); `max_num_seqs: 8` | 35/37 · 2/3 @32k, 2/3 @131k, **3/3 @262k** · 66.0% · 90.5% · 60.1% · **97** | 21.6 GB + 0.92 GB draft · util 0.55 → ~95 GB headroom | `~/benchmarks/explore-laguna-xs-20261017/perf-ladder.json`, `launch.log`, `house.json`, `needle-*.json`, `bfcl.json`, `teb.json` | **KEEP — best 262k aggregate at c10** |
-| `nemotron-3.5-lightning-30b-a3b-nvfp4-vllm` | **63.27 ± 0.65** | 63.27 / 90.81 / 122.27 / **144.15** (still rising at c10) | KV 10,703,667 tok = **326.65×** at 32,768; no `max_num_seqs` clamp | **37/37 @2048** · — · — · — · — · — | **20.1 GiB** · util 0.85 (= 0.8263 effective under CUDA-graph profiling) | `~/benchmarks/reasoning-candidates-20261021/` (`house-2048.json`, `ladder.json`, `serve.log`) | **KEEP — fastest single-node C1 at the smallest weight footprint** |
+| `nemotron-3.5-lightning-30b-a3b-nvfp4-vllm` | **63.27 ± 0.65** | 63.27 / 90.81 / 122.27 / **144.15** (still rising at c10) | KV 10,703,667 tok = **326.65×** at 32,768; no `max_num_seqs` clamp | **37/37 @2048** · — · — · — · — · — | **20.1 GiB** · util 0.85 (= 0.8263 effective under CUDA-graph profiling) | `~/benchmarks/reasoning-candidates-20261021/` (`house-2048.json`, `ladder.json`, `serve.log`) | **retired 2026-12-22 — was KEEP (fastest single-node C1 at the smallest weight footprint); ranked conservation retirement** |
 | `poolside-laguna-s-2.1-nvfp4-dflash-vllm` | 20.26 ± 0.87 | 20.26 / 29.26 / 38.96 / 53.80 | KV 106,010 tok = **1.078×** at 98,304; `max_num_seqs: 32` | 33/37 · 3/3 @32k, 3/3 @98,304 · — · — · — | 95.61 GiB resident · util 0.85 | `~/benchmarks/sweep2-20261018/laguna-s-ladder.json`, `laguna-s-suite/summary.md` | **retire** — dominated by XS on every axis |
 | `humanizer-12b-vllm` | 7.6 | — (chat endpoint 400s: the checkpoint defines **no chat template at all**, so vLLM refuses the chat route — not an engine fault; no chat route ⇒ no ladder) | KV 370,597 tok = 45.2× at 8,192 | — · — · — · — · — · — (off-brief; 0 fact losses / 40 rewrites) | 23.9 GB weights / **88 GB repo on disk** · util 0.85 | `~/benchmarks/humanizer-20261014/results.json`, `SUMMARY.md` | **retire** — off-brief, unscoreable on the axes |
 | `mellum2.1-12b-a2.5b-bf16-thinking-vllm` | 42.3 ± 0.1 | 42.3 / 67.2 / 99.9 / 135.6 | util 0.55 (66.6 GiB budget); 131,072; KV grant not captured | 36/37 · — · — · — · — · — | 24.3 GB · util 0.55 | `~/benchmarks/mellum-20261015/perf-ladder.json`, `house.json` | **retire** — dominated by its own Q4_K_M sibling |
@@ -697,9 +699,13 @@ the push: a newly created package starts private and needs its visibility flippe
   `src/models/mellum.cpp`, `common/speculative.cpp` or `ggml-cuda`, or when a new published
   `littlecedar-llamacpp` `upstream-<ref>-<date>` digest supersedes `b80ec40-20261210`.
 
-## [nemotron-3.5-lightning-30b-a3b-nvfp4-vllm](nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml)
+## [nemotron-3.5-lightning-30b-a3b-nvfp4-vllm](../../attic/explore/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml)
 
-vLLM · **1 node (TP=1)** · **kept 2026-10-21 — fastest C1 of any single-node chat arm here**.
+vLLM · **1 node (TP=1)** · **kept 2026-10-21 — fastest C1 of any single-node chat arm here; retired
+2026-12-22** to
+[`attic/explore/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml`](../../attic/explore/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml)
+as the #2-ranked conservation retirement at base `62b34484` (score 43.5) for the two `recipes/muse/`
+Muse-Glimmer 1.5 arms. The recipe is frozen provenance; the measurements below remain its record.
 
 *Engine: the shipped `ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1…` (vLLM
 0.32.0rc1.dev301+g1ac942555). No new image, no fork.*
@@ -1712,7 +1718,12 @@ sibling. Gating is `auto` with no personal fields.
 The card's 2.9x loop scaling, MTP/DSpark spec decode and 15 GiB multimodal at 256K are vendor claims.
 First boot gate: the mod gate plus one chat completion, on a node clear of the protected serve.
 
-## twil-8b-bf16-reasoning-sglang
+## [twil-8b-bf16-reasoning-sglang](../../attic/explore/twil-8b-bf16-reasoning-sglang.yaml)
+
+**Retired 2026-12-22** to
+[`attic/explore/twil-8b-bf16-reasoning-sglang.yaml`](../../attic/explore/twil-8b-bf16-reasoning-sglang.yaml)
+as the #1-ranked conservation retirement at base `62b34484` (score 43.6) for the two `recipes/muse/`
+Muse-Glimmer 1.5 arms. It was eval-only and never measured; the record below is frozen provenance.
 
 **Authored 2026-11-16, booted 2026-12-01 on `v1.0.0-cu130`, and the lane's second eval-only arm.** `webAI-Official/TwIL-8B`
 is an 8.79B dense **Granite-4.2** derivative (`base_model: ibm-granite/granite-4.2-8b`, 40 layers,
@@ -1919,11 +1930,12 @@ receipt `run-fd509c81bcb8` (source item `item-99b0aca74d73`). The recipe was nev
 
 Everything that is not a shipped recipe lives in [`attic/explore/`](../../attic/explore/) — lane working
 state, measured histories, selection receipts, serving traps, the candidate research, and the
-archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe, 4 retired probes
+archived recipes (4 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe, 4 retired probes
 2026-11-19, 4 retired 2026-11-20, 1 retired 2026-12-17, and the 2026-12-22 retirements: 2 probes
 (`zz-sensenova-loop-9b-bf16-thinking-ref-vllm` and `zz-ripple-65b-preview-nvfp4-tp1-vllm`), the
-two ranked conservation arms `kolibri-1-apex-24bpw-llamacpp` and
-`mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm`, MiMo's diagnosis + lane-local mods, and
+four ranked conservation arms `kolibri-1-apex-24bpw-llamacpp`,
+`mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm`, `twil-8b-bf16-reasoning-sglang`, and
+`nemotron-3.5-lightning-30b-a3b-nvfp4-vllm`, MiMo's diagnosis + lane-local mods, and
 `zz-sage-a1.5-35b-a3b-q4km-llamacpp`).
 
 
@@ -1974,6 +1986,8 @@ two ranked conservation arms `kolibri-1-apex-24bpw-llamacpp` and
 | [`zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml`](../../attic/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml) | Retired 2026-12-22 — boot-verified reference route only (receipt `head:~/benchmarks/tp2-completion-20261120/sensenova-loop-9b/`), no serving measurement path; llama.cpp registers no `sensenova_loop`, vLLM PR #64832 and SGLang PR #47281 were unmerged. |
 | [`zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml`](../../attic/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml) | Retired 2026-12-22 — **promotion fails the lane C10 bar (85.2 < 116.27)**; 2026-11-20 ten-slot ladder C1 **72.1** / C2 **99.9** / C5 **100.2** / C10 **85.2** t/s (prefill 1971.2 / 1861.0 / 1748.1 / 1674.6), house **36/37** (EASY 19/19, HARD 17/18). The one miss `hard/trick-1` is a deterministic model reasoning loop, not a serve defect: **4/4** empty replies across 2026-11-20 and 2026-11-22 (3/3 in 108/111; 200 `finish_reason=length`, `content=""` with 16,063 chars of `reasoning_content` at 4096 tokens). The recipe shipped `parallel: 4` while the measured ten-slot ladder ran `-o parallel=10`, so the checked-in geometry was never the measured one. Receipts `head:~/benchmarks/tp2-completion-20261120/sage-a1.5-35b/` and `head:~/benchmarks/sage-20261122/run.md`. Retired sibling: [`attic/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml`](../../attic/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml). |
 | [`zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml`](../../attic/explore/zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml) | Retired 2026-12-22 — measured-rejected: ladder **4.0 / 7.7 / 17.2 / 25.3 t/s** at c1/c2/c5/c10, house **36/37** @4096 (miss `hard-arith-1`), TEB 100 (15/15, 0 partial), KV **796,898 tok = 1.52×** at 524,288, util 0.78. Hard tier (n=200) unmeasured (GSM8K/ARC 90–120 s/case, 6–7 h/arm, partial attempts stopped after 100 min) and needle 0/3 at 524,288 confounded (64-token default budget at depths 10/50; earlyoom SIGTERM at depth 100 under util 0.90). Receipts `head:~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-vllm/`, `head:~/benchmarks/tp2-completion-20261120/ripple-nvfp4-tp1/`, `head:~/benchmarks/tp2-depth-20261120/ripple-nvfp4-tp1/`. |
+| [`twil-8b-bf16-reasoning-sglang.yaml`](../../attic/explore/twil-8b-bf16-reasoning-sglang.yaml) | Retired 2026-12-22 — **#1 ranked conservation retirement** at base `62b34484` (score 43.6) for the two `recipes/muse/` Muse-Glimmer 1.5 arms; eval-only Granite-4.2-8B-derivative SGLang arm, authored 2026-11-16 and booted 2026-12-01 on `v1.0.0-cu130` (chat PASS), never measured for throughput or quality. |
+| [`nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml`](../../attic/explore/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml) | Retired 2026-12-22 — **#2 ranked conservation retirement** at base `62b34484` (score 43.5) for the two `recipes/muse/` Muse-Glimmer 1.5 arms; was KEEP 2026-10-21. C1 **63.27 ± 0.65**, ladder 63.27 / 90.81 / 122.27 / 144.15 t/s at c1/2/5/10, house **37/37** @2048, 20.10 GiB weights, 32,768-token window; receipts `~/benchmarks/reasoning-candidates-20261021/`, `~/benchmarks/tp12-20261103/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm/`. |
 
 
 ---
@@ -1987,12 +2001,14 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
   at d0 pp2048/tg128. House **37/37** — the first pass at `--max-tokens 1024` read 36/37 because the greedy `big-1`
   answer was truncated mid-number; at 2048 the same request answers `1111111110` after 1,018 reasoning tokens. Budget
   ≥1536 completion tokens for any thinking arm on this instrument. Tool calling passes
-  (`get_weather` with populated arguments). Receipt `~/benchmarks/reasoning-candidates-20261021/`; lane section
+  (`get_weather` with populated arguments). Receipt `~/benchmarks/reasoning-candidates-20261021/`; retired
+  2026-12-22 to `attic/explore/nemotron-3.5-lightning-30b-a3b-nvfp4-vllm.yaml` as a ranked conservation
+  retirement; lane section
   [`recipes/explore/README.md`](recipes/explore/README.md#nemotron-35-lightning-30b-a3b-nvfp4-vllm)._
 * _The two llama.cpp rows render no util, so their Mem% is `—`: llama.cpp sizes its own pool from `--ctx-size`/`--parallel`. **The Mellum row's bfcl cell is the 4096-budget leg** (`--bfcl-max-tokens 4096`, `~/benchmarks/mellum-gguf-tools4096-20261017/`): at the pre-`ecddfd4` 512 default the same arm scored 73.5 %, with 179 of the two parallel categories' 400 questions cut to no call at all; at 4096 only six are cut and the residual loss there is multi-call shape, not budget._
 * _The **Muse-Glimmer** row is the author org's own GGUF (`meta-models/Muse-Glimmer-30B-GGUF`, Q4_K_M 16.76 GB) booted 2026-11-20 on `.30` (`head:~/benchmarks/tp2-completion-20261120/muse-glimmer-30b/`): ten slots, ladder @ d0 pp2048 tg128 n=5, and one ATEM tool round trip; quality was not re-scored, because the lane already rejected this checkpoint on 2026-10-21. Shipped 2026-11-22 (owner, ViBoard thread t26) with the checkpoint's Apache-2.0 grant plus its separate `USAGE_POLICY.md` obligations carried, not waived — the `#88` decision._
 * _The **APEX-24bpw** row is one boot, decode rows only (`is_context_prefill_phase: false`): ladder `bench_d165fa4b0bea` + triage `bench_a0ecb791dfe6` in `~/benchmarks/kolibri-gguf-20261018/`, whose same-boot C1s are 63.83 / 63.24. Retired 2026-12-22 to `attic/explore/kolibri-1-apex-24bpw-llamacpp.yaml` as a ranked conservation retirement._
-* _**2026-10-19 selection:** five measured chat arms remain — accuracy leader (ling), smallest 262k with measured headroom (APEX-24bpw; retired 2026-12-22), best 262k aggregate at c10 (Laguna-XS), fastest/smallest GGUF (Mellum Q4_K_M), and the 2026-10-21 Lightning boot (fastest single-node C1 in the lane at 20.1 GiB). Ten measured arms were retired to [`attic/explore/`](../../attic/explore/) with one receipt per arm in [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md); the media-gen, TTS and text-rewriter arms moved to the [Media](../media/README.md) lane on 2026-10-22; the lane's full 17-row decision table is in [`recipes/explore/README.md`](README.md#selection-2026-10-19)._
+* _**2026-10-19 selection:** five measured chat arms were selected — accuracy leader (ling; now in [`recipes/ling/`](../ling/)), smallest 262k with measured headroom (APEX-24bpw; retired 2026-12-22), best 262k aggregate at c10 (Laguna-XS), fastest/smallest GGUF (Mellum Q4_K_M), and the 2026-10-21 Lightning boot (fastest single-node C1 in the lane at 20.1 GiB; retired 2026-12-22). Ten measured arms were retired to [`attic/explore/`](../../attic/explore/) with one receipt per arm in [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md); the media-gen, TTS and text-rewriter arms moved to the [Media](../media/README.md) lane on 2026-10-22; the lane's full 17-row decision table is in [`recipes/explore/README.md`](README.md#selection-2026-10-19)._
 * _A **Kolibri-1 1M constant-state** arm was measured 2026-10-18 (`~/benchmarks/kolibri-state-20261018/`) and gets **no row**: it is not a recipe. That release is PolyForm-Noncommercial-1.0.0, so the arm was eval-only — nothing entered `recipes/` or `mods/`. Result: a 999,155-token needle passes in 829.7 s with GPU KV at 0.2 % of a 10.63 M-token pool (the plugin patches FlashInfer fp8 KV on SM121 cleanly), but the real per-request cost is a **10.44 GiB host archive per 1M request** — ~54× the release's billed 0.208 GB — so concurrency at 1M is 1._
 * _The **Ternary-Bonsai** row is a gate-passing alternative, not the selected arm (Mellum2.1 keeps the SELECTED row): the easy-traffic bar (C1 ≥ 69.28 / C10 ≥ 116.27 / house ≥ 36/37) cleared on a quiet node — C1 **75.51 ± 1.38** / C10 **129.79 ± 0.90**, house 36/37 @4096 thinking-on — at **2.38 GiB** resident, ~1/5 of Mellum's footprint. A bare `-H` launch dies in sparkrun's GGUF quant matcher; launch against `--cluster WOPR`. Vision round-trips on an http-URL image (base64 data-URIs fail in this build). Receipts `head:~/benchmarks/tplt4-20261024/bonsai/`; lane section [`recipes/explore/README.md`](recipes/explore/README.md#ternary-bonsai-2-9b-q2_0-llamacpp)._
 * _The **Laguna-M.1** row is the family's **two-node ceiling reference** (2026-10-20 test pair, `bench_6ca06d393d60`, 129.75 GiB staged, 259.51 GiB distributed): C1 **12.85 ± 0.08** → C10 **34.64 ± 0.06** t/s, flattening past c5; house 37/37, needle 3/3 at 262,144, tools 60.5 % (the whole loss is `parallel`/`parallel_multiple` emitting one call per response). The recipe's `container:` was bumped to `vllm-openai:v0.32.0` on 2026-10-22 for a CVE and has **not** been re-booted on it — every cell here is the `v0.29.0` boot. Receipt `~/benchmarks/laguna-m1-20261020/`; lane section [`recipes/explore/README.md`](recipes/explore/README.md#poolside-laguna-m1-nvfp4-vllm-tp2)._

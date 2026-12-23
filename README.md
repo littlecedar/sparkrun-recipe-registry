@@ -252,7 +252,6 @@ Lane doc: [`recipes/explore/README.md`](recipes/explore/README.md).
 |:----------------------------------------------|:------|------------:|-------:|-------:|--------:|---------------------:|------:|---------------------:|---:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | poolside-laguna-xs-2.1-nvfp4-dflash-vllm      | ✨🚀🧠🔧   |        55.3 |   83.1 |  133.7 |   141.3 | 21.6GB + 0.9GB draft |   55% | /v1/chat/completions |  1 | [Model][poolside/Laguna-XS-2.1-NVFP4] [Draft][poolside/Laguna-XS-2.1-DFlash]                                                                                                                                                                                             |
 | poolside-laguna-m1-nvfp4-vllm-tp2            | ✨🧠🔧   |       12.85 |  21.85 |  34.15 |   34.64 |              139.3GB |   85% | /v1/chat/completions |  2 | [Model][poolside/Laguna-M.1-NVFP4] |
-| nemotron-3.5-lightning-30b-a3b-nvfp4-vllm      | ✨🚀🧠🔧   |       63.27 |   90.8 |  122.3 |   144.2 |               20.1GB |   85% | /v1/chat/completions |  1 | [Model][nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4] |
 | flint-40b-a2.5b-ud-q3k-xl-llamacpp | 🚀🧠🦾🔧 | 73.0 | 119.5 | 173.2 | 133.7 | 18.5GB | — | /v1/chat/completions | 1 | [Model][unsloth/flint-GGUF] |
 | mellum2.1-12b-a2.5b-q4km-thinking-llamacpp    | ✨🚀🧠🔧   |       110.5 |  154.3 |  208.3 |   186.0 |               8.07GB |     — | /v1/chat/completions |  1 | [Model][JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF] |
 | muse-glimmer-30b-q4km-thinking-tools-llamacpp | ✨🐢🧠🔧 | 12.5 | 24.6 | 29.4 | 61.3 | 16.76GB | — | /v1/chat/completions | 1 | [Model][meta-models/Muse-Glimmer-30B-GGUF] |
@@ -260,13 +259,12 @@ Lane doc: [`recipes/explore/README.md`](recipes/explore/README.md).
 | spark-x2.6-4b-bf16-sglang                     | 🧠🦾🔧   |       20.38 |  46.38 |  99.27 |  156.20 |                8.22GB |   85% | /v1/chat/completions |  1 | [Model][XHToken/Spark-X2.6-4B] |
 | ripple-65b-preview-nvfp4-tp1-dflash2-vllm | ✨🐢🧠🦾🔧 | 9.9 | 16.5 | 24.2 | 34.5 | 57.2GB + 8.07GB draft | 75% | /v1/chat/completions | 1 | [Model][ricursiveAI/Ripple-65B-Preview-NVFP4] [Draft][ricursiveAI/Ripple-65B-Preview-DFlash2] |
 | ernie-5.5-flash-base-tp4-flashinfer-sparse-sglang | ✨📜 | — | — | — | — | 268.65GB | 78% | /v1/completions | 4 | [Model][baidu/ERNIE-5.5-Flash-Base] |
-| twil-8b-bf16-reasoning-sglang                 | 🧠📜    |           — |      — |      — |       — |               17.6GB |     — | /v1/chat/completions |  1 | [Model][webAI-Official/TwIL-8B] |
 | minicpm5-15b-a2.5b-bf16-longctx-tools-vllm | 🐢🚚🔧 | 38.23 | 56.04 | 82.30 | 110.50 | 15B-A2.5B bf16 · 524k ctx | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) |
 | minicpm5-15b-a2.5b-bf16-longctx-tools-vllm | 🐢🚚🔧 | 37.82 | 55.96 | 82.14 | 109.60 | 15B-A2.5B bf16 · 524k ctx | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) |
 | minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm | 🚚🔧 | — | — | — | — | 15B-A2.5B nvfp4 · 524k ctx | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/Xylolabs/MiniCPM5-15B-A2.5B-NVFP4) |
 
 * _Mellum2.1 is the selected single-node easy-traffic arm; Flint passed the same gate and is the alternative, not the selection._
-* _ERNIE is `other`-licensed (non-commercial, or commercial below US$50M revenue); TwIL is authored and never booted, and is eval-only._
+* _ERNIE is `other`-licensed (non-commercial, or commercial below US$50M revenue)._
 * _`minicpm5-15b-a2.5b-bf16-longctx-tools-vllm` (revision `7fb38b9e…`) stays as the explicit BF16 quality control beside the NVFP4 arm._
 
 ## Liquid AI
@@ -394,7 +392,6 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [poolside/Laguna-XS-2.1-NVFP4]: https://huggingface.co/poolside/Laguna-XS-2.1-NVFP4
 [poolside/Laguna-XS-2.1-DFlash]: https://huggingface.co/poolside/Laguna-XS-2.1-DFlash
 [Qwen/Qwen-Image-2.1-Turbo]: https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo
-[nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4]: https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4
 [Lightricks/LTX-2.5]: https://huggingface.co/Lightricks/LTX-2.5
 [unsloth/flint-GGUF]: https://huggingface.co/unsloth/flint-GGUF
 [JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF]: https://huggingface.co/JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF
@@ -417,7 +414,6 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [ricursiveAI/Ripple-65B-Preview-NVFP4]: https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4
 [ricursiveAI/Ripple-65B-Preview-DFlash2]: https://huggingface.co/ricursiveAI/Ripple-65B-Preview-DFlash2
 [XHToken/Spark-X2.6-4B]: https://huggingface.co/XHToken/Spark-X2.6-4B
-[webAI-Official/TwIL-8B]: https://huggingface.co/webAI-Official/TwIL-8B
 [Viggle/Viggle-Remake]: https://huggingface.co/Viggle/Viggle-Remake
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [harness-hub/Inkling-2-Mini-pi-adapted]: https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted

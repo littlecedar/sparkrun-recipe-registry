@@ -18,7 +18,7 @@
 # needing a commercially usable text arm must swap the checkpoint; the serving
 # path here is checkpoint-agnostic.
 #
-# Precedent for the class in this lane: `twil-8b-bf16-reasoning-sglang.yaml`.
+# Precedent for the class in the archived lane: `attic/explore/twil-8b-bf16-reasoning-sglang.yaml`.
 # ===========================================================================
 recipe_version: "2"
 model: IteraCompute/flung-8b-MXFP4
