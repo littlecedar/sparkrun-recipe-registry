@@ -54,7 +54,6 @@ _REPO_RE = re.compile(
 )
 _GLP_LABEL_RE = re.compile(r"(?i)\bglp[-_\s]?(?:l)?(\d+)\b")
 _GLP_VERSION_RE = re.compile(r"(?i)\bglp[-_\s]?v(\d+(?:\.\d+)?)\b")
-_CHECKPOINT_TOKEN_RE = re.compile(r"(?<![a-z0-9])[a-z0-9_]+[-_.](\d{4})(?![a-z0-9])")
 _ENV_VALUE_RE = re.compile(r"(?m)^[ \t]*([A-Z][A-Z0-9_]*):[ \t]*['\"]?([^'\"\s#]+)")
 _DIST_ENTRY_RE = re.compile(
     r"(?m)^[ \t]*-[ \t]*name:[ \t]*['\"]?([^'\"\s#]+)"
@@ -99,11 +98,24 @@ def checkpoint_token(value: Any) -> str:
 
 def checkpoints_in_text(value: Any) -> frozenset[str]:
     """Checkpoint tokens from model-like words in prose (``...-1214``)."""
-    return frozenset(
-        match.group(1)
-        for match in _CHECKPOINT_TOKEN_RE.finditer(str(value or "").lower())
-        if not match.group(1).startswith("20")
-    )
+    text = str(value or "").lower()
+    found: set[str] = set()
+    for raw in text.split():
+        token = raw.strip(".,;:()[]{}'\"")
+        for part in token.split("/"):
+            for index, char in enumerate(part):
+                if char not in "-_.":
+                    continue
+                chunk = part[index + 1 : index + 5]
+                if len(chunk) != 4 or not chunk.isdigit():
+                    continue
+                if chunk.startswith("20"):
+                    continue
+                if index + 5 < len(part) and part[index + 5].isalnum():
+                    continue
+                if index > 0 and (part[index - 1].isalnum() or part[index - 1] == "_"):
+                    found.add(chunk)
+    return frozenset(found)
 
 
 def glp_label_in_text(value: Any) -> str:

@@ -114,6 +114,23 @@ def download_key(model_repo: str, model_revision: str) -> str:
     return f"download:{repo}@{revision}"
 
 
+def _dockerfile_content_hashes(repo_dir: Path) -> dict[str, str]:
+    """Hashes of checkout Dockerfiles keyed by repo-relative posix path."""
+    root = Path(repo_dir).resolve()
+    hashes: dict[str, str] = {}
+    for candidate in root.glob("**/Dockerfile*"):
+        try:
+            if not candidate.is_file():
+                continue
+            if not candidate.resolve().is_relative_to(root):
+                continue
+            relative = candidate.relative_to(root).as_posix()
+            hashes[relative] = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        except OSError:
+            continue
+    return hashes
+
+
 def build_requirement_identity(
     requirement: Mapping[str, Any] | str, *, repo_dir: Path | None = None
 ) -> dict[str, Any]:
@@ -159,13 +176,9 @@ def build_requirement_identity(
     if isinstance(requirement, Mapping):
         dockerfile_sha256 = str(requirement.get("dockerfile_sha256") or "").strip()
     if not dockerfile_sha256 and repo_dir is not None and dockerfile:
-        root = Path(repo_dir).resolve()
-        path = (root / dockerfile).resolve()
-        try:
-            if path.is_relative_to(root) and path.is_file():
-                dockerfile_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError:
-            dockerfile_sha256 = ""
+        dockerfile_sha256 = _dockerfile_content_hashes(repo_dir).get(
+            dockerfile.replace("\\", "/"), ""
+        )
     digest = (
         hashlib.sha256(f"{canonical}\n{dockerfile_sha256}".encode("utf-8")).hexdigest()
         if dockerfile_sha256
