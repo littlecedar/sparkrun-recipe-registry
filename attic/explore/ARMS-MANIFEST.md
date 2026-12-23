@@ -203,3 +203,18 @@ two `recipes/mistral/` NemoChonk Nano recipes. They are the #1 and #2 eligible a
 ## Operator drain for retired zz probes (2026-12-22)
 
 - `recipes/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml` — boot-verified 2026-11-20 on `.30` on the reference transformers route (receipt `head:~/benchmarks/tp2-completion-20261120/sensenova-loop-9b/`), one chat completion; no serving measurement path (one request at a time, no batching, no paged KV). llama.cpp registers no `sensenova_loop`, vLLM PR #64832 and SGLang PR #47281 were unmerged. Retired 2026-12-22 to `attic/explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml`; model `sensenova/SenseNova-Loop-9B` retained in the archive for provenance.
+
+## Ranked retirement for the Sage Q4_K_M arm (2026-12-22)
+
+Promotion assessment for `recipes/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml` — **retire, do not
+promote**. The 2026-11-20 ten-slot ladder (receipt
+`head:~/benchmarks/tp2-completion-20261120/sage-a1.5-35b/`) measured C1 72.1 / C2 99.9 / C5 100.2 /
+C10 85.2 t/s at prefill 1971.2 / 1861.0 / 1748.1 / 1674.6, house **36/37** (EASY 19/19, HARD 17/18);
+C10 85.2 misses the lane bar 116.27. The single miss `hard/trick-1` is a deterministic model reasoning
+loop, not a serve defect — **4/4** empty replies across 2026-11-20 and 2026-11-22 (3/3 in 108/111
+requests, receipt `head:~/benchmarks/sage-20261122/run.md`; 200 `finish_reason=length`, `content=""`,
+16,063 chars of `reasoning_content` at 4096 tokens). The checked-in recipe shipped `parallel: 4` while
+the measured ten-slot ladder booted `-o parallel=10`, so it never carried the measured geometry.
+Retired sibling: `attic/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml`.
+
+*Archived 2026-12-22 under the recipe-conservation gate.*

@@ -18,8 +18,8 @@
     "shipped": 7
    },
    "explore": {
-    "attic": 43,
-    "shipped": 22
+    "attic": 44,
+    "shipped": 21
    },
    "glm": {
     "attic": 7,
@@ -71,8 +71,8 @@
    }
   },
   "by_status": {
-   "attic": 202,
-   "shipped": 101
+   "attic": 203,
+   "shipped": 100
   }
  },
  "counts": {
@@ -2180,7 +2180,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "sage-a1.5-k-m-k-m",
    "quants": [
     "q4_k_m"
@@ -2188,8 +2188,8 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "35.95B"
    ]
@@ -3534,35 +3534,6 @@
     "tools",
     "large_context",
     "agent"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "scitrera/dgx-spark-llama-cpp:b10549-cu131@sha256:ad14055470c2bd5c2b4c088dc5727d950da00f62408f438f4f3833c704af0dca",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "sage-a1.5-k-m-k-m",
-   "kv_dtype": "fp16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "InternScience/Sage-A1.5-Q4_K_M-GGUF:Q4_K_M",
-   "model_dtype": "q4_k_m",
-   "model_params": "35.95B",
-   "model_revision": "10b179b52f2c841030db327627e707d076b4c8cf",
-   "path": "recipes/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml",
-   "quant": "q4_k_m",
-   "runtime": "llama-cpp",
-   "served": "InternScience/Sage-A1.5",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "vision",
-    "reasoning",
-    "agent",
-    "tools",
-    "apache-2.0"
    ]
   },
   {
@@ -7474,6 +7445,35 @@
   },
   {
    "base_model": "",
+   "container": "scitrera/dgx-spark-llama-cpp:b10549-cu131@sha256:ad14055470c2bd5c2b4c088dc5727d950da00f62408f438f4f3833c704af0dca",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "sage-a1.5-k-m-k-m",
+   "kv_dtype": "fp16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "InternScience/Sage-A1.5-Q4_K_M-GGUF:Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "35.95B",
+   "model_revision": "10b179b52f2c841030db327627e707d076b4c8cf",
+   "path": "attic/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "InternScience/Sage-A1.5",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "vision",
+    "reasoning",
+    "agent",
+    "tools",
+    "apache-2.0"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
    "draft_model": "",
    "eval_only": false,
@@ -10434,6 +10434,6 @@
    ]
   }
  ],
- "source_commit": "859cbcfc36e90f5bea719f8c632e76ec71bc5ca0",
+ "source_commit": "8065c35c67001e23c34871f22d6a593701a7a1d5",
  "version": 1
 }

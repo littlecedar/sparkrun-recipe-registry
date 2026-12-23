@@ -278,7 +278,7 @@ class ParseCoverage(unittest.TestCase):
         # shrink the vocabulary back to the three in-tree families.
         self.assertIn("aneda", vocab, "the plugins/ scan found no runtime")
         recipes = shipped_recipes()
-        self.assertGreater(len(recipes), 100, "the recipe glob found almost nothing")
+        self.assertGreater(len(recipes), 90, "the recipe glob found almost nothing")
         for path in recipes:
             with self.subTest(recipe=path.name):
                 recipe = parse(path)
