@@ -1,0 +1,87 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 4ec0b557fdb3 (D:newer-quantisation,
+# rank 63) for superiilab/Sii-LFM3-1.7B-Peymandc-Heretic-Q4_K_M against
+# recipes/liquidai/liquidai-lfm3-1.7b-q4km-llamacpp.yaml. The live recipe keeps
+# LiquidAI/LFM3-1.7B-GGUF:Q4_K_M @ cd0c74c575b5c416f3011b5b4c298077f26ca8c2.
+#
+# The candidate is a Super ii signed capsule distribution, not a GGUF
+# quantisation. Observed HF API head sha
+# 6e0f69fe350ea2a36061b1b7f7abdad4de3bdcc3 (re-fetched 2026-12-22),
+# lastModified 2026-12-22T11:53:15Z, createdAt 2026-12-22T11:52:38Z,
+# usedStorage 27.3 MB, license other/lfm1.0. Its siblings are only
+# .gitattributes, LFM3-1.7B-Peymandc-Heretic-Q4_K_M.siic, LICENSE, README.md
+# and assets/capsule-banner.png, with no .gguf blob for
+# `llama-server -hf {model}` to download; the card requires Sii Unfold v0.5.1
+# on macOS Apple Silicon to restore the weights. Provenance is
+# Peymandc/LFM3-1.7B-Heretic-Uncensored-GGUF @
+# 492a6ce317cdc225aef9613fa248028238e31286, a third-party
+# abliterated/uncensored derivative (card tags
+# heretic/uncensored/abliterated/decensored, and it already declares
+# new_version Peymandc/LFM3-1.7B-Uncensored-Peymandc-V2-GGUF), not a newer
+# quantisation of the pinned vendor weights. The shipped arm is the vendor's
+# official Q4_K_M GGUF, booted/measured 2026-11-07 and digest-repinned
+# 2026-12-13; swapping to an abliterated fine-tune is a model change, not a
+# quant refresh, and there are no servable GGUF bytes in the candidate repo
+# anyway. License lfm1.0 is the same class already shipped by this lane, not a
+# blocker.
+#
+# See recipes/liquidai/README.md (Declined updates) and decline_reason below.
+#
+# The file exists only so the update census treats this repo as already
+# triaged (attic models are skipped) and to keep the finding's identity on
+# record; do not boot it.
+model: superiilab/Sii-LFM3-1.7B-Peymandc-Heretic-Q4_K_M
+model_revision: 6e0f69fe350ea2a36061b1b7f7abdad4de3bdcc3
+# Placeholder runtime/container for a non-runnable archive; the live arm's
+# llama.cpp build cannot consume a .siic capsule.
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
+runtime: llama-cpp
+min_nodes: 1
+max_nodes: 1
+
+decline_reason: >-
+  Decline finding 4ec0b557fdb3 (D:newer-quantisation, rank 63); keep
+  LiquidAI/LFM3-1.7B-GGUF:Q4_K_M @
+  cd0c74c575b5c416f3011b5b4c298077f26ca8c2. Candidate repo
+  superiilab/Sii-LFM3-1.7B-Peymandc-Heretic-Q4_K_M (HF head sha
+  6e0f69fe350ea2a36061b1b7f7abdad4de3bdcc3, lastModified
+  2026-12-22T11:53:15Z, createdAt 2026-12-22T11:52:38Z, usedStorage
+  27.3 MB, license other/lfm1.0) is a Super ii signed capsule distribution,
+  not a GGUF quantisation: its siblings are only .gitattributes,
+  LFM3-1.7B-Peymandc-Heretic-Q4_K_M.siic, LICENSE, README.md and
+  assets/capsule-banner.png, with no .gguf blob for `llama-server -hf {model}`
+  to download; the card requires Sii Unfold v0.5.1 on macOS Apple Silicon to
+  restore the weights. Provenance is
+  Peymandc/LFM3-1.7B-Heretic-Uncensored-GGUF @
+  492a6ce317cdc225aef9613fa248028238e31286, a third-party
+  abliterated/uncensored derivative (card tags
+  heretic/uncensored/abliterated/decensored, and it already declares
+  new_version Peymandc/LFM3-1.7B-Uncensored-Peymandc-V2-GGUF), not a newer
+  quantisation of the pinned vendor weights. The shipped arm is the vendor's
+  official Q4_K_M GGUF, booted/measured 2026-11-07 and digest-repinned
+  2026-12-13; swapping to an abliterated fine-tune is a model change, not a
+  quant refresh, and there are no servable GGUF bytes in the candidate repo
+  anyway. License lfm1.0 is the same class already shipped by this lane, not
+  a blocker. Resolved revision pin is the observed HF repo head sha. The
+  tombstone exists so the update census treats the repo as known/triaged and
+  must not be booted.
+
+description: >-
+  Declined tombstone for update finding 4ec0b557fdb3:
+  superiilab/Sii-LFM3-1.7B-Peymandc-Heretic-Q4_K_M. A Super ii signed .siic
+  capsule distribution (27.3 MB, no .gguf blob, requires Sii Unfold v0.5.1 on
+  macOS Apple Silicon), not a GGUF quantisation; derived from
+  Peymandc/LFM3-1.7B-Heretic-Uncensored-GGUF @
+  492a6ce317cdc225aef9613fa248028238e31286, an abliterated fine-tune rather
+  than the pinned vendor LiquidAI/LFM3-1.7B-GGUF:Q4_K_M @
+  cd0c74c575b5c416f3011b5b4c298077f26ca8c2. Observed HF head sha
+  6e0f69fe350ea2a36061b1b7f7abdad4de3bdcc3. License other/lfm1.0 recorded.
+  Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/superiilab/Sii-LFM3-1.7B-Peymandc-Heretic-Q4_K_M
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "1.7B"
+  model_dtype: q4_k_m
+  tags: declined, sii-capsule, no-weights, abliterated, uncensored, liquidai, do-not-boot
