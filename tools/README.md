@@ -1673,7 +1673,7 @@ a command now, and CI runs it.
 ```sh
 uv run python -B tools/refresh-sweep.py --json /tmp/sweep.json --markdown /tmp/sweep.md --exit-code
 tools/refresh-sweep.py --lane explore --only container-newer-release --exit-code   # one lane, one class
-tools/refresh-sweep.py --recipe recipes/explore/kolibri-1-apex-24bpw-llamacpp.yaml
+tools/refresh-sweep.py --recipe recipes/explore/mellum2.1-12b-a2.5b-q4km-thinking-llamacpp.yaml
 tools/refresh-sweep.py --cache ~/.cache/refresh-sweep.json --apply               # containers only
 tools/refresh-sweep.py --accept-file tools/refresh-sweep-accepted.json --exit-code
 # container-newer-release and model-stale-docs are report-only (printed, never gating);

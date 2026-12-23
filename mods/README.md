@@ -96,7 +96,7 @@ vector. Full contract: [`glp-vector-stage/README.md`](glp-vector-stage/README.md
 
 ## Unmounted mods
 
-Four live mods in this registry are mounted by **no shipped recipe**, plus archived provenance copies
+Three live mods in this registry are mounted by **no shipped recipe**, plus archived provenance copies
 (their dispositions are recorded here so they are not lost to grep).
 
 - **`drop-caches` (top-level, shared).** The fail-closed replacement for `@eugr/mods/drop-caches`. No
@@ -123,11 +123,14 @@ Four live mods in this registry are mounted by **no shipped recipe**, plus archi
   `recipes/qwen4/mods/fix-sglang-radix-chunked-insert/README.md`; `attic/qwen4/AGENTS.md` (records the
   stream as closed with anchors re-verified).
 
-- **`vllm-mimo-diffkv-forward-diag`** (`recipes/explore/mods/vllm-mimo-diffkv-forward-diag`). Read-only
-  instrumentation for the open zero-attention defect on `recipes/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml`:
+- **`vllm-mimo-diffkv-forward-diag`** (`attic/explore/mods/vllm-mimo-diffkv-forward-diag`). Read-only
+  instrumentation for the open zero-attention defect on the MiMo-V2.6-Flash-RL trial:
   patches `TritonAttentionDiffKVImpl.forward` to log bounded activation evidence and changes no kernel
-  arithmetic; drop it once the cause is fixed. Source:
-  `recipes/explore/mods/vllm-mimo-diffkv-forward-diag/README.md`.
+  arithmetic. **Archived 2026-12-22** with its only recipe user (`attic/explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml`),
+  together with the trial's other three lane-local mods (`attic/explore/mods/vllm-fused-qkv-per-shard-scale/`,
+  `vllm-mimo-diffkv-segment-guard/`, `vllm-mimo-content-probe/`). Source:
+  `attic/explore/mods/vllm-mimo-diffkv-forward-diag/README.md`;
+  `attic/explore/ARMS-MANIFEST.md`.
 
 - **`skip-labquant-vision-tower`** (`attic/qwen4/mods/skip-labquant-vision-tower`). Set
   `language_model_only: true` in the patched `config.json` so SGLang can load the old labquant export

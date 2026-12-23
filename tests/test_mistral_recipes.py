@@ -3,16 +3,21 @@
 Run:
     python3 -B -m unittest tests.test_mistral_recipes -v
 
-Stdlib-only, like the other recipe guards: the recipe is parsed as text because
-the offline test environment has no PyYAML. The checks defend the consumer-visible
-contract that is easy to break while editing pins or copying the DS4 arm:
+Stdlib-only, like the other recipe guards: the recipes are parsed as text
+because the offline test environment has no PyYAML. The checks defend the
+consumer-visible contract that is easy to break while editing pins or copying
+the DS4 arms:
 - TP=1 solo Flare must not carry the multi-host `prestaged` flag (Flare requires
   `--rank`/`--rendezvous` with it and rejects `--rendezvous` on a single-host core);
-- the dual-name description and lane docs name both served IDs;
+- both recipes keep the DS4-derived host reserve and their standard/debloat-safe
+  KV ceilings, while adapting concurrency to the core's captured max_active 8
+  and omitting the DS4 embedding-table cache (NemoChonk has no table catalog);
+- the dual-name descriptions and lane docs name both served IDs;
 - the published core, GLP vector, and image are pinned and the distribution
   entries agree with the recipe env/source pins;
 - the shared GLP mods remain mounted in order;
-- the lane README's relative links resolve.
+- the lane README's relative links resolve;
+- the standard arm is desktop-full and the `-debloat-safe` arm is production.
 """
 
 from __future__ import annotations
@@ -27,6 +32,11 @@ from tests.test_weightless_recipes import check_weightless_recipe, lane_docs_for
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LANE = REPO_ROOT / "recipes" / "mistral"
 RECIPE = LANE / "nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless.yaml"
+DEBLOAT_RECIPE = LANE / "nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless-debloat-safe.yaml"
+RECIPES = {
+    "standard": RECIPE,
+    "debloat-safe": DEBLOAT_RECIPE,
+}
 README = LANE / "README.md"
 ROOT_README = REPO_ROOT / "README.md"
 
@@ -42,12 +52,32 @@ GLP_SHA256 = "0eb2f33e75ccbcf72ab8db7cb96794217598edbb7c18748ceadf2e31b9e03337"
 PUBLISHER_NAMESPACE = "littlecedar"
 PUBLISHER_PUBLIC_KEY = "cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce"
 PUBLISHER_NAME = "Little Cedar Group"
+TAGS = "mistral, reasoning, agent, vision, tools, large_context, license"
 IMAGE_RE = re.compile(r"^ghcr\.io/littlecedar/littlecedar-flare@sha256:[0-9a-f]{64}$")
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+
+KV_CAPS = {
+    "standard": "8388608",
+    "debloat-safe": "10485760",
+}
 
 
 def _scalar(text: str, key: str) -> str:
     match = re.search(r"(?m)^%s:\s*(\S.*?)\s*$" % re.escape(key), text)
+    return _unquote(match.group(1)) if match else ""
+
+
+def _defaults(text: str) -> dict[str, str]:
+    return {
+        match.group(1): _unquote(match.group(2))
+        for line in _section(text, "defaults")
+        for match in [re.match(r"^\s+([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$", line)]
+        if match
+    }
+
+
+def _metadata_tags(text: str) -> str:
+    match = re.search(r"(?m)^\s+tags:\s*(\S.*?)\s*$", _strip_comment_lines(text))
     return _unquote(match.group(1)) if match else ""
 
 
@@ -96,9 +126,18 @@ def _package_path(text: str) -> str:
     return _unquote(match.group(1)) if match else ""
 
 
-def check_recipe_contract(text: str, *, image_re: re.Pattern[str] = IMAGE_RE) -> list[str]:
+def check_recipe_contract(
+    text: str,
+    *,
+    image_re: re.Pattern[str] = IMAGE_RE,
+    variant: str = "standard",
+    recipe_path: Path = RECIPE,
+) -> list[str]:
     clean = _strip_comment_lines(text)
     issues: list[str] = []
+    if variant not in KV_CAPS:
+        issues.append(f"unknown recipe variant {variant!r}")
+        return issues
     if _scalar(clean, "runtime") != "flare-glp":
         issues.append("runtime must be flare-glp")
     if _scalar(clean, "executor") != "flare-glp-docker":
@@ -140,6 +179,8 @@ def check_recipe_contract(text: str, *, image_re: re.Pattern[str] = IMAGE_RE) ->
     ]
     if _distribution_models(clean) != expected_models:
         issues.append("distribution_config must list the published core then the GLP vector with matching revisions")
+    if _metadata_tags(clean) != TAGS:
+        issues.append(f"metadata.tags must be {TAGS}")
     env = {
         match.group(1): _unquote(match.group(2))
         for line in _section(clean, "env")
@@ -154,17 +195,13 @@ def check_recipe_contract(text: str, *, image_re: re.Pattern[str] = IMAGE_RE) ->
     ):
         if env.get(key) != value:
             issues.append(f"env.{key} must be {value}")
-    defaults = {
-        match.group(1): _unquote(match.group(2))
-        for line in _section(clean, "defaults")
-        for match in [re.match(r"^\s+([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$", line)]
-        if match
-    }
+    defaults = _defaults(clean)
     expected_defaults = {
         "tensor_parallel": "1",
         "max_model_len": "1048576",
         "max_num_seqs": "8",
-        "memory_limit": "-12GiB",
+        "memory_limit": "-7.9GiB",
+        "kv_cache_limit": KV_CAPS[variant],
         "served_model_name": PRIMARY,
         "steered_model_name": STEERED,
         "steered_alpha": "1.0",
@@ -176,33 +213,61 @@ def check_recipe_contract(text: str, *, image_re: re.Pattern[str] = IMAGE_RE) ->
     for key, value in expected_defaults.items():
         if defaults.get(key) != value:
             issues.append(f"defaults.{key} must be {value}")
+    if any(key.startswith("embedding_table_") for key in defaults):
+        issues.append("NemoChonk has no embedding table catalog; DS4 embedding_table_* keys must be omitted")
     description = _description(clean)
     for name in (PRIMARY, STEERED):
         if name not in description:
             issues.append(f"description must name {name}")
-    issues.extend(check_weightless_recipe(RECIPE, text, lane_docs_for(RECIPE)))
+    if variant == "standard":
+        if "desktop-full" not in description:
+            issues.append("standard description must mark the desktop-full host arm")
+        if "production" not in description:
+            issues.append("standard description must identify the debloat-safe production sibling")
+    else:
+        if "Debloat-safe production arm" not in description:
+            issues.append("debloat-safe description must mark the production arm")
+        if "debloated host" not in description:
+            issues.append("debloat-safe description must state the debloated-host assumption")
+    issues.extend(check_weightless_recipe(recipe_path, text, lane_docs_for(recipe_path)))
     return issues
 
 
 class MistralRecipeContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.text = RECIPE.read_text(encoding="utf-8")
+        cls.texts = {name: path.read_text(encoding="utf-8") for name, path in RECIPES.items()}
 
-    def test_recipe_contract_passes(self):
-        self.assertEqual(check_recipe_contract(self.text), [])
+    def test_recipe_contracts_pass(self):
+        for variant, path in RECIPES.items():
+            with self.subTest(variant=variant):
+                self.assertEqual(
+                    check_recipe_contract(self.texts[variant], variant=variant, recipe_path=path),
+                    [],
+                )
 
-    def test_recipe_is_not_a_local_trial(self):
-        clean = _strip_comment_lines(self.text)
-        self.assertNotIn("LOCAL TRIAL", self.text)
-        self.assertNotIn("littlecedar-flare:mistral5", clean)
-        self.assertTrue(_scalar(clean, "container").startswith("ghcr.io/littlecedar/littlecedar-flare@sha256:"))
+    def test_recipes_are_not_local_trials(self):
+        for variant, path in RECIPES.items():
+            with self.subTest(variant=variant):
+                text = self.texts[variant]
+                clean = _strip_comment_lines(text)
+                self.assertNotIn("LOCAL TRIAL", text)
+                self.assertNotIn("littlecedar-flare:mistral5", clean)
+                self.assertTrue(_scalar(clean, "container").startswith("ghcr.io/littlecedar/littlecedar-flare@sha256:"))
+
+    def test_debloat_safe_is_the_documented_production_sibling(self):
+        readme = README.read_text(encoding="utf-8")
+        self.assertIn("**Production serve recipe**", readme)
+        self.assertIn(DEBLOAT_RECIPE.name, readme)
+        self.assertIn("desktop-full host arm", self.texts["standard"])
+        self.assertIn("Debloat-safe production arm", self.texts["debloat-safe"])
 
     def test_lane_docs_and_root_index_resolve(self):
         readme = README.read_text(encoding="utf-8")
         for name in (PRIMARY, STEERED):
             self.assertIn(name, readme)
-        self.assertIn(RECIPE.name, readme)
+        for path in RECIPES.values():
+            self.assertIn(path.name, readme)
         self.assertIn("../ds4/FLARE-GLP-PLUGIN-INSTALL.md", readme)
         for target in re.findall(r"\]\(([^)\s]+)\)", readme):
             if target.startswith(("http://", "https://", "#")):
@@ -211,7 +276,8 @@ class MistralRecipeContract(unittest.TestCase):
             self.assertTrue((README.parent / path).exists(), f"broken lane link: {target}")
         root = ROOT_README.read_text(encoding="utf-8")
         self.assertIn("[`recipes/mistral/README.md`](recipes/mistral/README.md)", root)
-        self.assertIn(f"| {RECIPE.stem} |", root)
+        for path in RECIPES.values():
+            self.assertIn(f"| {path.stem} |", root)
         self.assertIn(f"[Model][{PRIMARY}]", root)
         self.assertIn(f"[{PRIMARY}]: https://huggingface.co/{PRIMARY}", root)
 
@@ -229,6 +295,7 @@ class MistralRecipeContract(unittest.TestCase):
 
 class MistralRecipeNegativeControls(unittest.TestCase):
     BASE = RECIPE.read_text(encoding="utf-8") if RECIPE.is_file() else ""
+    DEBLOAT_BASE = DEBLOAT_RECIPE.read_text(encoding="utf-8") if DEBLOAT_RECIPE.is_file() else ""
 
     def test_guard_fires_on_missing_steered_name(self):
         mutated = self.BASE.replace(f"  steered_model_name: {STEERED}\n", "")
@@ -243,12 +310,41 @@ class MistralRecipeNegativeControls(unittest.TestCase):
         self.assertTrue(any("container" in issue for issue in check_recipe_contract(mutated)))
 
     def test_guard_fires_on_wrong_memory_default(self):
-        mutated = self.BASE.replace('  memory_limit: "-12GiB"\n', "")
+        mutated = self.BASE.replace('  memory_limit: "-7.9GiB"\n', "")
         self.assertTrue(any("memory_limit" in issue for issue in check_recipe_contract(mutated)))
+
+    def test_guard_fires_on_invented_embedding_cache(self):
+        mutated = self.BASE.replace(
+            "  max_num_seqs: 8\n",
+            "  embedding_table_cache_size: 16GiB\n  max_num_seqs: 8\n",
+        )
+        self.assertTrue(any("embedding" in issue for issue in check_recipe_contract(mutated)))
+
+    def test_guard_fires_on_concurrency_above_core_max_active(self):
+        mutated = self.BASE.replace("  max_num_seqs: 8\n", "  max_num_seqs: 16\n")
+        self.assertTrue(any("max_num_seqs" in issue for issue in check_recipe_contract(mutated)))
 
     def test_guard_fires_on_unmounted_vector_mod(self):
         mutated = self.BASE.replace('  - "mods/glp-vector-stage"\n', "")
         self.assertTrue(any("mods" in issue for issue in check_recipe_contract(mutated)))
+
+    def test_debloat_guard_fires_on_standard_kv_cap(self):
+        mutated = self.DEBLOAT_BASE.replace("  kv_cache_limit: 10485760\n", "  kv_cache_limit: 8388608\n")
+        self.assertTrue(
+            any(
+                "kv_cache_limit" in issue
+                for issue in check_recipe_contract(mutated, variant="debloat-safe", recipe_path=DEBLOAT_RECIPE)
+            )
+        )
+
+    def test_debloat_guard_fires_without_production_marker(self):
+        mutated = self.DEBLOAT_BASE.replace("Debloat-safe production arm:", "Debloat-safe staging arm:")
+        self.assertTrue(
+            any(
+                "production" in issue
+                for issue in check_recipe_contract(mutated, variant="debloat-safe", recipe_path=DEBLOAT_RECIPE)
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -1,14 +1,17 @@
-"""Guards for the two explore arms that survived the 2026-10-19 selection.
+"""Guards for the explore arms that remain shipped after the 2026-12-22 retirement.
 
 The lane's eight 2026-10-18 arms were scored against the owner's
 speed / concurrency / accuracy / size directive; six were retired to
 `attic/explore/` (see `attic/explore/ARMS-MANIFEST.md`) and their guards went
-with them. What remains here is what the shipped lane still needs:
+with them. The 2026-12-22 ranked conservation retirement moved the Kolibri-1
+APEX GGUF arm and the MiMo-V2.6-Flash trial to `attic/explore/` as well. What
+remains here is what the shipped lane still needs:
 
-  * `kolibri-1-apex-24bpw-llamacpp.yaml` — the kept GGUF tier on the fork image.
   * `poolside-laguna-m1-nvfp4-vllm-tp2.yaml` — the lane's only two-node arm, booted
     2026-10-20 on `v0.29.0` (not a selection candidate; its `v0.32.0` pin is not
     re-booted yet).
+  * the two Ripple-65B Preview probes — the NVFP4 TP=1 cell and its DFlash2
+    drafter cell.
 
 Each invariant below is silent when broken:
 
@@ -25,13 +28,9 @@ Each invariant below is silent when broken:
      repo-id + `--revision=` pair its own CLI takes. Any other bare `org/name`
      in the command must be a model this arm declares -- a sibling's repo id is
      a copy-paste leak, never a setting.
-  G  the GGUF arm declares `runtime: llama-cpp`, carries the `:quant` colon form
-     on `model:`, and pins the fork image: stock llama.cpp has no `kolibri1`
-     architecture at all.
-  N  the two-node arms are exactly the declared set (Laguna-M.1 and the BF16
-     TP=2 Ripple probe, min/max 2, TP=2); every other arm is 1/1/TP1. Asserted as
-     an explicit map so a copy-paste cannot quietly make a solo arm two-node, or
-     a two-node arm solo.
+  N  the two-node arms are exactly the declared set (Laguna-M.1, min/max 2,
+     TP=2); every other arm is 1/1/TP1. Asserted as an explicit map so a
+     copy-paste cannot quietly make a solo arm two-node, or a two-node arm solo.
 
 Recipes are parsed as text (stdlib only, no PyYAML) by the parser the other
 lane guards use; an empty parse RAISES rather than returning empty collections.
@@ -54,14 +53,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPLORE = REPO_ROOT / "recipes" / "explore"
 
 ARMS = (
-    "kolibri-1-apex-24bpw-llamacpp.yaml",
     "poolside-laguna-m1-nvfp4-vllm-tp2.yaml",
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
     "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
 )
 
-GGUF_ARMS = ("kolibri-1-apex-24bpw-llamacpp.yaml",)
-GGUF_QUANT = "APEX-2.4bpw"
 LAGUNA_M1 = "poolside-laguna-m1-nvfp4-vllm-tp2.yaml"
 
 # The 2026-11-08 Ripple probes (authored, not booted). The two NVFP4 cells
@@ -105,15 +101,6 @@ HUB_ID = re.compile(
     r"(?<![\w./-])([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)"
     r"(?![\w./-])"
 )
-GGUF_MODEL = re.compile(
-    r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*:([A-Za-z0-9_.-]+)"
-)
-
-# Fork-built engine: upstream llama.cpp has no `kolibri1` arch. The pin is the CUDA 13.5.0
-# rebuild (2026-12-08) of brywil/llama.cpp@68fa28b, published as the fork tag below and
-# re-pinned on 2026-12-11 to the resolved digest of that same tag.
-LLAMACPP_IMAGE = "ghcr.io/littlecedar/littlecedar-llamacpp:kolibri1-0.4.0-68fa28b-cu135"
-LLAMACPP_DIGEST = "72ff107b"
 
 
 def arm(name: str) -> dict:
@@ -212,24 +199,6 @@ def dflash_violations(r: dict) -> list[str]:
     return bad
 
 
-def gguf_violations(r: dict) -> list[str]:
-    bad: list[str] = []
-    if r["top"].get("runtime") != "llama-cpp":
-        bad.append(f"runtime {r['top'].get('runtime')!r} is not llama-cpp")
-    match = GGUF_MODEL.fullmatch(r["top"].get("model", ""))
-    if not match:
-        bad.append(f"model {r['top'].get('model')!r} is not the <repo>:<quant> form")
-    elif SHA40.match(match.group(1)):
-        bad.append(f"quant {match.group(1)!r} is a revision, not a quant tag")
-    if "{model}" not in r["command"]:
-        bad.append("command does not hand {model} to llama-server")
-    if LLAMACPP_IMAGE not in r["top"].get("container", ""):
-        bad.append("container is not the fork-built llama.cpp image")
-    if LLAMACPP_DIGEST not in r["top"].get("container", ""):
-        bad.append("container does not pin the fork image digest")
-    return bad
-
-
 def node_violations(name: str, r: dict) -> list[str]:
     """The two-node arms are exactly TWO_NODE; every other arm is 1/1/TP1."""
     want = "2" if name in TWO_NODE else "1"
@@ -268,9 +237,9 @@ def ripple_engine_violations(name: str, r: dict) -> list[str]:
 
 
 class LaneArms(unittest.TestCase):
-    """Both surviving arms are present and parse to the shape the guards need."""
+    """The shipped arms are present and parse to the shape the guards need."""
 
-    def test_lane_has_the_two_arms(self):
+    def test_lane_has_the_arms(self):
         for name in ARMS:
             self.assertTrue((EXPLORE / name).is_file(), name)
 
@@ -313,19 +282,6 @@ class ContentIdentity(unittest.TestCase):
         for name in ARMS:
             with self.subTest(arm=name):
                 self.assertEqual(foreign_repo_violations(arm(name)), [])
-
-
-class GgufArm(unittest.TestCase):
-    def test_gguf_arm_holds(self):
-        for name in GGUF_ARMS:
-            with self.subTest(arm=name):
-                self.assertEqual(gguf_violations(arm(name)), [])
-
-    def test_the_gguf_arm_is_the_kept_apex_tier(self):
-        self.assertRegex(
-            arm(GGUF_ARMS[0])["top"]["model"],
-            r":%s$" % re.escape(GGUF_QUANT),
-        )
 
 
 class RippleArms(unittest.TestCase):
@@ -414,7 +370,7 @@ class NegativeControls(unittest.TestCase):
                       node_violations(LAGUNA_M1, parse_text(raw)))
 
     def test_second_two_node_arm_fails_the_exception_guard(self):
-        solo = GGUF_ARMS[0]
+        solo = "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml"
         raw = (EXPLORE / solo).read_text(encoding="utf-8")
         raw = mutate(raw, "min_nodes: 1", "min_nodes: 2")
         self.assertTrue(node_violations(solo, parse_text(raw)))
@@ -444,19 +400,6 @@ class NegativeControls(unittest.TestCase):
         raw = mutate(raw, '"revision": "35609b3b', '"rev": "35609b3b')
         self.assertTrue(dflash_violations(parse_text(raw)))
 
-    def test_stock_runtime_on_a_gguf_arm_fails(self):
-        name = GGUF_ARMS[0]
-        raw = (EXPLORE / name).read_text(encoding="utf-8")
-        raw = mutate(raw, "runtime: llama-cpp", "runtime: vllm")
-        self.assertTrue(gguf_violations(parse_text(raw)))
-
-    def test_stock_llamacpp_digest_fails_the_fork_pin(self):
-        name = GGUF_ARMS[0]
-        raw = (EXPLORE / name).read_text(encoding="utf-8")
-        raw = mutate(raw, LLAMACPP_DIGEST, "0" * 8)
-        self.assertIn("container does not pin the fork image digest",
-                      gguf_violations(parse_text(raw)))
-
     def test_stale_engine_digest_on_the_dflash_cell_fails(self):
         raw = (EXPLORE / RIPPLE_DFLASH).read_text(encoding="utf-8")
         raw = mutate(
@@ -465,13 +408,6 @@ class NegativeControls(unittest.TestCase):
             "sha256:390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7",
         )
         self.assertTrue(ripple_engine_violations(RIPPLE_DFLASH, parse_text(raw)))
-
-    def test_quant_less_model_on_a_gguf_arm_fails(self):
-        name = GGUF_ARMS[0]
-        raw = (EXPLORE / name).read_text(encoding="utf-8")
-        raw = mutate(raw, "model: Myric/Kolibri-1-APEX-GGUF:APEX-2.4bpw",
-                     "model: Myric/Kolibri-1-APEX-GGUF")
-        self.assertTrue(gguf_violations(parse_text(raw)))
 
 
 if __name__ == "__main__":

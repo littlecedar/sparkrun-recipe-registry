@@ -101,9 +101,10 @@ The Flare weightless recipes need the registry's `flare-glp` runtime plugin: [in
 
 | Recipe                                        | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                  Size | Mem% | TP | Model Cards                                          |
 |:----------------------------------------------|:------|-------:|-------:|-------:|--------:|----------------------:|-----:|---:|:-----------------------------------------------------|
-| nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless | 🚚👀🧠🦾🔧📜 | — | — | — | — | 61.3GiB + 43.2GiB KV\* | —\* | 1 | [Model][mistralai/NemoChonk-Nano-95B-A7B-Preview] |
+| nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless | 🚚👀🧠🦾🔧📜 | — | — | — | — | 61.2GiB + 47.4GiB KV\* | —\* | 1 | [Model][mistralai/NemoChonk-Nano-95B-A7B-Preview] |
+| nemochonk-nano-95b-a7b-flare-glp-tp1-1m-weightless-debloat-safe | 🚚👀🧠🦾🔧📜 | — | — | — | — | 61.2GiB + 47.4GiB KV\* | —\* | 1 | [Model][mistralai/NemoChonk-Nano-95B-A7B-Preview] |
 
-* _The Mistral 5 arm is the 2026-12-22 local GB10 boot + protocol smoke on one node: TTR 14.8 s, both served names healthy, `steering_scale` range `[0.0, 1.0]`, and the lane verifier 6/6 (chat, SSE, responses, WebSocket). No decode ladder has been run yet. The Size cell is Flare's reported 61.25 GiB loaded footprint plus the 43.26 GiB KV cache budget planned under `memory_limit: "-12GiB"` (112,000 KV pages / 7,168,000 tokens, 10.1 GiB MemAvailable after allocation). `📜` marks the Mistral 5 Ecosystem Open-Weight License and the gated GLP vector repository._
+* _The Mistral 5 arms are the 2026-12-22 local GB10 boot + protocol smoke on one node: TTR 14.8 s, both served names healthy, `steering_scale` range `[0.0, 1.0]`, and the lane verifier 6/6 (chat, SSE, responses, WebSocket). The `-weightless` arm is the desktop-full host arm; the `-debloat-safe` arm is the **production** serve recipe for debloated hosts. Memory guards come from the DS4 Flare pair: `memory_limit: "-7.9GiB"` and token ceilings `8388608` (standard) / `10485760` (debloat-safe); `max_num_seqs` adapts to the NemoChonk core's `max_active: 8`, and the DS4 embedding-table cache is omitted because the core has `engram_tables: 0` and Flare rejects an embedding row cache. NemoChonk's 64 tokens/page makes the token ceilings 131,072 / 163,840 nominal KV pages; on this 121.7 GiB node both caps are memory-limited to 122,880 pages / 7,864,320 tokens (47.4 GiB KV). Size is Flare's ~61.2 GiB loaded footprint plus that KV allocation; no decode ladder has been run yet. `📜` marks the Mistral 5 Ecosystem Open-Weight License and the gated GLP vector repository._
 
 ## Ornith 1.5
 
@@ -234,7 +235,6 @@ Lane doc: [`recipes/explore/README.md`](recipes/explore/README.md).
 
 | Recipe                                        | Flags |      C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size |  Mem% |                  API | TP | Model Cards                                                                                                                                                                                                                                                              |
 |:----------------------------------------------|:------|------------:|-------:|-------:|--------:|---------------------:|------:|---------------------:|---:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| kolibri-1-apex-24bpw-llamacpp                 | 🚀🧠🔧   |       63.24 |  113.4 |   98.3 |    78.6 |               22.7GB |     — | /v1/chat/completions |  1 | [Model][Myric/Kolibri-1-APEX-GGUF]                                                                                                                                                                                                                                       |
 | poolside-laguna-xs-2.1-nvfp4-dflash-vllm      | ✨🚀🧠🔧   |        55.3 |   83.1 |  133.7 |   141.3 | 21.6GB + 0.9GB draft |   55% | /v1/chat/completions |  1 | [Model][poolside/Laguna-XS-2.1-NVFP4] [Draft][poolside/Laguna-XS-2.1-DFlash]                                                                                                                                                                                             |
 | poolside-laguna-m1-nvfp4-vllm-tp2            | ✨🧠🔧   |       12.85 |  21.85 |  34.15 |   34.64 |              139.3GB |   85% | /v1/chat/completions |  2 | [Model][poolside/Laguna-M.1-NVFP4] |
 | nemotron-3.5-lightning-30b-a3b-nvfp4-vllm      | ✨🚀🧠🔧   |       63.27 |   90.8 |  122.3 |   144.2 |               20.1GB |   85% | /v1/chat/completions |  1 | [Model][nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4] |
@@ -364,7 +364,6 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [inclusionAI/Ling-3.0-flash-dspark]: https://huggingface.co/inclusionAI/Ling-3.0-flash-dspark
 [inclusionAI/LingSante-3.1-flash-MXFP4]: https://huggingface.co/inclusionAI/LingSante-3.1-flash-MXFP4
 [vllm-sr/Decision-2.0-Sol-2B-GGUF]: https://huggingface.co/vllm-sr/Decision-2.0-Sol-2B-GGUF
-[Myric/Kolibri-1-APEX-GGUF]: https://huggingface.co/Myric/Kolibri-1-APEX-GGUF
 [deepseek-ai/DeepSeek-V4.1-Flash-1017]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017
 [deepseek-ai/DeepSeek-V4.1-Flash-1214]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214
 [mistralai/NemoChonk-Nano-95B-A7B-Preview]: https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview

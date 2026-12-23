@@ -1,4 +1,6 @@
 recipe_version: "2"
+# Top-level model/revision select sparkrun's runtime-cache leaf and served
+# metadata; the serving core comes from flare_glp.source below.
 model: mistralai/NemoChonk-Nano-95B-A7B-Preview
 model_revision: 734979ee6f2e51b194a223139ce58b00f7a6dde2
 flare_glp:
@@ -23,13 +25,16 @@ distribution_config:
 min_nodes: 1
 max_nodes: 1
 description: >-
-  NemoChonk-Nano-95B-A7B-Preview on one DGX Spark (GB10, SM121) served by the
-  registry's `flare-glp` runtime plugin (stock Hyperflare `flare` behind the
-  Rust `flare-glp-proxy` model-alias proxy), exposing stock
-  `mistralai/NemoChonk-Nano-95B-A7B-Preview` (`steering_scale=0.0`) and
-  GLP-steered `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless`
-  (`steering_scale=1.0`, GLP v3 learned-read vector, layers 10-36) from one
-  loaded TP=1 runtime core with automatic PrefixHistory cache isolation.
+  Shipped desktop-full host arm: NemoChonk-Nano-95B-A7B-Preview on one DGX
+  Spark (GB10, SM121) served by the registry's `flare-glp` runtime plugin (stock
+  Hyperflare `flare` behind the Rust `flare-glp-proxy` model-alias proxy),
+  exposing stock `mistralai/NemoChonk-Nano-95B-A7B-Preview`
+  (`steering_scale=0.0`) and GLP-steered
+  `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` (`steering_scale=1.0`,
+  GLP v3 learned-read vector, layers 10-36) from one loaded TP=1 runtime core
+  with automatic PrefixHistory cache isolation. The `-debloat-safe` sibling is
+  the production serve recipe for hosts without the stock desktop and
+  non-serving background services.
 metadata:
   model_url: https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
@@ -60,6 +65,7 @@ env:
   GLP_SHA256: 0eb2f33e75ccbcf72ab8db7cb96794217598edbb7c18748ceadf2e31b9e03337
 defaults:
   tensor_parallel: 1
+  # Scheduler KV-cache metadata only; Flare's prepared package owns capacity.
   max_model_len: 1048576
   port: 8000
   host: 0.0.0.0
@@ -67,8 +73,19 @@ defaults:
   internal_port: 18000
   offline: true
   no_advertise: true
+  # NemoChonk has no Engram/auxiliary embedding table catalog (`flare inspect`
+  # engram_tables: 0), so the DS4 embedding_table_* keys are omitted: Flare
+  # rejects an embedding row cache on this core. The prepared core captures
+  # max_active 8; Flare rejects --max-concurrency above the captured maximum.
   max_num_seqs: 8
-  memory_limit: "-12GiB"
+  # Negative value is Flare's host RAM reserve; the implicit reserve is larger
+  # and leaves KV admission short of the cap.
+  memory_limit: "-7.9GiB"
+  # 8,388,608 tokens = 131,072 KV pages at NemoChonk's 64 tokens/page
+  # (DS4's 128 tokens/page gives 65,536 pages for the same token target);
+  # desktop-full host safe default. The debloat-safe production arm keeps
+  # 10,485,760 tokens.
+  kv_cache_limit: 8388608
   served_model_name: mistralai/NemoChonk-Nano-95B-A7B-Preview
   steered_model_name: mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless
   steered_alpha: 1.0
