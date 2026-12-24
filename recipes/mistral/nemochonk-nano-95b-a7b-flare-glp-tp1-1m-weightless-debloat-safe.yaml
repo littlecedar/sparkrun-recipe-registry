@@ -60,6 +60,9 @@ env:
   FLARE_NODE_RANK: "{launch.node_rank}"
   FLARE_NODE_HOST: "{launch.node_host}"
   FLARE_AUTH: "0"
+  # Persistent HOME for Flare's scheduler graph cost cache under
+  # /cache/runtime/flare/home instead of the container's ephemeral /tmp.
+  HOME: /cache/runtime/flare/home
   GLP_REPO: msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP
   GLP_REVISION: d4f290d2675b34bb43628e1ca04dcb85c96e5ba3
   GLP_FILE: nemochonk-read-rank3-v3.gguf
@@ -96,6 +99,13 @@ defaults:
   max_body_bytes: 134217728
   proxy_startup_timeout: 180s
   no_log_path: [/metrics, /health, /v1/models]
+  # Neutral serving defaults: explicit current behaviour, overridable with -o
+  # for performance measurements.
+  scheduler_policy: balanced
+  mtp_draft_tokens: 3
+  no_mtp_adaptive_verification: false
+  prefix_cache_memory: "0G"
+  request_log: true
 readiness:
   inference: false
   port_timeout_s: 600

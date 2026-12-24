@@ -14,7 +14,9 @@ set -euo pipefail
 #
 #   1. Refuse launches where /cache/runtime is container overlay rather than
 #      sparkrun's persistent runtime-cache bind mount.
-#   2. Create per-node runtime directories under /cache/runtime/flare.
+#   2. Create per-node runtime directories under /cache/runtime/flare,
+#      including the persistent HOME and passwd-home link for Flare's
+#      scheduler graph cost cache.
 #   3. Generate a 0600 API key under /cache/runtime/flare/run/api-key when
 #      FLARE_AUTH=1 (default 0 serves keyless behind the fleet proxy).
 #   4. Hand directory ownership back to the runtime-cache mount owner.
@@ -97,9 +99,23 @@ log_var SPARKRUN_HEAD_HOST
 log_var SPARKRUN_CLUSTER_ID
 log_var HF_HOME
 
-for d in cores logs run trust prefix-cache; do
+for d in cores home logs run trust prefix-cache; do
   mkdir -p "${FLARE_ROOT}/${d}"
 done
+
+# Flare resolves its home through getpwuid (/etc/passwd) before $HOME. The
+# container's passwd entry points at a host path (e.g. /home/red) that does
+# not exist inside the container, so link that path to the persistent home on
+# the runtime-cache mount for Flare's scheduler graph cost cache.
+runtime_uid="$(stat -c '%u' /cache/runtime 2>/dev/null || echo 0)"
+runtime_home="$(awk -F: -v uid="${runtime_uid}" '$3 == uid { print $6; exit }' /etc/passwd 2>/dev/null || true)"
+if [[ -n "${runtime_home}" && "${runtime_home}" == /* && "${runtime_home}" != "/" && "${runtime_home}" != "/root" ]]; then
+  if [[ ! -e "${runtime_home}" && ! -L "${runtime_home}" ]]; then
+    mkdir -p "$(dirname "${runtime_home}")"
+    ln -s "${FLARE_ROOT}/home" "${runtime_home}"
+    log "linked runtime passwd home ${runtime_home} -> ${FLARE_ROOT}/home"
+  fi
+fi
 
 #####################################################################
 # 2. Optional API key (default keyless behind the fleet proxy)
