@@ -6,7 +6,7 @@ model_revision: 734979ee6f2e51b194a223139ce58b00f7a6dde2
 flare_glp:
   source:
     repository: littlecedar/NemoChonk-Nano-95B-A7B-Preview-FLARE-Weightless
-    revision: 4644d25c275a354b6a62c058da2d8fe4d4676fa2
+    revision: 06ee559ae13969d719a30874ad2fdfcc7d836277
     publisher_namespace: littlecedar
     publisher_public_key: cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce
     publisher_name: Little Cedar Group
@@ -19,7 +19,7 @@ distribution_config:
       # Published TP=1 GLP core and steering vector; the top-level model is
       # the runtime-cache leaf, not the served weights.
       - name: littlecedar/NemoChonk-Nano-95B-A7B-Preview-FLARE-Weightless
-        revision: 4644d25c275a354b6a62c058da2d8fe4d4676fa2
+        revision: 06ee559ae13969d719a30874ad2fdfcc7d836277
       - name: msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP
         revision: d4f290d2675b34bb43628e1ca04dcb85c96e5ba3
 min_nodes: 1
