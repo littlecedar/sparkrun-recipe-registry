@@ -215,6 +215,11 @@ def check_recipe_contract(
         "offline": "true",
         "no_advertise": "true",
         "no_log_path": "[/metrics, /health, /v1/models]",
+        "scheduler_policy": "balanced",
+        "mtp_draft_tokens": "3",
+        "no_mtp_adaptive_verification": "false",
+        "prefix_cache_memory": "0G",
+        "request_log": "true",
     }
     for key, value in expected_defaults.items():
         if defaults.get(key) != value:
@@ -331,6 +336,12 @@ class MistralRecipeNegativeControls(unittest.TestCase):
             "  no_log_path: [/metrics, /health]\n",
         )
         self.assertTrue(any("no_log_path" in issue for issue in check_recipe_contract(mutated)))
+
+    def test_guard_fires_on_missing_neutral_performance_default(self):
+        mutated = self.BASE.replace("  scheduler_policy: balanced\n", "")
+        self.assertTrue(
+            any("scheduler_policy" in issue for issue in check_recipe_contract(mutated))
+        )
 
     def test_guard_fires_on_wrong_memory_default(self):
         mutated = self.BASE.replace('  memory_limit: "-12GiB"\n', "")

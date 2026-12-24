@@ -189,8 +189,15 @@ class UnifiedRecipeTests(unittest.TestCase):
                     clean.index("mods/glp-vector-stage"),
                 )
                 self.assertRegex(clean, r"(?m)^  no_log_path: \[/metrics, /health, /v1/models\]\s*$")
+                self.assertRegex(clean, r"(?m)^  HOME: /cache/runtime/flare/home\s*$")
                 self.assertNotRegex(clean, r"(?m)^\s*allow_origin:")
                 self.assertNotRegex(clean, r"(?m)^\s*request_log:\s*false\s*$")
+
+    def test_launcher_links_passwd_home_to_persistent_home(self):
+        mod = (REPO_ROOT / "mods" / "flare-glp-launcher" / "run.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('ln -s "${FLARE_ROOT}/home" "${runtime_home}"', mod)
 
     def test_repin_check_agrees_with_tree(self):
         tool = _load_repin_tool()

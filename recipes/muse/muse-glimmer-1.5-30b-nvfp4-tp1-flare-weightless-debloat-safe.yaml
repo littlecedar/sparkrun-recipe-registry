@@ -68,6 +68,9 @@ env:
   FLARE_NODE_RANK: "{launch.node_rank}"
   FLARE_NODE_HOST: "{launch.node_host}"
   FLARE_AUTH: "0"
+  # Persistent HOME for Flare's scheduler graph cost cache under
+  # /cache/runtime/flare/home instead of the container's ephemeral /tmp.
+  HOME: /cache/runtime/flare/home
   GLP_REPO: msuiche/Muse-Glimmer-1.5-30B-NVFP4-msuiche-steered-GLP
   GLP_REVISION: f362c111c3bc4134f6b05e53a37eb2007817ee7f
   GLP_FILE: muse-glimmer-15-ref-last-L4-51-a09-v3.gguf

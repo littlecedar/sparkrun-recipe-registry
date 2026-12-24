@@ -216,6 +216,10 @@ IGNITION_EXPORT_ARGS=(
   --prefill-chunk-size 4096
   --compile-workers 2
   --image-concurrency 4
+  # Selected combined-core performance levers (ABBA 2026-12-24): NVFP4 draft
+  # head + MXFP8 GDP. See recipes/mistral/README.md "Build, export, publish".
+  --draft-head-quantization nvfp4
+  --gdp-quantization mxfp8
 )
 [[ "${REUSE_WEIGHTS}" == "1" ]] && IGNITION_EXPORT_ARGS+=(--reuse-weights)
 if [[ -n "${EXTRA_IGNITION_ARGS}" ]]; then

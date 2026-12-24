@@ -62,6 +62,9 @@ env:
   FLARE_NODE_RANK: "{launch.node_rank}"
   FLARE_NODE_HOST: "{launch.node_host}"
   FLARE_AUTH: "0"
+  # Persistent HOME for Flare's scheduler graph cost cache under
+  # /cache/runtime/flare/home instead of the container's ephemeral /tmp.
+  HOME: /cache/runtime/flare/home
   GLP_REPO: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
   GLP_REVISION: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
   GLP_FILE: glp.dsv41-flash-1214-GLP-40-L1-30.gguf

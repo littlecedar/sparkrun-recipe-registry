@@ -46,7 +46,14 @@ renders `--max-concurrency 8`, `--memory-limit=-12GiB`,
 `--kv-cache-limit 8388608`, and the `flare-glp-proxy` dual-model arguments.
 Request logging is on by default; `no_log_path` defaults to
 `[/metrics, /health, /v1/models]` so routine health/discovery polls stay out
-of the serve log while real request/response records remain. The
+of the serve log while real request/response records remain. Both NemoChonk
+arms also declare the neutral serving defaults `scheduler_policy: balanced`,
+`mtp_draft_tokens: 3`, `no_mtp_adaptive_verification: false`,
+`prefix_cache_memory: "0G"`, and `request_log: true`, matching the shipped
+core and proxy behaviour while remaining overridable with `-o key=value` for
+measurement. Both arms set `HOME=/cache/runtime/flare/home` so Flare's scheduler
+graph cost cache persists under the runtime-cache mount; the launcher mod links
+the runtime-cache owner's passwd home to that directory. The
 memory guards come from the DS4 Flare pair
 ([`-weightless`](../ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml)
 and
@@ -207,6 +214,63 @@ failure.
 longer external eval-suite battery was not run, and no code changes
 accompanied the benchmark run.
 
+### 2026-12-24 performance work
+
+Step 0 baselines were recorded on one GB10 node with the shipped recipes and
+image (standard and debloat-safe at `-12GiB`) using the same cold/preheat/warm
+protocol. Warm `tg128` tokens/s:
+
+| Arm | Served name | C1 | C2 | C5 | C10 |
+|:--|:--|--:|--:|--:|--:|
+| standard | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | 34.81 | 59.57 | 91.26 | 91.54 |
+| standard | `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` | 33.75 | 56.67 | 92.75 | 93.53 |
+| `-debloat-safe` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | 34.17 | 58.96 | 92.43 | 95.28 |
+| `-debloat-safe` | `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` | 34.31 | 59.38 | 93.32 | 93.68 |
+
+The selected combined core adds `--draft-head-quantization nvfp4` and
+`--gdp-quantization mxfp8` to the export. Six recorded ABBA legs under
+`abba-core-combined/` (`01-cand1`, `02-base1`, `03-base2`, `04-cand2`,
+`04-base3`, `05-cand2`: three candidate, three baseline) gave candidate mean
+warm `tg128` tokens/s (baseline mean in parentheses):
+
+| Served name | C1 | C2 | C5 | C10 |
+|:--|--:|--:|--:|--:|
+| `mistralai/NemoChonk-Nano-95B-A7B-Preview` | 51.50 (35.20) | 82.99 (59.36) | 118.58 (97.36) | 117.55 (95.74) |
+| `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` | 48.61 (34.02) | 74.97 (57.16) | 113.91 (94.11) | 114.48 (93.65) |
+
+All nine paired candidate/baseline combinations were positive at every cell
+(warm +21% to +46%), above the 10-10.5% acceptance thresholds. Quality axes
+stayed `ok` with no regression against baseline minimums, and primary refusal
+stayed 6/6. Steered refusal stayed its recorded 0/6 anomalies (6 anomalies,
+benign 1/1, 0 errors) in every leg. The determinism probe recorded
+non-identical `reasoning_content` on candidate legs, so determinism is not
+established.
+
+**Step 3 matrix (primary-only ABBA).** `no_mtp_adaptive_verification=true`
+regressed `-3.1%` to `-6.3%` across warm cells and was rejected.
+`mtp_draft_tokens=1` was null (`-0.8%` to `+0.2%`, mixed signs);
+`mtp_draft_tokens=0` cannot boot the shipped core because it has no
+non-speculative decode graphs (`Error: gb10-tp1: does not include
+non-speculative decode graphs (re-export with --include-no-mtp)`).
+`scheduler_policy=throughput` gave warm C5 `+9.2%` and C10 `+7.2%`, below the
+10% threshold with C1/C2 mixed negative. `scheduler_policy=interactive` gave
+warm C5 `+19.4%` with all four pairs positive and all warm cells positive
+(C1 `+2.9%`, C2 `+2.4%`, C10 `+9.1%`), but C1/C2 stayed below the 10% target,
+`e2e_ttft` regressed at C5 (`+22.5%`) and C10 (`+8.4%`), one candidate leg
+scored house `2/4` against baseline `3/4`, and the steered name was not
+measured; it was not promoted. Disk prefix caching (`4G`) did not improve
+decode throughput or measured repeated-prefix reuse (baseline and candidate
+were both `18-19x` faster on an in-boot repeat, but the candidate's
+cross-boot first request remained `1.52s` with `host_hits 0`).
+
+No Step 3 knob cleared the strict gate; both arms retain the neutral defaults
+`scheduler_policy: balanced`, `mtp_draft_tokens: 3`,
+`no_mtp_adaptive_verification: false`, and `prefix_cache_memory: "0G"`. The
+selected combined core is staged for signed publish; the core revision pins
+remain at `4644d25c275a354b6a62c058da2d8fe4d4676fa2` until the signed commit is
+known. Receipts and generated `SUMMARY.json` are under
+`~/benchmarks/nemochonk-perf-20261224/`.
+
 ## Run and verify
 
 Install the plugin once on the host that runs sparkrun
@@ -263,3 +327,8 @@ The core's `flare inspect` reports `core.tensor_parallel: 1`, one selected
 (the Ignition `mistral5` recipe pin, whose weights are byte-identical to the
 recipe's `734979ee` top-level pin); only README.md differs between those
 upstream revisions.
+
+The exporter now carries the selected combined-core reproduction flags
+`--draft-head-quantization nvfp4` and `--gdp-quantization mxfp8`. The selected
+core is staged for signed publish; the core revision pins above remain at
+`4644d25c275a354b6a62c058da2d8fe4d4676fa2` until the signed commit is known.
