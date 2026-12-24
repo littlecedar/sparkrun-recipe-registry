@@ -22,7 +22,7 @@ The lane carries two arms:
 | Runtime | `flare-glp` (`plugins/flare_glp_runtime.py`); [install the plugin](../ds4/FLARE-GLP-PLUGIN-INSTALL.md) on the host that runs sparkrun before the first boot |
 | Model | [`mistralai/NemoChonk-Nano-95B-A7B-Preview`](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) at `734979ee6f2e51b194a223139ce58b00f7a6dde2` (95.2B total, 6.7B active, MXFP4, 1M context, text+image input) |
 | Served names | `mistralai/NemoChonk-Nano-95B-A7B-Preview` (unsteered, `steering_scale=0.0`) and `mistralai/NemoChonk-Nano-95B-A7B-Preview-Weightless` (GLP-steered, `steering_scale=1.0`) from one loaded TP=1 core |
-| Core | Published TP=1 GLP core [`littlecedar/NemoChonk-Nano-95B-A7B-Preview-FLARE-Weightless`](https://huggingface.co/littlecedar/NemoChonk-Nano-95B-A7B-Preview-FLARE-Weightless) at `4644d25c275a354b6a62c058da2d8fe4d4676fa2` |
+| Core | Published TP=1 GLP core [`littlecedar/NemoChonk-Nano-95B-A7B-Preview-FLARE-Weightless`](https://huggingface.co/littlecedar/NemoChonk-Nano-95B-A7B-Preview-FLARE-Weightless) at `06ee559ae13969d719a30874ad2fdfcc7d836277` |
 | Image | `ghcr.io/littlecedar/littlecedar-flare@sha256:36caded5f9b72a9662e49fd84bf77dc889415dc1c59831c4d8004017ea190f17` — digest-pinned public arm64 serving image from [`flare-glp/pin.json`](../../flare-glp/pin.json) (Hyperflare `flare` v0.7.10 prep `1e4df717` + `flare-glp-proxy` request logging and `no_log_path`) |
 | Vector | [`msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP`](https://huggingface.co/msuiche/NemoChonk-Nano-95B-A7B-Preview-msuiche-steered-GLP) at `d4f290d2675b34bb43628e1ca04dcb85c96e5ba3`, `nemochonk-read-rank3-v3.gguf`, SHA-256 `0eb2f33e75ccbcf72ab8db7cb96794217598edbb7c18748ceadf2e31b9e03337` — rank-3 orthonormal directions over layers 10–36 of 40 fused blocks, `project` mode, α 1.0 |
 | Topology | TP=1, one GB10 node, one rank |
@@ -266,9 +266,9 @@ cross-boot first request remained `1.52s` with `host_hits 0`).
 No Step 3 knob cleared the strict gate; both arms retain the neutral defaults
 `scheduler_policy: balanced`, `mtp_draft_tokens: 3`,
 `no_mtp_adaptive_verification: false`, and `prefix_cache_memory: "0G"`. The
-selected combined core is staged for signed publish; the core revision pins
-remain at `4644d25c275a354b6a62c058da2d8fe4d4676fa2` until the signed commit is
-known. Receipts and generated `SUMMARY.json` are under
+selected combined core is signed and published at
+`06ee559ae13969d719a30874ad2fdfcc7d836277`, which the core revision pins
+carry. Receipts and generated `SUMMARY.json` are under
 `~/benchmarks/nemochonk-perf-20261224/`.
 
 ## Run and verify
@@ -330,5 +330,5 @@ upstream revisions.
 
 The exporter now carries the selected combined-core reproduction flags
 `--draft-head-quantization nvfp4` and `--gdp-quantization mxfp8`. The selected
-core is staged for signed publish; the core revision pins above remain at
-`4644d25c275a354b6a62c058da2d8fe4d4676fa2` until the signed commit is known.
+signed core is published at `06ee559ae13969d719a30874ad2fdfcc7d836277`, which
+the core revision pins above carry.
