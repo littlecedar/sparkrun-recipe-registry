@@ -24,7 +24,10 @@ that flushes SSE in bursts clusters its gaps at zero, so the gap median is not
 the mean (this one was 18.3 ms against a 12.2 ms mean) and quoting it as the
 step cost is how 220 steps of 18.3 ms were once written beside a 2.685 s
 window. The reply is checked for the code, so the cell carries its own quality
-witness -- a decode win with a lost needle is not a win.
+witness -- a decode win with a lost needle is not a win. `ttft_s` is the first
+content chunk minus request start, set for single-chunk answers too (which have
+no decode window); the summary carries `ttft_s_median` and
+`prefill_tok_s_median` = `prompt_tokens / ttft_s`.
 
 Prompt length is calibrated against the server's own tokenizer with one small
 probe request, then verified from the streaming response's `usage.prompt_tokens`.
@@ -80,7 +83,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.3"
+VERSION = "1.4"
 DEFAULT_CPT = 3.5  # chars per token, only a starting guess; calibrated in run
 CALIBRATION_TOKENS = 8192
 REACHED_FRACTION = 0.97
@@ -220,8 +223,11 @@ def run_request(base, model, prompt, code, max_tokens, timeout, api_key,
         return rec
     _consume(resp, rec)
     st = rec["stamps"]
-    if len(st) > 1:
+    # A single content chunk is a one-step answer: it has no decode window,
+    # but its first stamp is still the time to first token.
+    if st:
         rec["ttft_s"] = round(st[0] - started, 3)
+    if len(st) > 1:
         rec["decode_s"] = round(st[-1] - st[0], 3)
         gaps = [b - a for a, b in zip(st, st[1:])]
         # The window rate, so decode_steps * ms_per_step == decode_s; the gap
@@ -331,6 +337,9 @@ def summarize(recs, concurrency, wall, min_answer_tokens=0, task="retrieval",
     steps = [r["ms_per_step"] for r in good if r.get("ms_per_step")]
     rates = [r["completion_tokens"] / r["decode_s"] for r in good
              if r.get("completion_tokens") and r.get("decode_s")]
+    ttfts = [r["ttft_s"] for r in good if r.get("ttft_s") is not None]
+    prefills = [r["prompt_tokens"] / r["ttft_s"] for r in good
+                if r.get("prompt_tokens") and r.get("ttft_s")]
     answers = [r["answer_tokens"] for r in good if r.get("answer_tokens")]
     decode_steps = [r["decode_steps"] for r in good if r.get("decode_steps")]
     tokens = sum(r["completion_tokens"] or r["steps"] for r in good)
@@ -345,6 +354,8 @@ def summarize(recs, concurrency, wall, min_answer_tokens=0, task="retrieval",
         "errors": len(recs) - len(good),
         "needle_hits": sum(1 for r in good if r["needle"]),
         "prompt_tokens": sorted({r["prompt_tokens"] for r in good if r["prompt_tokens"]}),
+        "ttft_s_median": round(statistics.median(ttfts), 3) if ttfts else None,
+        "prefill_tok_s_median": round(statistics.median(prefills), 2) if prefills else None,
         "ms_per_step_median": round(statistics.median(steps), 1) if steps else None,
         "tok_per_s_median": round(statistics.median(rates), 2) if rates else None,
         "aggregate_tok_per_s": round(tokens / wall, 2) if wall else None,
@@ -469,9 +480,10 @@ def main(argv=None):
             file=sys.stderr, flush=True)
         cells.append(cell(args, args.base_url, model, cpt, level, sent_min))
         c = cells[-1]
-        print("C%-3d wall=%8.1fs prompt=%s ms/step=%s ans=%s steps=%s tok/s=%s agg=%s "
-              "needle=%d/%d err=%d" % (
+        print("C%-3d wall=%8.1fs prompt=%s ttft=%s pref=%s ms/step=%s ans=%s steps=%s "
+              "tok/s=%s agg=%s needle=%d/%d err=%d" % (
                   c["concurrency"], c["wall_s"], c["prompt_tokens"] or "?",
+                  c["ttft_s_median"], c["prefill_tok_s_median"],
                   c["ms_per_step_median"], c["answer_tokens_median"],
                   c["decode_steps_median"], c["tok_per_s_median"],
                   c["aggregate_tok_per_s"], c["needle_hits"], c["concurrency"],
@@ -537,6 +549,12 @@ def selftest():
     cell_ = summarize([rec, dict(rec)], 2, 4.0)
     assert cell_["needle_hits"] == 2 and cell_["ms_per_step_median"] == 20.0, cell_
     assert cell_["aggregate_tok_per_s"] == 50.0, cell_
+    assert cell_["ttft_s_median"] is None and cell_["prefill_tok_s_median"] is None, cell_
+    single = {"error": None, "needle": True, "ttft_s": 10.0,
+              "prompt_tokens": 200000, "completion_tokens": 1, "steps": 1}
+    single_cell = summarize([single], 1, 11.0)
+    assert single_cell["ttft_s_median"] == 10.0, single_cell
+    assert single_cell["prefill_tok_s_median"] == 20000.0, single_cell
     assert verdict([cell_], 200000) == [], verdict([cell_], 200000)
     short = dict(cell_, prompt_tokens=[1000])
     assert verdict([short], 200000), "short prompt must be a finding"

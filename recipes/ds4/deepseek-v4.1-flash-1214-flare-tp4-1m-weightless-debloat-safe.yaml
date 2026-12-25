@@ -101,6 +101,13 @@ defaults:
   max_body_bytes: 134217728
   proxy_startup_timeout: 180s
   no_log_path: [/metrics, /health, /v1/models]
+  # Neutral serving defaults: explicit current behaviour, overridable with -o
+  # for performance measurements.
+  scheduler_policy: balanced
+  mtp_draft_tokens: 7
+  no_mtp_adaptive_verification: false
+  prefix_cache_memory: "0G"
+  request_log: true
 readiness:
   # The proxy binds 8000 only after Helios loads all ranks and /v1/models
   # advertises steering_scale covering steered_alpha.
