@@ -916,6 +916,28 @@ below the 5.6% warning line, and KV admission fell by roughly 10,000 pages
 for the operator's promote decision; no OOM or earlyoom kill occurred, and
 `.32-.34` minima were 6.51-6.56%.
 
+**Production working conditions (2026-12-25).** A separate single-boot ladder
+ran on the restored production serve (job `645df5937d7c3131_9537e2697b75`,
+boot `2026-12-25T20:27:06Z`, core `ff36ca70…`): one cold 1M-token stock cell,
+the fixed explicit chat preheat (two non-stream `/v1/chat/completions`
+requests, `max_tokens=64`, `temperature=0`; excluded from metrics), then
+warm-same and warm-new 1M cells (`long-generation`, `max_tokens=768`,
+`min_answer_tokens=128`, needle true on every pass). These absolute production
+numbers are separate from the Step 2 candidate/base deltas above:
+
+| Pass | Prompt tokens | TTFT s | Prefill tok/s | Decode tok/s | `.31` min MemAvailable |
+|:--|--:|--:|--:|--:|--:|
+| Cold | 1,047,083 | 92.2 | 11,356.65 | 65.42 | 5.672% |
+| Warm-same (prefix hit) | 1,047,083 | 0.15 | 6,980,553 (prefix hit) | 72.02 | 5.695% |
+| Warm-new (fresh prefix) | 1,047,085 | 79.93 | 13,099.7 | 75.60 | 5.221% |
+
+The `.31` whole-ladder minimum was **5.221% at warm-new**, below the 5.6%
+warning line but above the 4% earlyoom guard; no earlyoom kill occurred, and
+`.32-.34` minima stayed 6.56-6.60%. Warm-same decode was +10.09% and warm-new
+decode +15.56% over cold; warm-new prefill was +15.35% and TTFT -13.31%.
+Warm-same TTFT 0.15 s and prefill 6,980,553 tok/s are prefix-cache hits; its
+decode is the comparable warm number.
+
 The winning dev core is staged at
 `<node-31>:/home/red/.cache/flare-glp-prep-dsv41-step2/exports/models/deepseek-ai_2FDeepSeek-V4.1-Flash-1214/gb10-tp4-202612250526`
 and in the four ranks' `runtime-cache/.../step2-dev/flare` directories. The
