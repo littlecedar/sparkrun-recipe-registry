@@ -1809,6 +1809,25 @@ Warm-same decode was +11.69% / +13.21%, warm-new +13.71% / -2.84%, and
 steered decode +12.49% / +6.07%. Needles were true, prompt tokens were verified,
 and full 6/6 verify passed (`rc=0`) on every retained boot.
 
+**Production working conditions (2026-12-25).** A separate single-boot ladder
+ran on the restored production serve (job `645df5937d7c3131_9537e2697b75`,
+boot `2026-12-25T20:27:06Z`, core `ff36ca70…`): cold 1M-token stock cell,
+fixed explicit chat preheat (two non-stream `/v1/chat/completions` requests,
+`max_tokens=64`, `temperature=0`; excluded from metrics), then warm-same and
+warm-new 1M cells (`long-generation`, `max_tokens=768`, `min_answer_tokens=128`,
+needle true on every pass). These absolute production numbers are separate
+from the Step 2 candidate/base deltas above:
+
+| Pass | Prompt tokens | TTFT s | Prefill tok/s | Decode tok/s | `.31` min MemAvailable |
+|:--|--:|--:|--:|--:|--:|
+| Cold | 1,047,083 | 92.2 | 11,356.65 | 65.42 | 5.672% |
+| Warm-same (prefix hit) | 1,047,083 | 0.15 | 6,980,553 (prefix hit) | 72.02 | 5.695% |
+| Warm-new (fresh prefix) | 1,047,085 | 79.93 | 13,099.7 | 75.60 | 5.221% |
+
+The `.31` whole-ladder minimum was **5.221% at warm-new**, below the 5.6%
+warning line but above the 4% earlyoom guard; no earlyoom kill occurred, and
+`.32-.34` minima stayed 6.56-6.60%.
+
 **Safety tradeoffs recorded for the operator promote decision:**
 - `.31` minimum MemAvailable reached **5.1945% / 5.1570%**, below the 5.6%
   warning line; `.32-.34` minima were 6.51-6.56%. No OOM or earlyoom kill
