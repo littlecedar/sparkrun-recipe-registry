@@ -782,7 +782,7 @@ repo, itself a downstream of MiaAI-Lab's).
 | Recipe | `recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` |
 | Runtime | `flare-glp` — `plugins/flare_glp_runtime.py`: stock Hyperflare `flare` behind the Rust `flare-glp-proxy` model-alias proxy |
 | Plugin | Out-of-tree; [install and enable it](FLARE-GLP-PLUGIN-INSTALL.md) on the host that runs sparkrun before the first boot |
-| Model | [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) at `1589ebaa…` for runtime-cache identity; serves the published `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` TP=4 GLP core at `94496e4a…` |
+| Model | [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) at `1589ebaa…` for runtime-cache identity; serves the published `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` TP=4 GLP core at `ff36ca70…` |
 | Second name | `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`, the same loaded core with the GLP-L40 spec-v3 vector (layers 1-30) applied per request at `steering_scale=1.0` |
 | Topology | TP=4, four GB10 nodes, one rank per node, switched ConnectX-7 RoCEv2 |
 | Context / concurrency | 1,048,576-token scheduler ceiling; `max_num_seqs: 16` and `kv_cache_limit: 8388608` (nominally 65,536 KV pages; desktop-full host safe default) |
@@ -883,7 +883,7 @@ recipe now uses the desktop-full host safe defaults (`16GiB` cache,
 sparkrun run recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe.yaml
 ```
 
-### Chunk-16384 promotion candidate (pending operator clearance)
+### Chunk-16384 promotion (published 2026-12-25)
 
 The 2026-12-25 Step 2 ABBA compared the `sparkarena-longctx` export
 (`prefill_chunk_size: 16384`, payload sha256
@@ -895,6 +895,13 @@ same image, quartet, and serving flags. The candidate won both pairs on cold
 TTFT and prefill, with needles true, prompt tokens verified, and full 6/6
 verify (`rc=0`) on every retained boot:
 
+Operator selected `promote=publish_cutover` and published the signed revision
+`ff36ca70ba088f733c220940948d35fece1ad077` on 2026-12-25 (observed HF commit
+differs from `94496e4…`: `model.safetensors` is 16,717,849 bytes with LFS oid
+`caf8ba7f…`, and the signed tree carries 199 files plus `.gitattributes`,
+including `weights/tp4/rank-0..3` and `deployments/`). Both 1214 recipes now
+pin that revision.
+
 | Pair | Cold TTFT s cand/base | Prefill tok/s cand/base | Decode tok/s cand/base | KV pages cand/base | `.31` min MemAvailable cand/base |
 |:--|:--|:--|:--|:--|:--|
 | 1 | 83.612 / 95.584 (-12.53%) | 12523.13 / 10954.58 (+14.32%) | 82.66 / 72.16 (+14.55%) | 70,113 / 80,474 | 5.1945% / 5.6136% |
@@ -905,17 +912,18 @@ steered decode +12.49% / +6.07%; no decode regression exceeded 5%. The
 candidate boots recorded `.31` MemAvailable minima **5.1945% / 5.1570%**,
 below the 5.6% warning line, and KV admission fell by roughly 10,000 pages
 (`80,474/80,725` to `70,113/69,859`), below the debloat-safe recipe's nominal
-81,920-page cap. Neither tradeoff is silently accepted: both are recorded for
-**operator clearance before cutover or a production restart**; no OOM or
-earlyoom kill occurred, and `.32-.34` minima were 6.51-6.56%.
+81,920-page cap. Neither tradeoff is silently accepted: both remain recorded
+for the operator's promote decision; no OOM or earlyoom kill occurred, and
+`.32-.34` minima were 6.51-6.56%.
 
-The core remains staged at
+The winning dev core is staged at
 `<node-31>:/home/red/.cache/flare-glp-prep-dsv41-step2/exports/models/deepseek-ai_2FDeepSeek-V4.1-Flash-1214/gb10-tp4-202612250526`
-and in the four ranks' `runtime-cache/.../step2-dev/flare` directories. Both
-1214 recipes intentionally remain pinned to the published
-`94496e4adea3256a4b9f873fb67c5539b202fe20` core until the operator signs and
-publishes a new revision; do not cut over or restart production on the
-candidate before that publication and the operator's tradeoff decision.
+and in the four ranks' `runtime-cache/.../step2-dev/flare` directories. The
+published signed snapshot at `ff36ca70ba088f733c220940948d35fece1ad077` is
+pre-staged in the shared HF cache on all four ranks
+(`/mnt/beegfs/huggingface/hub/models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/ff36ca70ba088f733c220940948d35fece1ad077`,
+200 files including `.gitattributes`, model sha256 `caf8ba7f…`). Both 1214
+recipes pin `ff36ca70…`.
 
 Export invocation used for the winning core:
 
@@ -3819,7 +3827,7 @@ lane can serve:
   (`deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaad349c28fa53ee02584ff0b48c1728522`)
   is only the runtime-cache leaf and served metadata, while the serving weights
   come from `flare_glp.source`
-  (`littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` @ `94496e4adea3256a4b9f873fb67c5539b202fe20`).
+  (`littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` @ `ff36ca70ba088f733c220940948d35fece1ad077`).
 - **receipt and contract** — swapping the top-level model would break the
   runtime-cache-leaf/published-source contract and orphan the 2026-12-19
   measured receipt.
