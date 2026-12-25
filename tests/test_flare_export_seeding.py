@@ -1,4 +1,4 @@
-"""Behavioral checks for the Flare export credential and trust transfers."""
+"""Behavioral checks for the Flare export script and its credential transfers."""
 
 from __future__ import annotations
 
@@ -59,6 +59,70 @@ PUBLISH_STAGE_HELPERS = PUBLISH_SOURCE[_publish_helpers_start:_publish_helpers_e
 _publish_transfer_start = PUBLISH_SOURCE.index('    if is_local_host "${h}"; then\n      cp -al "${pub_real}/."')
 _publish_transfer_end = PUBLISH_SOURCE.index("\n    fi\n", _publish_transfer_start) + len("\n    fi\n")
 PUBLISH_STAGE_TRANSFER = PUBLISH_SOURCE[_publish_transfer_start:_publish_transfer_end]
+
+
+class ExportRoceSpinLimit(unittest.TestCase):
+    HOSTS = "spark-a.example,spark-b.example,spark-c.example,spark-d.example"
+
+    def _dry_run(self, *extra_args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "bash",
+                str(EXPORT_SCRIPT),
+                "--hosts",
+                self.HOSTS,
+                "--rendezvous-ip",
+                "192.0.2.1",
+                "--hf-home",
+                "/cache/huggingface",
+                "--dry-run",
+                *extra_args,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    @staticmethod
+    def _rank0_args(stdout: str) -> list[str]:
+        line = next(
+            line for line in stdout.splitlines() if line.strip().startswith("rank 0 cmd:")
+        )
+        return shlex.split(line.split("rank 0 cmd:", 1)[1])
+
+    def test_default_sparkarena_forwards_explicit_20000000(self) -> None:
+        default = self._dry_run()
+        explicit = self._dry_run("--roce-spin-limit", "20000000")
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        args = self._rank0_args(default.stdout)
+        self.assertEqual(args[args.index("--roce-spin-limit") + 1], "20000000")
+        self.assertIn("  roce_spin:     20000000\n", default.stdout)
+        self.assertEqual(
+            self._rank0_args(default.stdout),
+            self._rank0_args(explicit.stdout),
+        )
+
+    def test_custom_spin_limit_reaches_rank0_export(self) -> None:
+        proc = self._dry_run("--roce-spin-limit", "123456")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        args = self._rank0_args(proc.stdout)
+        self.assertEqual(args[args.index("--roce-spin-limit") + 1], "123456")
+        self.assertIn("  roce_spin:     123456\n", proc.stdout)
+
+    def test_invalid_spin_limits_are_rejected(self) -> None:
+        for value in ("0", "-1", "abc", "4294967296"):
+            with self.subTest(value=value):
+                proc = self._dry_run("--roce-spin-limit", value)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("--roce-spin-limit", proc.stderr)
+
+    def test_extra_ignition_args_cannot_override_spin_limit(self) -> None:
+        for extra in ("--roce-spin-limit 5", "--roce-spin-limit=5"):
+            with self.subTest(extra=extra):
+                proc = self._dry_run("--extra-ignition-args", extra)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("--extra-ignition-args must not set --roce-spin-limit", proc.stderr)
 
 
 class ExportSeeding(unittest.TestCase):

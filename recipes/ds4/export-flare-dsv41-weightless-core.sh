@@ -41,6 +41,7 @@ PROFILE="sparkarena"
 PREFILL_CHUNK_SIZE=""
 MLA_COMPUTE_MODE=""
 NATIVE_DENSE_ACTIVATIONS=0
+ROCE_SPIN_LIMIT="20000000"
 REUSE_WEIGHTS=0
 EXTRA_IGNITION_ARGS=""
 DO_STAGE=1
@@ -106,10 +107,12 @@ Options:
   --native-dense-activations Opt-in: pass --native-dense-activations (requires
                              preparation image support)
   --mla-compute-mode MODE    Opt-in: MLA compute mode (sparkarena default: bf16)
+  --roce-spin-limit N        Ignition RoCE spin limit (default: 20000000)
   --reuse-weights            Pass --reuse-weights to ignition export
   --extra-ignition-args STR  Additional flags appended to rank 0 `ignition export`
                              (must not set --prefill-chunk-size,
-                             --native-dense-activations, or --mla-compute-mode)
+                             --native-dense-activations, --mla-compute-mode,
+                             or --roce-spin-limit)
   --no-stage                 Skip legacy local staging to sparkrun runtime-cache
                              (recommended for published-source serving)
   --force-stage              Replace an existing local staged core (moves prior core aside)
@@ -144,6 +147,7 @@ while [[ $# -gt 0 ]]; do
     --prefill-chunk-size) PREFILL_CHUNK_SIZE="${2:?--prefill-chunk-size requires an integer}"; shift 2 ;;
     --native-dense-activations) NATIVE_DENSE_ACTIVATIONS=1; shift ;;
     --mla-compute-mode) MLA_COMPUTE_MODE="${2:?--mla-compute-mode requires a value}"; shift 2 ;;
+    --roce-spin-limit) ROCE_SPIN_LIMIT="${2:?--roce-spin-limit requires an integer}"; shift 2 ;;
     --reuse-weights) REUSE_WEIGHTS=1; shift ;;
     --extra-ignition-args) EXTRA_IGNITION_ARGS="${2:?--extra-ignition-args requires a value}"; shift 2 ;;
     --no-stage) DO_STAGE=0; shift ;;
@@ -184,6 +188,10 @@ if [[ -n "${MLA_COMPUTE_MODE}" ]]; then
   [[ "${MLA_COMPUTE_MODE}" =~ ^[A-Za-z0-9._-]+$ ]] \
     || die "--mla-compute-mode must be a non-empty flag value (got: ${MLA_COMPUTE_MODE})"
 fi
+[[ "${ROCE_SPIN_LIMIT}" =~ ^[1-9][0-9]*$ ]] \
+  || die "--roce-spin-limit must be a positive integer (got: ${ROCE_SPIN_LIMIT})"
+(( ROCE_SPIN_LIMIT <= 4294967295 )) \
+  || die "--roce-spin-limit must be at most 4294967295 (got: ${ROCE_SPIN_LIMIT})"
 
 declare -a EXTRA_IGN_ARR=()
 if [[ -n "${EXTRA_IGNITION_ARGS}" ]]; then
@@ -197,6 +205,8 @@ for _extra_arg in "${EXTRA_IGN_ARR[@]}"; do
       die "--extra-ignition-args must not set --native-dense-activations; use --native-dense-activations" ;;
     --mla-compute-mode|--mla-compute-mode=*)
       die "--extra-ignition-args must not set --mla-compute-mode; use --mla-compute-mode" ;;
+    --roce-spin-limit|--roce-spin-limit=*)
+      die "--extra-ignition-args must not set --roce-spin-limit; use --roce-spin-limit" ;;
   esac
 done
 
@@ -319,6 +329,7 @@ IGNITION_EXPORT_ARGS=(
   --rendezvous "${RENDEZVOUS}"
   --verbose
   --steering-sidecar /work/glp/vector.gguf
+  --roce-spin-limit "${ROCE_SPIN_LIMIT}"
 )
 
 if [[ "${PROFILE}" == "sparkarena" || "${PROFILE}" == "sparkarena-longctx" ]]; then
@@ -377,6 +388,7 @@ if [[ "${DRY_RUN}" == "1" ]]; then
   prefill_chunk: ${PREFILL_CHUNK_SIZE}
   mla_compute:   ${MLA_COMPUTE_MODE:-<unset>}
   native_dense:  ${NATIVE_DENSE_ACTIVATIONS}
+  roce_spin:     ${ROCE_SPIN_LIMIT}
   model_key:     ${MODEL_KEY}
   stage_dir:     ${STAGE_DIR_OVERRIDE:-<HOST_HOME>/.cache/sparkrun/runtime-cache/vllm/${MODEL_KEY}/flare}
   rank 0 cmd:    ${IGNITION_EXPORT_ARGS[*]}
