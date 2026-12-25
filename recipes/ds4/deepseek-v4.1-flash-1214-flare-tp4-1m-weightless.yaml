@@ -6,7 +6,7 @@ model_revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
 flare_glp:
   source:
     repository: littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
-    revision: 94496e4adea3256a4b9f873fb67c5539b202fe20
+    revision: ff36ca70ba088f733c220940948d35fece1ad077
     publisher_namespace: littlecedar
     publisher_public_key: cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce
     publisher_name: Little Cedar Group
@@ -19,7 +19,7 @@ distribution_config:
       # Published TP=4 GLP core and steering vector; the top-level model is
       # the runtime-cache leaf, not the served weights.
       - name: littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
-        revision: 94496e4adea3256a4b9f873fb67c5539b202fe20
+        revision: ff36ca70ba088f733c220940948d35fece1ad077
       - name: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
         revision: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
 min_nodes: 4
@@ -32,7 +32,8 @@ description: >-
   (`steering_scale=0.0`) and GLP-steered
   `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` (`steering_scale=1.0`,
   GLP-L40 spec-v3 vector, layers 1-30) from one loaded TP=4 runtime core with
-  automatic PrefixHistory cache isolation.
+  automatic PrefixHistory cache isolation. Serves the published chunk-16384
+  core at `ff36ca70ba088f733c220940948d35fece1ad077`.
 metadata:
   model_url: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
