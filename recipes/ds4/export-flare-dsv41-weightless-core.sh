@@ -38,6 +38,9 @@ SPARKRUN_CACHE_OVERRIDE=""
 STAGE_DIR_OVERRIDE=""
 
 PROFILE="sparkarena"
+PREFILL_CHUNK_SIZE=""
+MLA_COMPUTE_MODE=""
+NATIVE_DENSE_ACTIVATIONS=0
 REUSE_WEIGHTS=0
 EXTRA_IGNITION_ARGS=""
 DO_STAGE=1
@@ -88,14 +91,25 @@ Options:
   --stage-dir DIR            Explicit per-host `/cache/runtime/flare` destination
                              for legacy local staging (overrides
                              --sparkrun-cache-dir leaf derivation)
-  --profile NAME             sparkarena | minimal (default: sparkarena)
+  --profile NAME             sparkarena | sparkarena-longctx | minimal
+                             (default: sparkarena)
                                sparkarena: proven GB10 TP=4 flags (mc=32,
                                  chunk=8192, packed-prefill, dspark draft=7,
                                  graph-budget=80, token-cap=256, nvfp4/fp8,
                                  csf, bf16 mla, row-shard prefill+attn, vps)
+                               sparkarena-longctx: sparkarena flags with
+                                 chunk=16384 for long-context (default chunk
+                                 only; monitor the host memory floor and KV)
                                minimal:    recipe defaults with mc=32, chunk=8192
+  --prefill-chunk-size N     Prompt tokens per prefill step, multiple of 64
+                             (default: 16384 for sparkarena-longctx, 8192 otherwise)
+  --native-dense-activations Opt-in: pass --native-dense-activations (requires
+                             preparation image support)
+  --mla-compute-mode MODE    Opt-in: MLA compute mode (sparkarena default: bf16)
   --reuse-weights            Pass --reuse-weights to ignition export
   --extra-ignition-args STR  Additional flags appended to rank 0 `ignition export`
+                             (must not set --prefill-chunk-size,
+                             --native-dense-activations, or --mla-compute-mode)
   --no-stage                 Skip legacy local staging to sparkrun runtime-cache
                              (recommended for published-source serving)
   --force-stage              Replace an existing local staged core (moves prior core aside)
@@ -126,7 +140,10 @@ while [[ $# -gt 0 ]]; do
     --work-root) WORK_ROOT_OVERRIDE="${2:?--work-root requires a path}"; shift 2 ;;
     --sparkrun-cache-dir) SPARKRUN_CACHE_OVERRIDE="${2:?--sparkrun-cache-dir requires a path}"; shift 2 ;;
     --stage-dir) STAGE_DIR_OVERRIDE="${2:?--stage-dir requires a path}"; shift 2 ;;
-    --profile) PROFILE="${2:?--profile requires sparkarena|minimal}"; shift 2 ;;
+    --profile) PROFILE="${2:?--profile requires sparkarena|sparkarena-longctx|minimal}"; shift 2 ;;
+    --prefill-chunk-size) PREFILL_CHUNK_SIZE="${2:?--prefill-chunk-size requires an integer}"; shift 2 ;;
+    --native-dense-activations) NATIVE_DENSE_ACTIVATIONS=1; shift ;;
+    --mla-compute-mode) MLA_COMPUTE_MODE="${2:?--mla-compute-mode requires a value}"; shift 2 ;;
     --reuse-weights) REUSE_WEIGHTS=1; shift ;;
     --extra-ignition-args) EXTRA_IGNITION_ARGS="${2:?--extra-ignition-args requires a value}"; shift 2 ;;
     --no-stage) DO_STAGE=0; shift ;;
@@ -144,9 +161,44 @@ done
 [[ -n "${HOSTS_CSV}" ]] || die "--hosts H0,H1,H2,H3 is required"
 [[ -n "${RENDEZVOUS_IP}" ]] || die "--rendezvous-ip IPV4 is required"
 case "${PROFILE}" in
-  sparkarena|minimal) ;;
-  *) die "--profile must be sparkarena or minimal (got: ${PROFILE})" ;;
+  sparkarena|sparkarena-longctx|minimal) ;;
+  *) die "--profile must be sparkarena, sparkarena-longctx, or minimal (got: ${PROFILE})" ;;
 esac
+
+if [[ -z "${PREFILL_CHUNK_SIZE}" ]]; then
+  if [[ "${PROFILE}" == "sparkarena-longctx" ]]; then
+    PREFILL_CHUNK_SIZE=16384
+  else
+    PREFILL_CHUNK_SIZE=8192
+  fi
+fi
+[[ "${PREFILL_CHUNK_SIZE}" =~ ^[1-9][0-9]*$ ]] \
+  || die "--prefill-chunk-size must be a positive integer (got: ${PREFILL_CHUNK_SIZE})"
+(( PREFILL_CHUNK_SIZE % 64 == 0 )) \
+  || die "--prefill-chunk-size must be a multiple of 64 (got: ${PREFILL_CHUNK_SIZE})"
+
+if [[ -z "${MLA_COMPUTE_MODE}" && "${PROFILE}" != "minimal" ]]; then
+  MLA_COMPUTE_MODE="bf16"
+fi
+if [[ -n "${MLA_COMPUTE_MODE}" ]]; then
+  [[ "${MLA_COMPUTE_MODE}" =~ ^[A-Za-z0-9._-]+$ ]] \
+    || die "--mla-compute-mode must be a non-empty flag value (got: ${MLA_COMPUTE_MODE})"
+fi
+
+declare -a EXTRA_IGN_ARR=()
+if [[ -n "${EXTRA_IGNITION_ARGS}" ]]; then
+  read -r -a EXTRA_IGN_ARR <<< "${EXTRA_IGNITION_ARGS}"
+fi
+for _extra_arg in "${EXTRA_IGN_ARR[@]}"; do
+  case "${_extra_arg}" in
+    --prefill-chunk-size|--prefill-chunk-size=*)
+      die "--extra-ignition-args must not set --prefill-chunk-size; use --prefill-chunk-size or --profile sparkarena-longctx" ;;
+    --native-dense-activations|--native-dense-activations=*)
+      die "--extra-ignition-args must not set --native-dense-activations; use --native-dense-activations" ;;
+    --mla-compute-mode|--mla-compute-mode=*)
+      die "--extra-ignition-args must not set --mla-compute-mode; use --mla-compute-mode" ;;
+  esac
+done
 
 # Validate IPv4 (non-loopback, non-unspecified) and port range.
 python3 - "${RENDEZVOUS_IP}" "${RENDEZVOUS_PORT}" <<'PY' || exit 2
@@ -269,10 +321,10 @@ IGNITION_EXPORT_ARGS=(
   --steering-sidecar /work/glp/vector.gguf
 )
 
-if [[ "${PROFILE}" == "sparkarena" ]]; then
+if [[ "${PROFILE}" == "sparkarena" || "${PROFILE}" == "sparkarena-longctx" ]]; then
   IGNITION_EXPORT_ARGS+=(
     --max-concurrency 32
-    --prefill-chunk-size 8192
+    --prefill-chunk-size "${PREFILL_CHUNK_SIZE}"
     --packed-prefill
     --speculative-method dspark
     --mtp-draft-tokens 7
@@ -281,7 +333,7 @@ if [[ "${PROFILE}" == "sparkarena" ]]; then
     --draft-head-quantization nvfp4
     --markov-head-quantization fp8
     --expert-scale-compression csf
-    --mla-compute-mode bf16
+    --mla-compute-mode "${MLA_COMPUTE_MODE:-bf16}"
     --row-shard-prefill
     --row-shard-attention
     --vocabulary-parallel-sampling
@@ -292,15 +344,21 @@ if [[ "${PROFILE}" == "sparkarena" ]]; then
 else
   IGNITION_EXPORT_ARGS+=(
     --max-concurrency 32
-    --prefill-chunk-size 8192
+    --prefill-chunk-size "${PREFILL_CHUNK_SIZE}"
     --compile-workers 2
     --image-concurrency 4
   )
+  if [[ -n "${MLA_COMPUTE_MODE}" ]]; then
+    IGNITION_EXPORT_ARGS+=(--mla-compute-mode "${MLA_COMPUTE_MODE}")
+  fi
+fi
+
+if [[ "${NATIVE_DENSE_ACTIVATIONS}" == "1" ]]; then
+  IGNITION_EXPORT_ARGS+=(--native-dense-activations)
 fi
 
 [[ "${REUSE_WEIGHTS}" == "1" ]] && IGNITION_EXPORT_ARGS+=(--reuse-weights)
-if [[ -n "${EXTRA_IGNITION_ARGS}" ]]; then
-  read -r -a EXTRA_IGN_ARR <<< "${EXTRA_IGNITION_ARGS}"
+if (( ${#EXTRA_IGN_ARR[@]} > 0 )); then
   IGNITION_EXPORT_ARGS+=("${EXTRA_IGN_ARR[@]}")
 fi
 IGNITION_EXPORT_ARGS+=(-- "${MODEL_REPO}@${MODEL_REVISION}")
@@ -316,6 +374,9 @@ if [[ "${DRY_RUN}" == "1" ]]; then
   glp_vector:    ${GLP_PATH:-${HF_HOME_HOST}/hub/${GLP_REPO_DIR}/snapshots/${GLP_REVISION}/${GLP_FILE}}
   glp_sha256:    ${GLP_SHA256}
   profile:       ${PROFILE}
+  prefill_chunk: ${PREFILL_CHUNK_SIZE}
+  mla_compute:   ${MLA_COMPUTE_MODE:-<unset>}
+  native_dense:  ${NATIVE_DENSE_ACTIVATIONS}
   model_key:     ${MODEL_KEY}
   stage_dir:     ${STAGE_DIR_OVERRIDE:-<HOST_HOME>/.cache/sparkrun/runtime-cache/vllm/${MODEL_KEY}/flare}
   rank 0 cmd:    ${IGNITION_EXPORT_ARGS[*]}
@@ -763,7 +824,8 @@ REMOTE
 run_host_script "${HOSTS[0]}" \
   "${HOST_WORK_ROOTS[0]}" "${EXPORT_HOST_DIR}" "${RUN_ID}" "${PREPARE_IMAGE}" \
   "${MODEL_REPO}" "${MODEL_REVISION}" "${GLP_REPO}" "${GLP_REVISION}" \
-  "${GLP_FILE}" "${GLP_SHA256}" "${PROFILE}" "${PUB_FP}" <<'REMOTE'
+  "${GLP_FILE}" "${GLP_SHA256}" "${PROFILE}" "${PREFILL_CHUNK_SIZE}" \
+  "${MLA_COMPUTE_MODE}" "${NATIVE_DENSE_ACTIVATIONS}" "${PUB_FP}" <<'REMOTE'
 set -euo pipefail
 wroot="$1"
 cat > "${wroot}/latest-export.env.new.$$" <<EOF
@@ -781,7 +843,10 @@ GLP_REVISION=$(printf '%q' "$8")
 GLP_FILE=$(printf '%q' "$9")
 GLP_SHA256=$(printf '%q' "${10}")
 PROFILE=$(printf '%q' "${11}")
-PUBLISHER_FINGERPRINT=$(printf '%q' "${12}")
+PREFILL_CHUNK_SIZE=$(printf '%q' "${12}")
+MLA_COMPUTE_MODE=$(printf '%q' "${13}")
+NATIVE_DENSE_ACTIVATIONS=$(printf '%q' "${14}")
+PUBLISHER_FINGERPRINT=$(printf '%q' "${15}")
 EOF
 mv -f "${wroot}/latest-export.env.new.$$" "${wroot}/latest-export.env"
 REMOTE
