@@ -48,6 +48,10 @@ GLP_REVISION="6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2"
 GLP_FILE="glp.dsv41-flash-1214-GLP-40-L1-30.gguf"
 GLP_SHA256="8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633"
 PROFILE="sparkarena"
+_CLI_PROFILE=""
+PREFILL_CHUNK_SIZE=""
+MLA_COMPUTE_MODE=""
+NATIVE_DENSE_ACTIVATIONS=""
 
 usage() {
   cat <<'EOF'
@@ -73,6 +77,9 @@ Options:
                              (default: ~/.cache/flare-glp-prep)
   --core-dir DIR             Explicit path to exported core directory (default:
                              EXPORTED_CORE_DIR from <work-root>/latest-export.env)
+  --profile NAME             Preparation profile provenance: sparkarena |
+                             sparkarena-longctx | minimal (default: from
+                             latest-export.env or sparkarena)
   --dev-publisher PATH       Source development-publisher.json (default: from
                              latest-export.env or <work-root>/private/development-publisher.json)
   --prepare-image REF        Preparation Docker image carrying ignition/flare/hf
@@ -115,6 +122,7 @@ while [[ $# -gt 0 ]]; do
     --hf-repo) HF_REPO="${2:?--hf-repo requires ORG/REPO}"; shift 2 ;;
     --work-root) WORK_ROOT="${2:?--work-root requires a path}"; shift 2 ;;
     --core-dir) CORE_DIR="${2:?--core-dir requires a path}"; shift 2 ;;
+    --profile) _CLI_PROFILE="${2:?--profile requires sparkarena|sparkarena-longctx|minimal}"; shift 2 ;;
     --dev-publisher) DEV_PUBLISHER_JSON="${2:?--dev-publisher requires a path}"; shift 2 ;;
     --prepare-image) PREPARE_IMAGE="${2:?--prepare-image requires a value}"; shift 2 ;;
     --signing-key-dir) SIGNING_KEY_DIR="${2:?--signing-key-dir requires a path}"; shift 2 ;;
@@ -146,13 +154,51 @@ if [[ -f "${LATEST_ENV}" ]]; then
   _cli_core="${CORE_DIR}"
   _cli_devpub="${DEV_PUBLISHER_JSON}"
   _cli_img="${PREPARE_IMAGE}"
+  _cli_profile="${_CLI_PROFILE}"
   # shellcheck source=/dev/null
   . "${LATEST_ENV}"
   [[ -n "${_cli_core}" ]] && CORE_DIR="${_cli_core}" || CORE_DIR="${EXPORTED_CORE_DIR:-${CORE_DIR}}"
   [[ -n "${_cli_devpub}" ]] && DEV_PUBLISHER_JSON="${_cli_devpub}" || DEV_PUBLISHER_JSON="${DEV_PUBLISHER_JSON:-${WORK_ROOT}/private/development-publisher.json}"
   [[ "${_cli_img}" != "littlecedar-flare-prepare:dsv41-weightless-acc2dca5" ]] && PREPARE_IMAGE="${_cli_img}"
+  if [[ -n "${_cli_profile}" && "${_cli_profile}" != "${PROFILE}" ]]; then
+    PREFILL_CHUNK_SIZE=""
+    MLA_COMPUTE_MODE=""
+    NATIVE_DENSE_ACTIVATIONS=""
+  fi
 fi
+[[ -n "${_CLI_PROFILE}" ]] && PROFILE="${_CLI_PROFILE}"
 DEV_PUBLISHER_JSON="${DEV_PUBLISHER_JSON:-${WORK_ROOT}/private/development-publisher.json}"
+
+case "${PROFILE}" in
+  sparkarena|sparkarena-longctx|minimal) ;;
+  *) die "--profile/PROFILE must be sparkarena, sparkarena-longctx, or minimal (got: ${PROFILE})" ;;
+esac
+
+if [[ "${PROFILE}" == "sparkarena-longctx" ]]; then
+  _profile_default_chunk=16384
+  _profile_default_mla="bf16"
+elif [[ "${PROFILE}" == "sparkarena" ]]; then
+  _profile_default_chunk=8192
+  _profile_default_mla="bf16"
+else
+  _profile_default_chunk=8192
+  _profile_default_mla=""
+fi
+PROFILE_PREFILL_CHUNK_SIZE="${PREFILL_CHUNK_SIZE:-${_profile_default_chunk}}"
+PROFILE_MLA_COMPUTE_MODE="${MLA_COMPUTE_MODE:-${_profile_default_mla}}"
+PROFILE_NATIVE_DENSE_ACTIVATIONS="${NATIVE_DENSE_ACTIVATIONS:-0}"
+if [[ "${PROFILE}" == "minimal" ]]; then
+  _profile_details="TP=4, \`max_concurrency=32\`, \`prefill_chunk_size=${PROFILE_PREFILL_CHUNK_SIZE}\`, \`compile_workers=2\`, \`image_concurrency=4\`"
+  if [[ -n "${PROFILE_MLA_COMPUTE_MODE}" ]]; then
+    _profile_details+=", \`mla_compute_mode=${PROFILE_MLA_COMPUTE_MODE}\`"
+  fi
+else
+  _profile_details="TP=4, \`max_concurrency=32\`, \`prefill_chunk_size=${PROFILE_PREFILL_CHUNK_SIZE}\`, \`packed_prefill=true\`, DSpark \`mtp_draft_tokens=7\`, \`mla_compute_mode=${PROFILE_MLA_COMPUTE_MODE:-bf16}\`, \`expert_scale_compression=csf\`"
+fi
+if [[ "${PROFILE_NATIVE_DENSE_ACTIVATIONS}" == "1" ]]; then
+  _profile_details+=", \`native_dense_activations=true\`"
+fi
+PROFILE_DETAILS="${_profile_details}"
 
 if [[ "${KEYGEN_ONLY}" != "1" ]]; then
   [[ -n "${HF_REPO}" ]] || die "--hf-repo ORG/REPO is required (or pass --keygen-only)"
@@ -180,6 +226,8 @@ if [[ "${DRY_RUN}" == "1" ]]; then
   source_core:     ${CORE_DIR:-<from latest-export.env>}
   signed_output:   ${SIGNED_OUTPUT}
   prepare_image:   ${PREPARE_IMAGE}
+  profile:         ${PROFILE}
+  profile_settings: ${PROFILE_DETAILS}
   upload:          $([[ "${SKIP_UPLOAD}" == "1" ]] && echo skipped || echo "HfApi.upload_large_folder (workers=${NUM_WORKERS}, private=${PRIVATE_REPO}, HF_XET_HIGH_PERFORMANCE=1)")
   stage_hosts:     ${STAGE_HOSTS:-none}
 EOF
@@ -337,7 +385,7 @@ ConnectX-7 RoCEv2, with a baked GLP v3 projective steering control vector.
 
 - **Source checkpoint:** \`${MODEL_REPO}\` @ \`${MODEL_REVISION}\`
 - **GLP control vector:** \`${GLP_REPO}\` @ \`${GLP_REVISION}\` (\`${GLP_FILE}\`, SHA-256 \`${GLP_SHA256}\`, spec v3, \`hc_fold_pre_engram\` + companion \`o_proj\`, layers 1–30)
-- **Preparation profile:** \`${PROFILE}\` (TP=4, \`max_concurrency=32\`, \`prefill_chunk_size=8192\`, \`packed_prefill=true\`, DSpark \`mtp_draft_tokens=7\`, \`mla_compute_mode=bf16\`, \`expert_scale_compression=csf\`)
+- **Preparation profile:** \`${PROFILE}\` (${PROFILE_DETAILS})
 - **Publisher profile:** \`publisher.json\` at repository root (namespace \`${NAMESPACE}\`)
 
 ## Runtime contract
