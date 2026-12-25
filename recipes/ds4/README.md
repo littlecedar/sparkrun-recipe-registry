@@ -883,6 +883,62 @@ recipe now uses the desktop-full host safe defaults (`16GiB` cache,
 sparkrun run recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-debloat-safe.yaml
 ```
 
+### Chunk-16384 promotion candidate (pending operator clearance)
+
+The 2026-12-25 Step 2 ABBA compared the `sparkarena-longctx` export
+(`prefill_chunk_size: 16384`, payload sha256
+`30e7d8d20343c9b7ce3fe3b68d44a439bb7b11c0aebf25d6b251f3f1415321ae`,
+core id `f9f4f9edb2e205ecf6dd6f2e50e4a3ae7b91fb67d95297b5cf77d512804d0aef`)
+against the shipped 8,192-token core
+(`23a9c5de9c35c0c2cb2a9d30f05d00c28d4740ef8d933b30c598eff2f1a9e74e`) on the
+same image, quartet, and serving flags. The candidate won both pairs on cold
+TTFT and prefill, with needles true, prompt tokens verified, and full 6/6
+verify (`rc=0`) on every retained boot:
+
+| Pair | Cold TTFT s cand/base | Prefill tok/s cand/base | Decode tok/s cand/base | KV pages cand/base | `.31` min MemAvailable cand/base |
+|:--|:--|:--|:--|:--|:--|
+| 1 | 83.612 / 95.584 (-12.53%) | 12523.13 / 10954.58 (+14.32%) | 82.66 / 72.16 (+14.55%) | 70,113 / 80,474 | 5.1945% / 5.6136% |
+| 2 | 82.858 / 95.052 (-12.83%) | 12637.11 / 11015.91 (+14.72%) | 78.30 / 70.99 (+10.30%) | 69,859 / 80,725 | 5.1570% / 5.6244% |
+
+Warm-same decode was +11.69% / +13.21%, warm-new +13.71% / -2.84%, and
+steered decode +12.49% / +6.07%; no decode regression exceeded 5%. The
+candidate boots recorded `.31` MemAvailable minima **5.1945% / 5.1570%**,
+below the 5.6% warning line, and KV admission fell by roughly 10,000 pages
+(`80,474/80,725` to `70,113/69,859`), below the debloat-safe recipe's nominal
+81,920-page cap. Neither tradeoff is silently accepted: both are recorded for
+**operator clearance before cutover or a production restart**; no OOM or
+earlyoom kill occurred, and `.32-.34` minima were 6.51-6.56%.
+
+The core remains staged at
+`<node-31>:/home/red/.cache/flare-glp-prep-dsv41-step2/exports/models/deepseek-ai_2FDeepSeek-V4.1-Flash-1214/gb10-tp4-202612250526`
+and in the four ranks' `runtime-cache/.../step2-dev/flare` directories. Both
+1214 recipes intentionally remain pinned to the published
+`94496e4adea3256a4b9f873fb67c5539b202fe20` core until the operator signs and
+publishes a new revision; do not cut over or restart production on the
+candidate before that publication and the operator's tradeoff decision.
+
+Export invocation used for the winning core:
+
+```bash
+recipes/ds4/export-flare-dsv41-weightless-core.sh \
+  --hosts <node-31>,<node-32>,<node-33>,<node-34> \
+  --rendezvous-ip <node-31 IPv4> \
+  --prepare-image littlecedar-flare-prepare:dsv41-weightless-a0df39ba \
+  --profile sparkarena-longctx \
+  --work-root /home/red/.cache/flare-glp-prep-dsv41-step2 \
+  --stage-dir /home/red/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077/step2-dev/flare
+```
+
+Replace the node placeholders with the quartet addresses (omitted from tracked
+files by the address-hygiene guard); `latest-export.env` and `export.log` record
+the literal run.
+
+Receipts live under
+`head:~/benchmarks/dsv41-flare-perf-20261224/step2-chunk16384/`:
+`export/evidence.json`, `export/inspect-summary.json`, `export/inspect-all.json`,
+`export/export.log`, and `abba-20261225/SUMMARY.json` (per-boot `boot.json`
+files beside it).
+
 ## The vendored adapter set
 
 **What it is.** The ds4/knapcio production arm serves DeepSeek-V4.1-Flash-1017 through a third-party
