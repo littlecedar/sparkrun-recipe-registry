@@ -184,8 +184,8 @@ def update_census(repo: Path, pin: dict) -> None:
         previous = json.loads(census_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
-    sys.path.insert(0, str(repo / "autofactory"))
-    from autofactory.recipe_census import CENSUS_PATH, build_census, census_text  # noqa: E402
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from registry_lib.recipe_census import CENSUS_PATH, build_census, census_text  # noqa: E402
 
     source_commit = str(previous.get("source_commit") or "") if isinstance(previous, dict) else ""
     document = build_census(repo, source_commit=source_commit)

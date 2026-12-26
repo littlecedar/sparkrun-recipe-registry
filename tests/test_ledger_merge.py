@@ -143,7 +143,7 @@ class LedgerMergeUnitTests(unittest.TestCase):
     def test_merge_path_text_refuses_code_and_unknown_paths(self) -> None:
         policy = _policy()
         with self.assertRaises(ledger.LedgerMergeError):
-            ledger.merge_path_text("autofactory/autofactory/db.py", "", "a", "b", policy)
+            ledger.merge_path_text("tools/registry_lib/recipe_census.py", "", "a", "b", policy)
         with self.assertRaises(ledger.LedgerMergeError):
             ledger.merge_path_text("notes/unlisted.md", "", "a", "b", policy)
 
@@ -156,10 +156,10 @@ class LedgerMergeTreeTests(unittest.TestCase):
             (REPO / "tools" / "ledger-policy.json").read_text(encoding="utf-8"),
             encoding="utf-8",
         )
-        pkg = root / "autofactory" / "autofactory"
+        pkg = root / "tools" / "registry_lib"
         pkg.mkdir(parents=True, exist_ok=True)
-        for name in ("recipe_census.py", "recipe_index.py"):
-            shutil.copy2(REPO / "autofactory" / "autofactory" / name, pkg / name)
+        for name in ("__init__.py", "recipe_census.py", "recipe_index.py"):
+            shutil.copy2(REPO / "tools" / "registry_lib" / name, pkg / name)
         lane = root / "recipes" / "test"
         lane.mkdir(parents=True)
         (lane / "arm.yaml").write_text(
