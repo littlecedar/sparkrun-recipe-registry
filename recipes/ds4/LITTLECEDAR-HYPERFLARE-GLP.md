@@ -95,7 +95,7 @@ flowchart LR
   end
 
   subgraph Data["Pinned data"]
-    Core[("Published core snapshot<br/>littlecedar/...FLARE-Weightless<br/>@ff36ca70...")]
+    Core[("Published core snapshot<br/>littlecedar/...FLARE-Weightless<br/>@9a52ea6d...")]
     Glp[("GLP vector GGUF<br/>msuiche/...GLP-L40<br/>@6f87d6a0...")]
   end
 
@@ -228,7 +228,7 @@ the immutable digest as
 
 The prepared core is the published Hugging Face repository
 `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` at
-`ff36ca70ba088f733c220940948d35fece1ad077`. The recipe's `flare_glp.source`
+`9a52ea6d839b2d5182b70f145ab680cea111c82b`. The recipe's `flare_glp.source`
 pins the repository, revision, publisher namespace `littlecedar`, publisher
 name `Little Cedar Group`, and Ed25519 public key
 `cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce`.
@@ -239,10 +239,10 @@ At serve time the `flare-glp` plugin:
   `HF_HOME/hub`, `$HOME/.cache/huggingface/hub`, then
   `/cache/huggingface/hub`;
 - requires the snapshot directory
-  `models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/ff36ca70...`
+  `models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/9a52ea6d...`
   to contain `model.safetensors`, `weights/`, and `deployments/`;
 - materializes a real-directory tree with hardlinks at
-  `models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/flare-glp-materialized/ff36ca70.../`
+  `models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/flare-glp-materialized/9a52ea6d.../`
   (`cp -RLl` into a temporary directory, validation that no symlinks or special
   files exist, then atomic rename); and
 - serves `.../model.safetensors` directly, writes `publisher.json` and
@@ -516,11 +516,11 @@ Key settings in
 | Setting | Value | Why |
 |:--|:--|:--|
 | `model` / `model_revision` | `deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaa...` | Selects the runtime-cache leaf and served metadata; the top-level checkpoint is not the served package. Changing it moves `/cache/runtime` and orphans trust/plugin state. |
-| `flare_glp.source` | littlecedar core @ `ff36ca70...`, publisher `littlecedar` / `Little Cedar Group` | Published prepared core and production trust identity |
+| `flare_glp.source` | littlecedar core @ `9a52ea6d...`, publisher `littlecedar` / `Little Cedar Group` | Published prepared core and production trust identity |
 | `container` | `ghcr.io/littlecedar/littlecedar-flare@sha256:36caded5f9b72a9662e49fd84bf77dc889415dc1c59831c4d8004017ea190f17` | Public arm64 serving image digest from `flare-glp/pin.json` (Hyperflare-Inference v0.7.10 prep + fork preparation commits + request logging and `no_log_path`) |
 | `runtime` / `executor` | `flare-glp` / `flare-glp-docker` | Structured runtime and coordinated teardown; the recipe-level executor overrides cluster `docker` |
 | `min_nodes` / `max_nodes` | `4` / `4` | One TP rank per GB10 host |
-| `distribution_config.models.entries` | littlecedar core @ `ff36ca70...`, GLP repo @ `6f87d6a0...` | Pulls missing gated snapshots into the HF cache and reuses complete ones; prevents fallback to the top-level checkpoint. Containers are omitted, so sparkrun distributes the pinned image digest by default. The WOPR cluster profile leaves per-launch model distribution to the shared BeeGFS cache, which already holds the snapshots. |
+| `distribution_config.models.entries` | littlecedar core @ `9a52ea6d...`, GLP repo @ `6f87d6a0...` | Pulls missing gated snapshots into the HF cache and reuses complete ones; prevents fallback to the top-level checkpoint. Containers are omitted, so sparkrun distributes the pinned image digest by default. The WOPR cluster profile leaves per-launch model distribution to the shared BeeGFS cache, which already holds the snapshots. |
 | `defaults.tensor_parallel` | `4` | TP=4 over four hosts |
 | `defaults.port` / `host` | `8000` / `0.0.0.0` | Proxy listen address; not TLS-terminated and not authentication by itself |
 | `defaults.internal_host` / `internal_port` | `127.0.0.1` / `18000` | Loopback Flare/Helios upstream behind the proxy |
@@ -712,7 +712,7 @@ flowchart LR
   end
 
   subgraph Published["Published artifacts"]
-    CORE["littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless<br/>@ff36ca70ba088f733c220940948d35fece1ad077<br/>publisher: littlecedar / Little Cedar Group"]
+    CORE["littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless<br/>@9a52ea6d839b2d5182b70f145ab680cea111c82b<br/>publisher: littlecedar / Little Cedar Group"]
     RECIPE["recipes/ds4/<br/>deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"]
   end
 
@@ -746,7 +746,7 @@ are the authority; prose names are labels.
 | Hyperflare-recipes fork | `littlecedar/hyperflare-recipes`, branch `feature/glp-steering-deepseek`, commit `f6d786809b1946fd46e8b32193ffb2a7a96b75a2` (2026-12-17) | Built into the local preparation image only | Four commits ahead of base; Apache-2.0; see [Hyperflare-recipes fork](#hyperflare-recipes-fork) |
 | Base model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214`, revision `1589ebaad349c28fa53ee02584ff0b48c1728522` | Source weights for export; also top-level runtime-cache identity selector in the recipe | HF API on 2026-12-21: sha matches revision, `gated: false`, `license:mit`, created 2026-12-12, last modified 2026-12-14; recipe metadata: 552B, mxfp4, 1M context |
 | GLP steering vector | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40`, revision `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`, file `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` | SHA-256 `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633`; HF tree API size 617,664 bytes | HF API on 2026-12-21: sha matches, `gated: auto`, `license:mit`, `base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214`, tags include `weightless`, `control-vector`, `refusal-ablation`; recipe and runbook record GLP-L40 spec-v3, layers 1-30, alpha 1.0. HF repo README returned 401 anonymously, so card text was not re-read for this document. Loader contract is in `hyperflare-recipes` commit `3503c449`; staging and digest verification are in [`mods/glp-vector-stage`](../../mods/glp-vector-stage/README.md) and the export/publish scripts. |
-| Published serving core | `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless`, revision `ff36ca70ba088f733c220940948d35fece1ad077` | Prepared TP=4 GLP core; tree includes `model.safetensors`, `weights/tp4/rank-0..3`, `deployments/gb10-tp4-cluster/`, `README.md` | HF API on 2026-12-21: sha matches, `gated: auto`, `license:mit`, `base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214`, tags include `flare`, `helios`, `gb10`, `sm121`, `glp-steering`; created 2026-12-17, last modified 2026-12-18. Publisher profile in recipe and runbook; trust generated from `flare_glp.source` at serve boot. |
+| Published serving core | `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless`, revision `9a52ea6d839b2d5182b70f145ab680cea111c82b` | Prepared TP=4 GLP core; tree includes `model.safetensors`, `weights/tp4/rank-0..3`, `deployments/gb10-tp4-cluster/`, `README.md` | HF API on 2026-12-21: sha matches, `gated: auto`, `license:mit`, `base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214`, tags include `flare`, `helios`, `gb10`, `sm121`, `glp-steering`; created 2026-12-17, last modified 2026-12-18. Publisher profile in recipe and runbook; trust generated from `flare_glp.source` at serve boot. |
 | Serving image | `flare-glp/Dockerfile` via `flare-glp/build.sh`; `build_tag` in `flare-glp/pin.json` | `ghcr.io/littlecedar/littlecedar-flare@sha256:36caded5f9b72a9662e49fd84bf77dc889415dc1c59831c4d8004017ea190f17` | Shared by all six flare-glp recipes; pinned in `flare-glp/pin.json` and rewritten by `tools/repin-flare-glp.py`. GHCR manifest/config and labels verified anonymously; labels record `FLARE_REF` (`1e4df717...`) and the proxy source revision digest. Built with Rust 1.94.1; contains `flare` and `flare-glp-proxy`, no core/checkpoint/GLP file. Prior v0.7.9 digests remain for rollback. |
 | Model-alias proxy | [`flare-glp/flare-glp-proxy`](../../flare-glp/flare-glp-proxy/) (Rust crate, `AGPL-3.0-or-later`) | Compiled into the serving image as `/usr/local/bin/flare-glp-proxy` | Introduced in commit `22971bb7`; Chat thinking alias normalization in commit `ebaef64b`; plain request/response serve-log lines added in commit `18f0aace`; exact-path `no_log_path` suppression added in `e75ec62b` and folded into the unified image. The image label records both `FLARE_REF` and the proxy source revision digest (`org.littlecedar.flare.proxy.revision`). |
 | Preparation image | `Dockerfile.flare-dsv41-weightless-prepare`; local tag `littlecedar-flare-prepare:dsv41-weightless-acc2dca5` | Local-only build; no GHCR package declared | Bundles `ignition` with the GLP v3 recipes fork, `flare` for offline `flare inspect`, and `huggingface-hub`; built on arm64 GB10 per runbook |
@@ -883,4 +883,4 @@ Not independently verified here (open items):
 - GLP vector:
   <https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40/tree/6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2>
 - Published serving core:
-  <https://huggingface.co/littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless/tree/ff36ca70ba088f733c220940948d35fece1ad077>
+  <https://huggingface.co/littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless/tree/9a52ea6d839b2d5182b70f145ab680cea111c82b>
