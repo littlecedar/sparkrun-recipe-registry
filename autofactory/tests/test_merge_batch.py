@@ -863,11 +863,11 @@ class MergeBatchTests(unittest.TestCase):
             repo_root / "tools" / "ledger-policy.json",
             self.repo / "tools" / "ledger-policy.json",
         )
-        pkg = self.repo / "autofactory" / "autofactory"
+        pkg = self.repo / "tools" / "registry_lib"
         pkg.mkdir(parents=True, exist_ok=True)
-        for name in ("recipe_census.py", "recipe_index.py"):
+        for name in ("__init__.py", "recipe_census.py", "recipe_index.py"):
             shutil.copy2(
-                repo_root / "autofactory" / "autofactory" / name,
+                repo_root / "tools" / "registry_lib" / name,
                 pkg / name,
             )
         (self.repo / "recipes" / "qwen4" / "arm.yaml").write_text(

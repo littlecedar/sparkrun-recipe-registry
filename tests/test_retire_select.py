@@ -20,6 +20,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -40,9 +41,7 @@ def _load():
 
 retire = _load()
 
-from autofactory.db import FactoryDB  # noqa: E402  (the tool put autofactory/ on sys.path)
-from autofactory.models import GateType, ItemKind  # noqa: E402
-
+STAMP = "2026-12-01T00:00:00Z"
 NOW = "2026-12-15T00:00:00Z"
 C1_DATE = "2026-12-01T00:00:00+00:00"
 C2_DATE = "2026-12-10T00:00:00+00:00"
@@ -106,6 +105,81 @@ def git(root: Path, *args: str, env: dict[str, str] | None = None) -> str:
     return proc.stdout.strip()
 
 
+# The Temporal domain-store tables retire-select reads (schema migrations 1-5).
+TEMPORAL_SCHEMA = """
+CREATE TABLE items (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  spec_json TEXT NOT NULL DEFAULT '{}',
+  track TEXT NOT NULL DEFAULT 'production',
+  stage TEXT NOT NULL DEFAULT 'backlog',
+  status TEXT NOT NULL DEFAULT 'queued',
+  priority INTEGER NOT NULL DEFAULT 10,
+  estimate_h REAL NOT NULL DEFAULT 1.0,
+  kind TEXT NOT NULL DEFAULT 'work',
+  node_cost INTEGER NOT NULL DEFAULT 1,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  next_retry_at REAL NOT NULL DEFAULT 0,
+  last_error_sig TEXT NOT NULL DEFAULT '',
+  pr_branch TEXT NOT NULL DEFAULT '',
+  pr_url TEXT NOT NULL DEFAULT '',
+  shipped_at TEXT NOT NULL DEFAULT '',
+  dismissed_at TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE stage_runs (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  attempt INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'running',
+  remote_task_id TEXT NOT NULL DEFAULT '',
+  started_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE gates (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  gate_type TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  summary TEXT NOT NULL,
+  details_json TEXT NOT NULL DEFAULT '{}',
+  requested_at TEXT NOT NULL,
+  resolved_at TEXT NOT NULL DEFAULT '',
+  resolved_by TEXT NOT NULL DEFAULT '',
+  decision_note TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE receipts (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  stage_run_id TEXT,
+  recipe_path TEXT NOT NULL,
+  hosts_json TEXT NOT NULL DEFAULT '[]',
+  sparkrun_task_id TEXT NOT NULL DEFAULT '',
+  image_digest TEXT NOT NULL DEFAULT '',
+  model_revision TEXT NOT NULL DEFAULT '',
+  ttr_s REAL,
+  boot_verdict TEXT NOT NULL,
+  oom_verdict TEXT NOT NULL DEFAULT 'unknown',
+  measured INTEGER NOT NULL DEFAULT 0,
+  throughput_json TEXT NOT NULL DEFAULT '{}',
+  quality_json TEXT NOT NULL DEFAULT '{}',
+  metrics_status_json TEXT NOT NULL DEFAULT '{}',
+  serve_logs_json TEXT NOT NULL DEFAULT '[]',
+  overrides_json TEXT NOT NULL DEFAULT '[]',
+  receipt_dir TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+"""
+
+
 class Fixture(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -123,13 +197,16 @@ class Fixture(unittest.TestCase):
         late = self.root / LATE
         late.write_text(RECIPES[LATE], encoding="utf-8")
         self.base = self.commit(C2_DATE, "late arm")
-        self.db_path = Path(self._tmp.name) / "state" / "factory.db"
-        self.db = FactoryDB(self.db_path)
-        self.db.initialize()
+        self.state_dir = Path(self._tmp.name) / "state"
+        self.state_dir.mkdir(parents=True)
+        self.db_path = self.state_dir / "factory.db"
+        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn.executescript(TEMPORAL_SCHEMA)
+        self.conn.commit()
         self._items: dict[str, str] = {}
 
     def tearDown(self) -> None:
-        self.db.close()
+        self.conn.close()
         self._tmp.cleanup()
 
     def commit(self, date: str, message: str) -> str:
@@ -151,10 +228,14 @@ class Fixture(unittest.TestCase):
 
     def item(self, path: str) -> str:
         if path not in self._items:
-            item = self.db.create_item(
-                kind=ItemKind.MODEL, title=Path(path).stem, recipe_path=path
+            item_id = f"item-{Path(path).stem}"
+            self.conn.execute(
+                "INSERT OR IGNORE INTO items (id, title, spec_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (item_id, Path(path).stem, json.dumps({"recipe_path": path}), STAMP, STAMP),
             )
-            self._items[path] = item.id
+            self.conn.commit()
+            self._items[path] = item_id
         return self._items[path]
 
     def receipt(
@@ -169,42 +250,99 @@ class Fixture(unittest.TestCase):
         receipt_id: str | None = None,
     ) -> None:
         receipt_id = receipt_id or f"rcpt-{Path(path).stem}-{created_at}"
-        self.db.create_receipt(
-            item_id=self.item(path),
-            recipe_path=path,
-            hosts=("node-30",),
-            boot_verdict=boot_verdict,
-            oom_verdict=oom_verdict,
-            receipt_dir=f"~/benchmarks/x/{Path(path).stem}",
-            receipt_id=receipt_id,
-            measured=measured,
-            sparkrun_task_id=task_id,
+        self.conn.execute(
+            "INSERT INTO receipts (id, item_id, recipe_path, hosts_json, sparkrun_task_id, "
+            "boot_verdict, oom_verdict, measured, receipt_dir, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                receipt_id,
+                self.item(path),
+                path,
+                json.dumps(["node-30"]),
+                task_id,
+                boot_verdict,
+                oom_verdict,
+                1 if measured else 0,
+                f"~/benchmarks/x/{Path(path).stem}",
+                created_at,
+            ),
         )
-        self.db._conn().execute(
-            "UPDATE receipts SET created_at = ? WHERE id = ?", (created_at, receipt_id)
-        )
-        self.db._conn().commit()
+        self.conn.commit()
 
-    def run_tool(
+    def open_gate(
+        self,
+        path: str,
+        gate_type: str = "post_fit",
+        summary: str = "fixture gate",
+        gate_id: str = "gate-fixture",
+    ) -> None:
+        self.conn.execute(
+            "INSERT INTO gates (id, item_id, gate_type, status, summary, requested_at, "
+            "created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)",
+            (gate_id, self.item(path), gate_type, summary, STAMP, STAMP, STAMP),
+        )
+        self.conn.commit()
+
+    def stage_run(self, path: str, *, task_id: str, finished_at: str = "") -> None:
+        self.conn.execute(
+            "INSERT INTO stage_runs (id, item_id, stage, status, remote_task_id, started_at, "
+            "finished_at, created_at, updated_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?)",
+            (
+                f"run-{task_id}",
+                self.item(path),
+                "performance_assessment",
+                task_id,
+                STAMP,
+                finished_at,
+                STAMP,
+                STAMP,
+            ),
+        )
+        self.conn.commit()
+
+    def hold(self, *targets: str) -> None:
+        path = self.state_dir / "retirement-selection.json"
+        payload: dict = {}
+        if path.exists():
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        holds = list(payload.get("holds") or [])
+        for target in targets:
+            if target not in holds:
+                holds.append(target)
+        payload["holds"] = holds
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def tables(self) -> set[str]:
+        return {
+            str(row[0])
+            for row in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+
+    def run_tool_rc(
         self,
         *argv: str,
         listing: list[dict[str, object]] | None = None,
         tids: set[str] | None = None,
         db_file: Path | None = None,
         benchmarks: Path | None = None,
-    ) -> str:
-        buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer):
+    ):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = retire.main(
                 list(argv),
                 root=self.root,
                 db_file=db_file or self.db_path,
+                state_dir=self.state_dir,
                 listing=listing if listing is not None else [],
                 running_tids=set() if tids is None else tids,
                 benchmarks_dir=benchmarks,
             )
-        self.assertEqual(rc, 0)
-        return buffer.getvalue()
+        return rc, out.getvalue(), err.getvalue()
+
+    def run_tool(self, *argv: str, **kwargs) -> str:
+        rc, out, err = self.run_tool_rc(*argv, **kwargs)
+        self.assertEqual(rc, 0, err)
+        return out
 
     def document(self, *argv: str, **kwargs) -> dict:
         return json.loads(self.run_tool("--json", *argv, **kwargs))
@@ -277,16 +415,31 @@ class ScoreTests(Fixture):
         self.assertEqual(arm["components"]["verdict"], 0.2)
 
     def test_a_backfilled_unknown_keeps_the_default_and_says_unknown(self) -> None:
-        self.db.add_receipt_history(
-            recipe_path="recipes/lane-a/arm-a.yaml",
-            observed_at="2026-12-07T00:00:00Z",
-            verdict="unknown",
-            source="serve.log",
+        evidence = retire.build_evidence(
+            None,
+            [
+                {
+                    "observed_at": "2026-12-07T00:00:00Z",
+                    "verdict": "unknown",
+                    "source": "serve.log",
+                }
+            ],
+            "2026-12-01T00:00:00Z",
         )
-        doc = self.document("--now", NOW)
-        arm = next(row for row in doc["arms"] if row["path"] == "recipes/lane-a/arm-a.yaml")
-        self.assertEqual(arm["verdict"], "unknown")
-        self.assertEqual(arm["components"]["verdict"], 0.1)  # 0.20 × 0.5
+        self.assertEqual(evidence.verdict, "unknown")
+        arms, _ = retire.load_recipes(self.root)
+        arm = next(a for a in arms if a.path == "recipes/lane-a/arm-a.yaml")
+        components = retire.score_components(
+            arm,
+            evidence,
+            now=retire.parse_iso(NOW),
+            family_count=1,
+            repo_count=1,
+            rev_count=1,
+            size_gb=0.0,
+            owner="",
+        )
+        self.assertEqual(retire.weighted(components)["verdict"], 0.1)  # 0.20 × 0.5
 
     def test_a_listing_size_lowers_cheap_rebuild_by_fifteen_hundredths(self) -> None:
         listing = [{"repo_id": "org/Family-7B", "size": "120.0G"}]
@@ -324,24 +477,14 @@ class VetoTests(Fixture):
         self.assertIn("vetoed: live serve", explain)
 
     def test_a_two_day_old_observation_is_in_work(self) -> None:
-        self.db.add_receipt_history(
-            recipe_path="recipes/lane-c/solo.yaml",
-            observed_at="2026-12-13T00:00:00Z",
-            verdict="healthy",
-            source="house.json",
-        )
+        self.receipt("recipes/lane-c/solo.yaml", created_at="2026-12-13T00:00:00Z")
         doc = self.document("--now", NOW)
         self.assertNotIn("recipes/lane-c/solo.yaml", [row["path"] for row in doc["arms"]])
         out = self.run_tool("--now", NOW)
         self.assertIn("in work", out)
 
     def test_an_accepted_in_work_arm_still_ranks_and_other_vetoes_hold(self) -> None:
-        self.db.add_receipt_history(
-            recipe_path="recipes/lane-c/solo.yaml",
-            observed_at="2026-12-13T00:00:00Z",
-            verdict="healthy",
-            source="house.json",
-        )
+        self.receipt("recipes/lane-c/solo.yaml", created_at="2026-12-13T00:00:00Z")
         self.receipt(
             "recipes/lane-a/arm-a.yaml", created_at="2026-12-13T00:00:00Z", task_id="tid-live"
         )
@@ -376,25 +519,26 @@ class VetoTests(Fixture):
         self.assertIn("live serve", out)
 
     def test_a_pending_gate_vetoes_the_items_recipe(self) -> None:
-        self.db.open_gate(
-            self.item("recipes/lane-d/gated.yaml"),
-            GateType.POST_FIT,
-            "fixture gate",
-            gate_id="gate-fixture",
-            pause_item=False,
-        )
+        self.open_gate("recipes/lane-d/gated.yaml", "post_fit", "fixture gate", "gate-fixture")
         doc = self.document("--now", NOW)
         self.assertNotIn("recipes/lane-d/gated.yaml", [row["path"] for row in doc["arms"]])
         self.assertIn("pending gate gate-fixture", self.run_tool("--now", NOW))
 
+    def test_an_open_stage_run_maps_a_live_task_to_its_recipe(self) -> None:
+        self.stage_run("recipes/lane-a/arm-a.yaml", task_id="tid-live")
+        db = retire.gather_db(self.db_path, state_dir=self.state_dir)
+        self.assertEqual(db["tid_recipe"]["tid-live"], "recipes/lane-a/arm-a.yaml")
+        out = self.run_tool("--now", NOW, tids={"tid-live"})
+        self.assertIn("live serve", out)
+
     def test_an_arm_hold_is_a_veto_with_its_reason(self) -> None:
-        self.db.set_retirement_hold("arm", "recipes/lane-e/a1.yaml", True)
+        self.hold("recipes/lane-e/a1.yaml")
         doc = self.document("--now", NOW)
         self.assertNotIn("recipes/lane-e/a1.yaml", [row["path"] for row in doc["arms"]])
         self.assertIn("held (arm)", self.run_tool("--now", NOW))
 
     def test_a_lane_hold_vetoes_every_arm_in_the_lane(self) -> None:
-        self.db.set_retirement_hold("lane", "lane-g", True)
+        self.hold("lane-g")
         doc = self.document("--now", NOW)
         paths = [row["path"] for row in doc["arms"]]
         self.assertNotIn("recipes/lane-g/g1.yaml", paths)
@@ -407,22 +551,13 @@ class LaneTests(Fixture):
         self.receipt(
             "recipes/lane-a/arm-b.yaml", created_at="2026-12-07T00:00:00Z", task_id="tid-live"
         )
-        self.db.add_receipt_history(
-            recipe_path="recipes/lane-c/solo.yaml",
-            observed_at="2026-12-13T00:00:00Z",
-            verdict="healthy",
-            source="house.json",
+        self.receipt("recipes/lane-c/solo.yaml", created_at="2026-12-13T00:00:00Z")
+        self.open_gate("recipes/lane-d/gated.yaml", "post_fit", "fixture gate", "gate-fixture")
+        self.hold(
+            "recipes/lane-e/a1.yaml",
+            "recipes/lane-f/held-only.yaml",
+            "lane-g",
         )
-        self.db.open_gate(
-            self.item("recipes/lane-d/gated.yaml"),
-            GateType.POST_FIT,
-            "fixture gate",
-            gate_id="gate-fixture",
-            pause_item=False,
-        )
-        self.db.set_retirement_hold("arm", "recipes/lane-e/a1.yaml", True)
-        self.db.set_retirement_hold("arm", "recipes/lane-f/held-only.yaml", True)
-        self.db.set_retirement_hold("lane", "lane-g", True)
         doc = self.document(
             "--now",
             NOW,
@@ -555,6 +690,22 @@ class ExplainTests(Fixture):
         self.assertIn("reference:", out)
 
 
+class TemporalConfigTests(unittest.TestCase):
+    def test_env_overrides_state_dir_and_fleet_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = str(Path(tmp) / "missing.toml")
+            cfg = retire.load_temporal_config(
+                env={
+                    "AUTOFACTORY_TEMPORAL_CONFIG_FILE": missing,
+                    "AUTOFACTORY_TEMPORAL_STATE_DIR": str(Path(tmp) / "state"),
+                    "AUTOFACTORY_TEMPORAL_FLEET_CONFIG_PATH": str(Path(tmp) / "fleet.toml"),
+                }
+            )
+            self.assertEqual(cfg.state_dir, (Path(tmp) / "state").resolve())
+            self.assertEqual(cfg.db_path, (Path(tmp) / "state" / "factory.db").resolve())
+            self.assertEqual(cfg.fleet_config_path, (Path(tmp) / "fleet.toml").resolve())
+
+
 class BackfillTests(Fixture):
     def setUp(self) -> None:
         super().setUp()
@@ -577,23 +728,28 @@ class BackfillTests(Fixture):
     def test_dry_run_prints_the_four_counts_and_writes_nothing(self) -> None:
         out = self.run_tool("--backfill", "--dry-run", benchmarks=self.benchmarks)
         self.assertIn("dirs=4 matched=3 arms=3 unmatched=1", out)
-        self.assertEqual(self.db.list_receipt_history(), [])
+        self.assertNotIn("receipt_history", self.tables())
 
-    def test_the_real_run_writes_rows_and_a_second_writes_none(self) -> None:
-        self.assertIn("written=3", self.run_tool("--backfill", benchmarks=self.benchmarks))
-        rows = self.db.list_receipt_history()
-        self.assertEqual(len(rows), 3)
-        healthy = next(row for row in rows if row["recipe_path"] == "recipes/lane-a/arm-a.yaml")
-        self.assertEqual(healthy["observed_at"], "2026-12-01T00:00:00Z")
-        self.assertEqual(healthy["verdict"], "healthy")
-        self.assertTrue(healthy["source"].endswith("house.json"))
-        self.assertEqual(healthy["pool_used_gb"], 16384.0)
-        failed = next(row for row in rows if row["recipe_path"] == "recipes/lane-a/arm-b.yaml")
-        self.assertEqual(failed["verdict"], "failed")
-        unknown = next(row for row in rows if row["recipe_path"] == "recipes/lane-c/solo.yaml")
-        self.assertEqual(unknown["verdict"], "unknown")
-        self.assertIn("written=0", self.run_tool("--backfill", benchmarks=self.benchmarks))
-        self.assertEqual(len(self.db.list_receipt_history()), 3)
+    def test_tree_mapping_verdicts_dates_and_pool_figure(self) -> None:
+        healthy = self.benchmarks / "model-arms-20261201" / "arm-a"
+        self.assertEqual(retire._tree_date("model-arms-20261201", healthy), "2026-12-01T00:00:00Z")
+        verdict, source = retire._tree_verdict(healthy)
+        self.assertEqual(verdict, "healthy")
+        self.assertTrue(source.endswith("house.json"))
+        self.assertEqual(retire._pool_used_gb(healthy), 16384.0)
+        self.assertEqual(
+            retire._tree_verdict(self.benchmarks / "boot-20261202" / "arm-b")[0], "failed"
+        )
+        self.assertEqual(
+            retire._tree_verdict(self.benchmarks / "boot-20261203" / "solo")[0], "unknown"
+        )
+
+    def test_the_real_run_refuses_the_temporal_store_gap(self) -> None:
+        rc, out, err = self.run_tool_rc("--backfill", benchmarks=self.benchmarks)
+        self.assertEqual(rc, 2)
+        self.assertEqual(out, "")
+        self.assertIn("receipt_history", err)
+        self.assertNotIn("receipt_history", self.tables())
 
 
 if __name__ == "__main__":

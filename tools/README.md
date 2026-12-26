@@ -16,7 +16,7 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `shared-clone-guard.py` | the session-start check on the operator's shared clone | exits non-zero with a one-line reason when the clone is off `main`/`master` or its worktree is dirty, so a worker's branch switch is caught before it strands peer edits; `git status` runs with `GIT_OPTIONAL_LOCKS=0` so the check never rewrites the shared index; guarded by the same test |
 | `install-shared-hooks.py` | a session that writes in the operator's shared clone (opt-in per clone) | installs `pre-commit` and `pre-push` hooks that run `shared-clone-guard.py`'s policy at the write: a commit or push is refused off `main`/`master` (`off-branch:<name>`) or with tracked edits left in the worktree (`dirty:<n> tracked paths`), naming the branch and the remedy (`git switch main`, or `tools/agent-worktree.py new <slug>`); inert in a linked worktree, never overwrites a foreign hook, `--check` states, `--remove` removes only its own; guarded by `tests/test_install_shared_hooks.py` |
 | `check-pr-body.py` | every PR description (`.github/pull_request_template.md`), run by `pr-body.yml` on open/synchronize/reopen/edit | requires the six `##` sections, a substantive `Verification` and at least one ticked checklist item; reads `--body-file` or stdin; guarded by `tests/test_check_pr_body.py` |
-| `skill-cites.py` | every skill that points at this tree (repo-scope `.omp/skills/*`, managed `~/.omp/agent/managed-skills/*` on demand) | resolves each `path:line`/`path:line-line` against `--repo` then `--extra-root` (repeatable), first root containing the path, and checks the anchor named beside it, YAML `name`/`description`, `autofactory`/`sparkrun` verbs in `--help`, and `skill://` self-names; exit 0 clean / 1 drift / 2 cannot run; `--json` for machines; `--fix` rewrites only a shifted line whose anchor is unique within +/-40 and prints each rewrite. `push-gate.py` runs it for **repo-scope skills only** (CI without `$HOME` skills passes); managed skills are checked with `tools/skill-cites.py --repo . --include-managed` on demand and by whoever changes the factory. Guarded by `tests/test_skill_cites.py` |
+| `skill-cites.py` | every skill that points at this tree (repo-scope `.omp/skills/*`, managed `~/.omp/agent/managed-skills/*` on demand) | resolves each `path:line`/`path:line-line` against `--repo` then `--extra-root` (repeatable), first root containing the path, and checks the anchor named beside it, YAML `name`/`description`, `sparkrun` verbs in `--help`, and `skill://` self-names; exit 0 clean / 1 drift / 2 cannot run; `--json` for machines; `--fix` rewrites only a shifted line whose anchor is unique within +/-40 and prints each rewrite. `push-gate.py` runs it for **repo-scope skills only** (CI without `$HOME` skills passes); managed skills are checked with `tools/skill-cites.py --repo . --include-managed` on demand and by whoever changes the factory. Guarded by `tests/test_skill_cites.py` |
 | `pooling-bench.py` | `recipes/rag/` | the implementation is `plugins/tools/pooling-bench.py` (this root path is a wrapper that re-exports it) so a managed plugin payload ships it; imports `synthetic_png.py` by sibling path; guarded by `tests/test_qwen3_vl_embeddings.py` |
 | `../plugins/pooling_bench_framework.py` | the RAG pools, driven through a `sparkrun benchmark` profile | the `BenchmarkingPlugin` that runs `pooling-bench.py` as its subprocess; out-of-tree, so it loads via the clone's `sparkrun.plugins` entry point (see §plugins/); guarded by `tests/test_pooling_bench_framework.py` |
 | `synthetic_png.py` | library for `pooling-bench.py` | the implementation is `plugins/tools/synthetic_png.py` (root path is a wrapper); also loaded by the same pooling guard |
@@ -67,7 +67,7 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `mem-floor-probe.py` | a load-only boot that never serves (the Kimi `--load-format dummy` probe, any `--load-format dummy` arm) | samples every rank's `MemAvailable` through the load at `--interval`, keeps each rank's minimum and when it happened, folds the launcher's own floor lines (`available_bytes=`, `full_token=`, `MemAvailable`, `low memory`/earlyoom) from `--log`, and writes `mem-floor.json` plus the fixed `quality.json` envelope the measured set reads; fails closed — a lost rank, a task id that never appeared, or fewer than `--min-samples` rounds writes **nothing** and exits 1, because a floor built on partial data would read measured; armed before the readiness wait through `ARM_EXTRA_CLIENT_AT=pre-ready`; guarded by `tests/test_mem_floor_probe.py` |
 | `ensure-sparkrun-plugins.py` | the head's sparkrun tool venv, for every Aneda relaunch | restores the registry's editable plugin distribution when a channel-moving `sparkrun update` recreates the tool venv and drops it: resolves the venv from the `sparkrun` launcher's shebang, reads the `sparkrun-recipe-registry-plugins` dist-info, and only when absent runs `uv pip install --python <venv python> --config-settings editable_mode=compat -e <clone>/plugins`; `--check` reports only (exit 1), exit 2 is fail-closed naming the launcher/venv it looked for; guarded by `tests/test_ensure_sparkrun_plugins.py` |
 | `sparkrun-release-claims.py` | the head's relaunch automation, and any fleet session refused on a claim whose owner exited | reads `<config>/operations.sqlite3` and reconciles only the owners whose recorded pid + boot id + start tick is provably dead, through `sparkrun daemon resources reconcile <owner> --acknowledge-effects`; a live or unreadable identity is never touched; `--task <id>` exits 1, pid in the message, only for a live claim that provably blocks it (the `*` key, or a host in the job's recorded `hosts:` — no readable metadata means no provable block); `--dry-run` prints the plan, exit 2 is fail-closed on an unreadable store or a release that did not take; guarded by `tests/test_sparkrun_release_claims.py` |
-| `fleet-fence.py` | any session reserving ranks for a production serve, or a launcher proving a node is open before a boot | the operator CLI over **autofactoryd's** leases: `fence <node>... --for <workload> --reason "<why>"` posts one permanent fence (`POST /api/fences`), `release <node>...` deletes only the fence whose node set is exactly those nodes (`DELETE /api/fences`, recorded in `fence_audit_log`), `list` prints node/state/who/since/reason from the daemon, the window lock and `.local/fleet.yaml`, and `check <node>...` exits 3 when any is fenced — the gate a launcher calls before a boot. A `--for` workload starting with `production` needs `--force` to release; an unknown node, an unset/unreachable daemon, and any subset of a multi-host fence refuse (exit 2, and nothing local is written); endpoint is `--url` / `AUTOFACTORY_URL` / `AUTOFACTORY_BOARD_API_URL`; guarded by `tests/test_fleet_fence.py` |
+| `fleet-fence.py` | any session reserving ranks for a production serve, or a launcher proving a node is open before a boot | the operator CLI over the **Temporal** fleet API: `fence <node>... --for <workload> --recipe <name> --reason "<why>"` posts a fence (`POST /api/fences`, `permanent` for a recipe or production workload), `release <node>...` deletes only the fence whose node set is exactly those nodes (`DELETE /api/fences/<id>`, sending `force`), `list` prints node/state/who/since/reason from `GET /api/fleet`, the window lock and `.local/fleet.yaml`, and `check <node>...` exits 3 when any is fenced — the gate a launcher calls before a boot. A recipe or `production` fence needs `--force` to release; an unknown node, an unset/unreachable API, and any subset of a multi-host fence refuse (exit 2, nothing local written); `cutover` refuses (Temporal has no fence-edit endpoint); endpoint is `--url` / `AUTOFACTORY_TEMPORAL_URL` / `AUTOFACTORY_URL` / `AUTOFACTORY_BOARD_API_URL`; guarded by `tests/test_fleet_fence.py` |
 
 **A watchdog stop captures the serve log first.** `boot-watchdog.py` copies the container's
 `/tmp/sparkrun_serve.log` into `serve-reaped-<container>.log` beside its own `--log` (first line:
@@ -2033,50 +2033,53 @@ Dockerfile's own recompute `RUN`.
 
 ## fleet-fence.py
 
-**One command over the fleet's claim state.** autofactoryd owns it: a live lease holds its ranks
-until it expires, and a permanent fence holds a production serve's ranks **until the fence is
-removed** — every placement path refuses a fenced node by name, and `acquire` refuses it even with
-`--takeover`. This tool checks a request against the fleet's own files and hands the write to the
-daemon over HTTP, so declaring a reservation no longer means hand-editing a shared JSON ledger:
+**One command over the fleet's claim state.** The Temporal factory API owns it: a live lease holds
+its ranks until it expires, and a fence holds a serve's ranks **until the fence is removed** —
+every placement path refuses a fenced node by name. This tool checks a request against the fleet's
+own files and hands the write to the Temporal HTTP API (`GET /api/fleet`, `POST /api/fences`,
+`DELETE /api/fences/<id>`), so one writer and one `fence_audit_log` cover every fence; this tool
+never writes local state:
 
 ```
 tools/fleet-fence.py fence <node>... --for "<workload>" --reason "<why>" [--by <who>]
+tools/fleet-fence.py fence <node>... --recipe <name> --reason "<why>" [--by <who>]
 tools/fleet-fence.py release <node>... [--reason "<why>"] [--force]
 tools/fleet-fence.py list
 tools/fleet-fence.py check <node>...        # exit 3 = fenced, 0 = open, 2 = cannot prove
 ```
 
-The endpoint is `--url`, else `AUTOFACTORY_URL`, else `AUTOFACTORY_BOARD_API_URL`; with none set
-the tool refuses rather than write into a state no scheduler reads. Nodes may be named the way the
-fleet files name them (`node-31`, `.31`, or an address form): they resolve by their last numeric
-component against the daemon's own node ids.
+The endpoint is `--url`, else `AUTOFACTORY_TEMPORAL_URL`, else `AUTOFACTORY_URL`, else
+`AUTOFACTORY_BOARD_API_URL`; with none set the tool refuses rather than write into a state no
+scheduler reads. Nodes may be named the way the fleet files name them (`node-31`, `.31`, or an
+address form): they resolve by their last numeric component against the API's own node ids.
 
-**`fence` is operator-class on a human's terminal.** It mints the same single-use 120 s
-`X-Autofactory-Operator` token `autofactory fleet fence` spends, into the loopback daemon's own
-database, so a fence queued behind busy nodes outranks agent holds. A piped or agent session has no
-tty, so its fence stays agent-class; a non-loopback endpoint mints nothing because the row must
-land in the daemon's database. The class is an intent marker, not a security boundary: any
-same-UID process can write the same row.
+**What is written.** `fence` posts `node_ids`, `reason`, `actor`, `workload` and a `kind`: a recipe
+fence (`--recipe`) or a `--for` workload beginning with `production` uses Temporal's `permanent`
+kind (keepalive watches it and removal needs `--force`); anything else is `normal`. Temporal fences
+carry no separate cluster field, so `--cluster` is legacy input and warns; hosts come from the node
+set. `release` `DELETE`s only the fence whose node set is exactly those nodes, sending `force` to
+confirm a permanent fence or cancel its booked gaps. `cutover` is refused: Temporal has no
+fence-edit or pending-recipe endpoint.
 
-**What is written.** The tool never writes local state: `fence` checks the fleet sources and
-`POST`s one permanent fence with the workload, reason and actor; `release` `DELETE`s only the fence
-whose node set is exactly those nodes (recorded in the daemon's `fence_audit_log`). A `production`
-fence's removal needs `--force`, which travels as the API's `force`.
+**Operator class (recorded gap).** Temporal's API has no `operator_tokens` store, no mint route and
+no header consumption; the legacy loopback mint cannot exist. The tool reads an operator token from
+`AUTOFACTORY_TEMPORAL_OPERATOR_TOKEN` (or `AUTOFACTORY_OPERATOR_TOKEN`) and sends the legacy
+`X-Autofactory-Operator` header when provisioned; Temporal currently ignores it, so the class is an
+intent marker, not authority, and an unset token is agent-class.
 
-**The refusals are the point.** A fence whose `--for` workload begins with `production` is a
-production reservation and `release` refuses it without `--force`, naming what it protects. An
-unset, unreachable or non-2xx daemon refuses every command with exit 2 — never a silent write.
-`fence` refuses a host no fleet source names (the daemon's node list, the declared-window lock,
-`.local/fleet.yaml`'s `research:` list, or `--nodes`). `check` is the launcher gate: it prints the
-fence text and exits 3 for a fenced node, exits 0 for an open one, and exits 2 when it cannot prove
-the daemon is readable.
+**The refusals are the point.** A recipe or `production` fence refuses `release` without `--force`,
+naming what it protects. An unset, unreachable or non-2xx API refuses every command with exit 2 —
+never a silent write. `fence` refuses a host no fleet source names (the API's node list, the
+declared-window lock, `.local/fleet.yaml`'s `research:` list, or `--nodes`). `check` is the
+launcher gate: it prints the fence text and exits 3 for a fenced node, exits 0 for an open one, and
+exits 2 when it cannot prove the API is readable.
 
 **`list` is the scheduler's view**, one row per node with `node, state, who, since, reason`, read
-from the same state the drip reads: a `production`/`fenced` lease outranks a live `lease`, which
-outranks a declared-window hold (`window`), and everything else is `free`. `release` re-reads after
-its write and prints each released node's new state, so "what will now be scheduled there" is
-answered from the daemon, not from the tool's optimism. Guarded by `tests/test_fleet_fence.py`,
-whose fake daemon pins every request and a failed-write control proves nothing local is touched.
+from `GET /api/fleet`: a `fenced` record outranks a live `lease`, which outranks a declared-window
+hold (`window`), and everything else is `free`. `release` re-reads after its write and prints each
+released node's new state, so "what will now be scheduled there" is answered from the API, not from
+the tool's optimism. Guarded by `tests/test_fleet_fence.py`, whose fake Temporal API pins every
+request and a failed-write control proves nothing local is touched.
 
 ## Shared-clone hooks
 
@@ -2096,3 +2099,10 @@ the tracked snapshot no longer matches `recipes/` and `attic/` (headers, pins, m
 The document has no timestamps and is deterministic, so two runs are byte-identical. Discovery reads
 it at sweep time and adds the live queue and unlanded arms; `source_commit` is informational and
 does not drift the check.
+
+The repo-owned helpers these tools share live in `tools/registry_lib/` (stdlib only, SPDX
+AGPL-3.0-or-later): `recipe_census`/`recipe_index` back `recipe-census.py` and `repin-flare-glp.py`,
+`omp_events` backs `run-log-view.py`, `readme_index` holds README index helpers, and
+`commit_message` holds the commit/PR body shape. `retire-select.py` reads the Temporal domain store
+directly and refuses `--backfill` writes because Temporal has no `receipt_history` table (recorded
+gap); `fleet-fence.py` talks to the Temporal API (operator-token gap recorded above).

@@ -41,8 +41,8 @@ import time
 import tty
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "autofactory"))
-from autofactory.omp_runner import render_omp_event  # noqa: E402  (repo-local sibling project)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from registry_lib.omp_events import render_omp_event  # noqa: E402  (repo-owned shared helper)
 
 DEFAULT_ROOTS = ("~/.local/share/autofactory/receipts", "~/benchmarks")
 PALETTE = ("36", "33", "32", "35", "34", "96", "93", "92", "95", "94")

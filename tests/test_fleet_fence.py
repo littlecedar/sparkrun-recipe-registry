@@ -4,23 +4,27 @@
 Run:
     uv run python -B -m unittest tests.test_fleet_fence -v
 
-Stdlib only, no cluster.  A fake `autofactoryd` (stdlib `http.server` on port 0) answers
-`GET /api/fleet`, `POST /api/fences` and `DELETE /api/fences` from a per-test state dict, so
-these cases pin the exact request the tool sends and prove it never writes local state itself.
+Stdlib only, no cluster.  A fake Temporal API (stdlib `http.server` on port 0) answers
+`GET /api/fleet`, `POST /api/fences` and `DELETE /api/fences/<id>` from a per-test state
+dict, so these cases pin the exact request the tool sends and prove it never writes local
+state itself.
 
 What is pinned:
 
 * `fence` refuses an unknown node and a missing workload/reason before any write, then
-  `POST /api/fences` with the daemon's own node ids, workload, reason and actor;
-* `fence` sends the minted `X-Autofactory-Operator` token from a human terminal and no token
-  from a piped session, so the daemon records operator-class or agent-class intent;
-* `release` refuses a subset of a multi-host fence and a `production` fence without `--force`,
-  then `DELETE /api/fences` with the exact node set; the audit reason and `force` travel;
-* a daemon that answers non-2xx, is unreachable, or is not configured at all is a refusal (2) —
-  the negative control proves a failed write adds no fence and leaves the checkout untouched;
-* `check` is 3 for a fenced node, 0 for a free one, 2 when the daemon cannot be read;
-* `list` reports the daemon's fences and leases plus the window lock and the fleet file, one row
-  per node with the state every scheduler sees.
+  `POST /api/fences` with the API's own node ids, workload, reason and actor;
+* a recipe or production fence posts Temporal's `kind=permanent`; a plain workload is
+  `normal`, so ordinary release needs no `--force`;
+* an environment-provisioned operator token travels as `X-Autofactory-Operator`; no token
+  sends none (Temporal has no operator-token store -- recorded gap);
+* `release` refuses a subset of a multi-host fence and a permanent fence without `--force`,
+  then `DELETE /api/fences/<id>` with the audit reason and `force`;
+* a non-2xx, unreachable or unconfigured API is a refusal (2) -- the negative control
+  proves a failed write adds no fence and leaves the checkout untouched;
+* `cutover` refuses with the Temporal capability gap rather than sending a PATCH;
+* `check` is 3 for a fenced node, 0 for a free one, 2 when the API cannot be read;
+* `list` reports the API's fences and leases plus the window lock and the fleet file, one
+  row per node with the state every scheduler sees.
 """
 
 from __future__ import annotations
@@ -56,19 +60,31 @@ STAMP = "2026-12-02T00:00:00Z"
 
 
 def fence_record(nodes: list[str], workload: str = "eval", reason: str = "why",
-                 holder: str = "tester") -> dict:
-    return {"id": f"lease-{'-'.join(nodes)}", "holder": holder, "purpose": "fence",
-            "node_ids": nodes, "permanent": True, "workload": workload, "reason": reason,
-            "acquired_at": STAMP, "expires_at": None}
+                 actor: str = "tester", kind: str | None = None) -> dict:
+    return {
+        "id": f"fence-{'-'.join(nodes)}",
+        "kind": kind or ("permanent" if workload.lower().startswith("production") else "normal"),
+        "node_ids": nodes,
+        "deploy": False,
+        "workload": workload,
+        "reason": reason,
+        "actor": actor,
+        "created_at": STAMP,
+        "created_epoch": 0.0,
+        "removed_at": "",
+        "removed_by": "",
+        "remove_reason": "",
+        "updated_at": STAMP,
+    }
 
 
-def seed(leases: list[dict] | None = None) -> dict:
+def seed(fences: list[dict] | None = None, leases: list[dict] | None = None) -> dict:
     return {"nodes": [{"node_id": f"node-{octet}"} for octet in range(30, 35)],
-            "leases": leases or [], "fence_audit_log": []}
+            "leases": leases or [], "fences": fences or [], "fence_audit_log": []}
 
 
 class FakeFactory:
-    """A one-endpoint autofactoryd: state in memory, every request logged."""
+    """A one-endpoint Temporal API: state in memory, every request logged."""
 
     def __init__(self, state: dict):
         self.state = state
@@ -90,45 +106,66 @@ class FakeFactory:
                 self.end_headers()
                 self.wfile.write(raw)
 
+            def _body(self) -> dict:
+                return json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+
             def do_GET(self):
                 outer.calls.append(("GET", self.path, None))
                 if outer.fail:
-                    return self._reply(outer.fail, {"detail": "daemon down"})
+                    return self._reply(outer.fail, {"detail": "api down"})
                 self._reply(200, outer.state)
 
             def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = self._body()
                 outer.calls.append(("POST", self.path, body))
                 outer.operator_headers.append(self.headers.get("X-Autofactory-Operator"))
                 if outer.fail:
-                    return self._reply(outer.fail, {"detail": "daemon down"})
-                record = fence_record(body["node_ids"],
-                                      body.get("workload") or body.get("recipe", ""),
-                                      body["reason"], body["actor"])
-                outer.state["leases"].append(record)
+                    return self._reply(outer.fail, {"detail": "api down"})
+                if self.path != "/api/fences":
+                    return self._reply(404, {"detail": "unknown endpoint"})
+                workload = str(body.get("workload") or body.get("recipe") or "")
+                record = fence_record(
+                    body["node_ids"],
+                    workload,
+                    body["reason"],
+                    body["actor"],
+                    body.get("kind") or ("permanent" if body.get("permanent") else "normal"),
+                )
+                outer.state["fences"].append(record)
                 outer.state["fence_audit_log"].append({"action": "fence", **record})
                 self._reply(201, {"fence": record})
 
             def do_DELETE(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = self._body()
                 outer.calls.append(("DELETE", self.path, body))
                 if outer.fail or outer.fail_delete:
-                    return self._reply(outer.fail or outer.fail_delete,
-                                       {"detail": "daemon down"})
-                wanted = sorted(body["node_ids"])
-                gone = [lease for lease in outer.state["leases"]
-                        if lease.get("purpose") == "fence"
-                        and sorted(lease["node_ids"]) == wanted]
-                outer.state["leases"] = [lease for lease in outer.state["leases"]
-                                         if lease not in gone]
-                self._reply(200, {"fence": gone[0] if gone else {}})
+                    code = outer.fail or outer.fail_delete
+                    detail = ("permanent fence requires confirm_permanent=True"
+                              if code == 409 else "api down")
+                    return self._reply(code, {"error": "FenceConfirmationError", "detail": detail})
+                if not self.path.startswith("/api/fences/"):
+                    return self._reply(404, {"detail": "unknown endpoint"})
+                fence_id = self.path.rsplit("/", 1)[-1]
+                match = next((fence for fence in outer.state["fences"]
+                              if fence.get("id") == fence_id), None)
+                if match is None:
+                    return self._reply(404, {"detail": f"fence not found: {fence_id!r}"})
+                if match.get("kind") == "permanent" and not body.get("force"):
+                    return self._reply(
+                        409,
+                        {"error": "FenceConfirmationError",
+                         "detail": "permanent fence requires confirm_permanent=True"},
+                    )
+                outer.state["fences"] = [fence for fence in outer.state["fences"]
+                                         if fence.get("id") != fence_id]
+                removed = dict(match, removed_at=STAMP, removed_by=body.get("actor", ""),
+                               remove_reason=body.get("reason", ""))
+                self._reply(200, {"fence": removed})
 
             def do_PATCH(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = self._body()
                 outer.calls.append(("PATCH", self.path, body))
-                if outer.fail:
-                    return self._reply(outer.fail, {"detail": "daemon down"})
-                self._reply(200, {"fence": {"pending_cutover": body}})
+                self._reply(404, {"detail": "unknown endpoint"})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -156,8 +193,13 @@ class Fence(unittest.TestCase):
         src.WINDOW_LOCKS = ()
         self.factory = self.serve(seed())
         # The environment must not decide where a write goes behind the test's back.
-        patcher = mock.patch.dict(os.environ, {"AUTOFACTORY_URL": "",
-                                               "AUTOFACTORY_BOARD_API_URL": ""})
+        patcher = mock.patch.dict(os.environ, {
+            "AUTOFACTORY_TEMPORAL_URL": "",
+            "AUTOFACTORY_URL": "",
+            "AUTOFACTORY_BOARD_API_URL": "",
+            "AUTOFACTORY_TEMPORAL_OPERATOR_TOKEN": "",
+            "AUTOFACTORY_OPERATOR_TOKEN": "",
+        })
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -169,7 +211,7 @@ class Fence(unittest.TestCase):
     # --- helpers -------------------------------------------------------------------------
 
     def tool(self, *argv: str, url: str | None = None):
-        """Run the tool; `url` defaults to the fake daemon, `""` passes no `--url` at all."""
+        """Run the tool; `url` defaults to the fake API, `""` passes no `--url` at all."""
         args = [*argv, "--fleet", str(self.fleet), "--by", "tester"]
         if url is None:
             url = self.factory.url
@@ -182,30 +224,38 @@ class Fence(unittest.TestCase):
 
     # --- fence ---------------------------------------------------------------------------
 
-    def test_fence_posts_the_daemons_own_node_ids(self):
+    def test_fence_posts_the_apis_own_node_ids(self):
         rc, out, err = self.tool("fence", ".30", "node-31", "--for", "tp4-eval",
                                  "--reason", "owner window")
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.factory.calls,
                          [("GET", "/api/fleet", None),
                           ("POST", "/api/fences",
-                           {"node_ids": ["node-30", "node-31"], "workload": "tp4-eval",
-                            "reason": "owner window", "actor": "tester"})])
+                           {"node_ids": ["node-30", "node-31"], "kind": "normal",
+                            "workload": "tp4-eval", "reason": "owner window",
+                            "actor": "tester"})])
         self.assertEqual(self.factory.state["fence_audit_log"][0]["action"], "fence")
         self.assertIn("fenced node-30,node-31", out)
         self.assertEqual(list(self.dir.rglob("*.json")), [],
                          "the tool writes no local state file")
 
-    def test_fence_on_a_terminal_spends_an_operator_token(self):
-        """A human terminal mints the same token the CLI spends, and sends it once."""
-        with mock.patch.object(src, "mint_operator_token", return_value="tok-1"):
+    def test_a_production_workload_fence_is_permanent(self):
+        rc, _, err = self.tool("fence", "node-30", "--for", "production Aneda serve",
+                               "--reason", "serve online")
+        self.assertEqual(rc, 0, err)
+        posts = [body for method, _, body in self.factory.calls if method == "POST"]
+        self.assertEqual(posts[0]["kind"], "permanent")
+
+    def test_fence_with_a_token_sends_the_operator_header(self):
+        """An environment token travels as the legacy header (Temporal ignores it -- gap)."""
+        with mock.patch.dict(os.environ, {"AUTOFACTORY_TEMPORAL_OPERATOR_TOKEN": "tok-1"}):
             rc, out, err = self.tool("fence", "node-30", "--for", "x", "--reason", "y")
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.factory.operator_headers, ["tok-1"])
         self.assertIn("operator-class", out)
 
-    def test_fence_without_a_terminal_sends_no_token(self):
-        """An agent session is agent-class: no token, and the body claims nothing."""
+    def test_fence_without_a_token_is_agent_class(self):
+        """No token -> agent-class, and the body claims nothing."""
         rc, out, err = self.tool("fence", "node-30", "--for", "x", "--reason", "y")
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.factory.operator_headers, [None])
@@ -225,7 +275,7 @@ class Fence(unittest.TestCase):
         src.WINDOW_LOCKS = (lock,)
         rc, _, err = self.tool("fence", "node-32", "--for", "x", "--reason", "y")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(self.factory.state["leases"][0]["node_ids"], ["node-32"])
+        self.assertEqual(self.factory.state["fences"][0]["node_ids"], ["node-32"])
 
     def test_fence_refuses_a_missing_workload_or_reason(self):
         for args in (("fence", "node-30", "--for", "", "--reason", "y"),
@@ -233,9 +283,9 @@ class Fence(unittest.TestCase):
             rc, _, err = self.tool(*args)
             self.assertEqual(rc, 2, args)
             self.assertIn("records what it is for", err)
-        self.assertEqual(self.factory.state["leases"], [])
+        self.assertEqual(self.factory.state["fences"], [])
 
-    # --- the daemon as the only state ----------------------------------------------------
+    # --- the API as the only state -------------------------------------------------------
 
     def test_a_failed_write_is_a_refusal_and_adds_no_fence(self):
         """Negative control: a non-2xx POST must not read as success nor touch local state."""
@@ -243,10 +293,10 @@ class Fence(unittest.TestCase):
         rc, _, err = self.tool("fence", "node-30", "--for", "x", "--reason", "y")
         self.assertEqual(rc, 2)
         self.assertIn("HTTP 500", err)
-        self.assertEqual(self.factory.state["leases"], [])
+        self.assertEqual(self.factory.state["fences"], [])
         self.assertEqual(list(self.dir.rglob("*.json")), [])
 
-    def test_an_unreachable_daemon_refuses_every_command(self):
+    def test_an_unreachable_api_refuses_every_command(self):
         self.factory.close()
         self.factory = None
         url = "http://127.0.0.1:1"
@@ -265,22 +315,21 @@ class Fence(unittest.TestCase):
     # --- release -------------------------------------------------------------------------
 
     def test_release_deletes_the_exact_node_set(self):
-        self.factory.state["leases"] = [fence_record(["node-30", "node-31"]),
+        self.factory.state["fences"] = [fence_record(["node-30", "node-31"]),
                                         fence_record(["node-32"], workload="other")]
         rc, out, err = self.tool("release", "node-30", "node-31", "--reason", "done")
         self.assertEqual(rc, 0, err)
         self.assertIn(
-                         ("DELETE", "/api/fences",
-                          {"node_ids": ["node-30", "node-31"], "actor": "tester",
-                           "reason": "done", "force": False}),
+                         ("DELETE", "/api/fences/fence-node-30-node-31",
+                          {"actor": "tester", "reason": "done", "force": False}),
                          self.factory.calls)
-        self.assertEqual([lease["node_ids"] for lease in self.factory.state["leases"]],
+        self.assertEqual([fence["node_ids"] for fence in self.factory.state["fences"]],
                          [["node-32"]])
         self.assertIn("released node-30,node-31", out)
 
     def test_release_refuses_a_subset_of_a_multi_host_fence(self):
         """Negative control: naming one rank must not open a fence another session declared."""
-        self.factory.state["leases"] = [fence_record(["node-30", "node-31"])]
+        self.factory.state["fences"] = [fence_record(["node-30", "node-31"])]
         rc, _, err = self.tool("release", "node-30")
         self.assertEqual(rc, 2)
         self.assertEqual([call for call in self.factory.calls if call[0] != "GET"], [])
@@ -291,47 +340,47 @@ class Fence(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("nothing is fenced", err)
 
-    def test_release_surfaces_the_daemons_forced_refusal_verbatim(self):
-        self.factory.state["leases"] = [fence_record(["node-30"], "production Aneda serve",
+    def test_release_surfaces_the_apis_forced_refusal_verbatim(self):
+        self.factory.state["fences"] = [fence_record(["node-30"], "production Aneda serve",
                                                      "serve online")]
         self.factory.fail_delete = 409
         rc, _, err = self.tool("release", "node-30")
         self.assertEqual(rc, 2)
-        self.assertIn("daemon down", err)
+        self.assertIn("permanent fence requires confirm_permanent=True", err)
         deletes = [body for method, _, body in self.factory.calls if method == "DELETE"]
         self.assertFalse(deletes[0]["force"], "no local rule invents --force")
 
-    def test_fence_with_recipe_posts_the_name_cluster_and_no_workload(self):
+    def test_fence_with_recipe_stores_the_recipe_ref_as_workload(self):
         rc, _, err = self.tool("fence", "node-30", "--recipe",
                                "@littlecedar/arm", "--cluster", "WOPR",
                                "--reason", "shipped serve")
         self.assertEqual(rc, 0, err)
         posts = [body for method, _, body in self.factory.calls if method == "POST"]
-        self.assertEqual(posts[0]["recipe"], "@littlecedar/arm")
-        self.assertEqual(posts[0]["cluster"], "WOPR")
-        self.assertNotIn("workload", posts[0])
+        self.assertEqual(posts[0]["workload"], "@littlecedar/arm")
+        self.assertEqual(posts[0]["kind"], "permanent")
+        self.assertNotIn("recipe", posts[0])
+        self.assertNotIn("cluster", posts[0])
+        self.assertIn("cluster", err)
 
-    def test_cutover_patches_the_recipe_cluster_and_apply_mode(self):
+    def test_cutover_refuses_the_temporal_capability_gap(self):
         rc, _, err = self.tool("cutover", "lease-node-30", "--recipe",
                                "@littlecedar/arm2", "--cluster", "WOPR",
                                "--now", "--reason", "repinned")
-        self.assertEqual(rc, 0, err)
-        patches = [body for method, _, body in self.factory.calls if method == "PATCH"]
-        self.assertEqual(patches[0]["recipe"], "@littlecedar/arm2")
-        self.assertEqual(patches[0]["cluster"], "WOPR")
-        self.assertEqual(patches[0]["apply"], "now")
+        self.assertEqual(rc, 2)
+        self.assertIn("cutover is unavailable", err)
+        self.assertEqual([call for call in self.factory.calls if call[0] == "PATCH"], [])
 
     def test_release_passes_force_through(self):
-        self.factory.state["leases"] = [fence_record(["node-30"], "production Aneda serve",
+        self.factory.state["fences"] = [fence_record(["node-30"], "production Aneda serve",
                                                      "serve online")]
         rc, _, err = self.tool("release", "node-30", "--force")
         self.assertEqual(rc, 0, err)
         deletes = [body for method, _, body in self.factory.calls if method == "DELETE"]
         self.assertTrue(deletes[0]["force"])
-        self.assertEqual(self.factory.state["leases"], [])
+        self.assertEqual(self.factory.state["fences"], [])
 
     def test_release_reports_each_node_state_after_the_write(self):
-        self.factory.state["leases"] = [fence_record(["node-30"])]
+        self.factory.state["fences"] = [fence_record(["node-30"])]
         lock = self.dir / "fleet-window.lock"
         lock.write_text("session=peer\nhosts=node-30\nwindow=open\nreason=drain\n",
                         encoding="utf-8")
@@ -344,7 +393,7 @@ class Fence(unittest.TestCase):
 
     def test_check_exits_3_only_when_a_named_node_is_fenced(self):
         self.assertEqual(self.tool("check", "node-30")[0], 0)
-        self.factory.state["leases"] = [fence_record(["node-30"])]
+        self.factory.state["fences"] = [fence_record(["node-30"])]
         self.assertEqual(self.tool("check", "node-31")[0], 0)
         rc, out, _ = self.tool("check", "node-31", "node-30")
         self.assertEqual(rc, 3)
@@ -358,12 +407,14 @@ class Fence(unittest.TestCase):
 
     # --- list ----------------------------------------------------------------------------
 
-    def test_list_reports_each_state_from_the_daemons_records(self):
-        self.factory.state["leases"] = [
+    def test_list_reports_each_state_from_the_apis_records(self):
+        self.factory.state["fences"] = [
             fence_record(["node-30"]),
             fence_record(["node-31"], "production Aneda serve", "serve", "operator"),
+        ]
+        self.factory.state["leases"] = [
             {"id": "live", "holder": "peer", "purpose": "manual", "node_ids": ["node-32"],
-             "permanent": False, "acquired_at": STAMP, "expires_at": 4102444800},
+             "acquired_at": STAMP, "expires_at": 4102444800, "released_at": ""},
         ]
         lock = self.dir / "fleet-window.lock"
         lock.write_text("session=peer\nhosts=node-33\nwindow-end=2099-01-01T00:00:00Z\n"

@@ -2,44 +2,44 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Declare which fleet nodes may be used and which are reserved for a shipped serve.
 
-Why this exists.  `autofactoryd` owns the fleet's claim state: a live lease holds its ranks
-until it expires, and a permanent fence holds a serve's ranks **until the fence is removed** --
-every placement path in the factory refuses a fenced node by name.  Declaring or opening a
+Why this exists.  The Temporal-native factory owns the fleet's claim state: a live lease
+holds its ranks until it expires, and a fence holds a serve's ranks **until the fence is
+removed** -- every placement path refuses a fenced node by name.  Declaring or opening a
 fence by hand is how a fence gets a typo'd node set or no audit entry at all.  This command
-checks the request against the fleet's own files and hands the write to the daemon over HTTP
-(`POST`/`PATCH`/`DELETE /api/fences`), so one writer and one `fence_audit_log` cover every
-fence; this tool never writes local state.
+checks the request against the fleet's own files and hands the write to the Temporal HTTP API
+(`GET /api/fleet`, `POST /api/fences`, `DELETE /api/fences/<id>`), so one writer and one
+`fence_audit_log` cover every fence; this tool never writes local state.
 
-What it checks.  A daemon that is not configured, unreachable or answers non-2xx is a refusal
-(exit 2), and its detail is printed verbatim: a fence that no scheduler reads is worse than
-none.  `fence` refuses a host no fleet source names (the daemon's node list, the window lock,
-`.local/fleet.yaml`, `--nodes`).  `fence --recipe` names an arm from sparkrun's own catalog and
-the daemon derives the workload record; a catalog that cannot answer is surfaced as-is, never
-replaced by a filesystem scan.  `release` needs the exact node set, so a node another session
-fenced is never unfenced as a side effect; the daemon refuses a fence that holds a shipped
-serve or booked gap windows without `--force`, naming what it protects.  `cutover` records a
-shipped recipe replacement and applies it now or at the next gap.  `list` and `check` read the
-daemon's state read-only.
+What it checks.  An endpoint that is not configured, unreachable or answers non-2xx is a
+refusal (exit 2), and its detail is printed verbatim: a fence that no scheduler reads is worse
+than none.  `fence` refuses a host no fleet source names (the API's node list, the window lock,
+`.local/fleet.yaml`, `--nodes`).  `fence --recipe` stores the recipe ref as the fence's
+workload so the factory's stop/start path can find it (Temporal fences carry no separate
+cluster field; the node set is the host set, so `--cluster` is accepted only as legacy
+input and warned about).  `release` needs the exact node set, so a node another session fenced
+is never unfenced as a side effect; `--force` maps to Temporal's `force` (confirm a permanent
+fence and cancel its gaps).  `cutover` is not supported by Temporal's fence API and refuses
+with a clear message instead of pretending.  `list` and `check` read the API's state read-only.
 
 Usage:
     tools/fleet-fence.py fence <node>... (--for <workload> | --recipe <name>) --reason "<why>" [--by <who>]
     tools/fleet-fence.py release <node>... [--reason "<why>"] [--force] [--by <who>]
-    tools/fleet-fence.py cutover <lease-id> --recipe <name> [--now|--next-gap] [--reason "<why>"]
     tools/fleet-fence.py list
     tools/fleet-fence.py check <node>...
 
-The endpoint is `--url`, else `AUTOFACTORY_URL`, else `AUTOFACTORY_BOARD_API_URL`.  Nodes may be
-named the way the fleet files name them (`node-31`, `.31`, or an address form): they resolve by their
-last numeric component against the daemon's own node ids.
+The endpoint is `--url`, else `AUTOFACTORY_TEMPORAL_URL`, else `AUTOFACTORY_URL`, else
+`AUTOFACTORY_BOARD_API_URL`.  Nodes may be named the way the fleet files name them (`node-31`,
+`.31`, or an address form): they resolve by their last numeric component against the API's own
+node ids.
 
-`fence` is operator-class on a human's terminal against a loopback daemon (it mints the same 120 s
-single-use token `autofactory fleet fence` spends); a piped or agent session is agent-class.  The
-class records intent, not authority: any same-UID process can write the token row, so it is not a
-security boundary.
+Operator class (recorded gap).  Temporal's API has no `operator_tokens` store, no mint route and
+no header consumption; the legacy loopback mint cannot exist.  This tool reads an operator token
+from `AUTOFACTORY_TEMPORAL_OPERATOR_TOKEN` (or `AUTOFACTORY_OPERATOR_TOKEN`) and sends the legacy
+`X-Autofactory-Operator` header when one is provisioned; Temporal currently ignores it, so the
+class is an intent marker, not authority, and an unset token is agent-class.
 
-Exit: 0 done (or not fenced, for `check`), 2 refused here or the daemon cannot be proven to
-have taken the write (fail closed), 3 `check` found a fence.  Standard library plus the sibling
-`autofactory` core (itself dependency-free).
+Exit: 0 done (or not fenced, for `check`), 2 refused here or the API cannot be proven to
+have taken the write (fail closed), 3 `check` found a fence.  Stdlib only.
 """
 
 from __future__ import annotations
@@ -54,16 +54,17 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 REPO = Path(__file__).resolve().parent.parent
 #: This session's untracked fleet file (`research:` list); absent on a clone with no fleet set.
 FLEET = REPO / ".local" / "fleet.yaml"
 #: The same pair every reader honours: canonical first, legacy second.
 WINDOW_LOCKS = (REPO / ".local" / "fleet-window.lock", REPO / ".scratch" / "fleet-window.lock")
-#: A fence whose workload is a shipped recipe, or which carries a booked gap,
-#: needs ``release --force``; the daemon decides that from its own rows.
+#: Temporal requires ``force`` to remove a permanent fence or one with live gaps.
 TIMEOUT = 15.0
+OPERATOR_HEADER = "X-Autofactory-Operator"
+OPERATOR_ENV = ("AUTOFACTORY_TEMPORAL_OPERATOR_TOKEN", "AUTOFACTORY_OPERATOR_TOKEN")
 
 
 class Refused(Exception):
@@ -87,42 +88,28 @@ def default_actor() -> str:
 
 
 def endpoint(given: str | None) -> str:
-    """The autofactory base URL from `--url`, `AUTOFACTORY_URL` or `AUTOFACTORY_BOARD_API_URL`."""
-    url = (given or os.environ.get("AUTOFACTORY_URL")
+    """The Temporal API base URL from `--url` or the endpoint environment variables."""
+    url = (given or os.environ.get("AUTOFACTORY_TEMPORAL_URL")
+           or os.environ.get("AUTOFACTORY_URL")
            or os.environ.get("AUTOFACTORY_BOARD_API_URL") or "").strip().rstrip("/")
     if not url:
-        raise Refused("no autofactory endpoint (set AUTOFACTORY_URL or pass --url); a fence "
-                      "written nowhere protects nothing")
+        raise Refused("no autofactory-temporal endpoint (set AUTOFACTORY_TEMPORAL_URL or "
+                      "AUTOFACTORY_URL, or pass --url); a fence written nowhere protects nothing")
     return url
 
 
-def _interactive_terminal() -> bool:
-    """True only on a human's terminal; an agent session has no tty to prove."""
-    return bool(sys.stdin.isatty() and sys.stdout.isatty())
+def operator_token() -> str | None:
+    """The operator intent token, if the environment provisions one.
 
-
-def mint_operator_token(url: str) -> str | None:
-    """Mint the 120 s single-use token `fence` spends on operator priority.
-
-    The row is written to the daemon host's own database, exactly as
-    ``autofactory fleet fence`` does; the daemon consumes it once and never
-    infers the class from the transport. Only a human terminal on a loopback
-    daemon can mint, so an agent session's fence stays agent-class. This is an
-    intent marker, not a security boundary: any same-UID process can write the
-    same row.
+    Temporal's API has no operator-token store or mint route (recorded gap), so a
+    human terminal cannot mint one.  Read the token from the environment and send
+    the legacy header; Temporal currently ignores it, so it records intent only.
     """
-    if not _interactive_terminal():
-        return None
-    if (urlsplit(url).hostname or "").lower() not in {"127.0.0.1", "localhost", "::1"}:
-        return None
-    sys.path.insert(0, str(REPO / "autofactory"))
-    try:
-        from autofactory.cli import _mint_operator_token
-        return _mint_operator_token(source="fleet-fence")
-    except Exception as exc:  # noqa: BLE001 - a missing config leaves an agent fence
-        print(f"warning: operator token not minted ({exc}); fence is agent-class",
-              file=sys.stderr)
-        return None
+    for name in OPERATOR_ENV:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return None
 
 
 def request(url: str, method: str, path: str, body: dict | None = None,
@@ -150,9 +137,9 @@ def request(url: str, method: str, path: str, body: dict | None = None,
 
 
 def load_fleet(url: str) -> dict:
-    """The daemon's node list and active leases, or a refusal -- never a default empty fleet."""
+    """The API's node list, active leases and active fences, or a refusal."""
     data = request(url, "GET", "/api/fleet")
-    for key in ("nodes", "leases"):
+    for key in ("nodes", "leases", "fences"):
         if not isinstance(data.get(key), list):
             raise Refused(f"GET /api/fleet is not a fleet document (no `{key}` list)")
     return data
@@ -176,8 +163,10 @@ def node_ids(fleet: dict) -> dict[str, str]:
 
 
 def fences(fleet: dict) -> list[dict]:
-    return [lease for lease in fleet.get("leases") or []
-            if isinstance(lease, dict) and lease.get("purpose") == "fence"]
+    rows = fleet.get("fences")
+    if not isinstance(rows, list):
+        raise Refused("GET /api/fleet is not a fleet document (no `fences` list)")
+    return [fence for fence in rows if isinstance(fence, dict)]
 
 
 def hosts_of(record: dict) -> list[str]:
@@ -186,7 +175,7 @@ def hosts_of(record: dict) -> list[str]:
     if hosts is None:
         return []
     if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
-        raise Refused(f"a lease record has a malformed `node_ids` field: {hosts!r}")
+        raise Refused(f"a fence/lease record has a malformed `node_ids` field: {hosts!r}")
     return hosts
 
 
@@ -210,7 +199,7 @@ def resolve(nodes: list[str], ids: dict[str, str]) -> list[str]:
 def fence_text(fence: dict) -> str:
     """The wording every reader prints, so a refusal is checkable by eye."""
     return (f"fence: {fence.get('reason') or 'no reason recorded'} "
-            f"(fenced by {fence.get('holder') or '?'} at {fence.get('acquired_at') or '?'})")
+            f"(fenced by {fence.get('actor') or '?'} at {fence.get('created_at') or '?'})")
 
 
 def read_window() -> tuple[Path, dict, list[str]] | None:
@@ -275,14 +264,14 @@ def known_nodes(fleet: dict, extra: list[str], window: tuple | None) -> dict[str
 def live_leases(fleet: dict, now: float) -> list[dict]:
     live = []
     for record in fleet.get("leases") or []:
-        if not isinstance(record, dict) or record.get("purpose") == "fence":
+        if not isinstance(record, dict) or record.get("released_at"):
             continue
         try:
-            expiry = float(record.get("expires_at") or 0)
+            expiry = float(record.get("expires_at"))
         except (TypeError, ValueError) as exc:
             raise Refused(f"lease {record.get('id')!r} has an unreadable expiry: "
                           f"{record.get('expires_at')!r}") from exc
-        if record.get("permanent") or expiry > now:
+        if expiry > now:
             live.append(record)
     return live
 
@@ -297,8 +286,8 @@ def state_of(node: str, fleet: dict, window: tuple | None, now: float) -> tuple[
         if fence.get("workload"):
             reason = f"{fence['workload']}: {reason}"
         return ("fenced",
-                str(fence.get("holder") or "?"),
-                str(fence.get("acquired_at") or "?"),
+                str(fence.get("actor") or "?"),
+                str(fence.get("created_at") or "?"),
                 reason)
     for lease in live_leases(fleet, now):
         if any(covers(node, host) for host in hosts_of(lease)):
@@ -322,7 +311,7 @@ def state_of(node: str, fleet: dict, window: tuple | None, now: float) -> tuple[
 def main(argv: list[str] | None = None) -> int:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--url", default=None,
-                        help="autofactoryd base URL (default: $AUTOFACTORY_URL)")
+                        help="autofactory-temporal API base URL (default: $AUTOFACTORY_TEMPORAL_URL)")
     common.add_argument("--fleet", type=Path, default=FLEET,
                         help="untracked fleet file whose `research:` list names usable nodes")
     common.add_argument("--nodes", dest="known", default="",
@@ -341,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     fence.add_argument("--recipe", default="",
                        help="shipped recipe name from sparkrun's catalog (@littlecedar/...)")
     fence.add_argument("--cluster", default="",
-                       help="sparkrun cluster the recipe launch must name (with --recipe)")
+                       help="legacy sparkrun cluster label (Temporal fences carry no cluster)")
     fence.add_argument("--reason", required=True, help="why, in the operator's words")
 
     release = commands.add_parser("release", parents=[common],
@@ -350,11 +339,11 @@ def main(argv: list[str] | None = None) -> int:
     release.add_argument("--reason", default="released via tools/fleet-fence.py",
                          help="why, recorded in the append-only fence_audit_log")
     release.add_argument("--force", action="store_true",
-                         help="release a fence that holds a shipped serve or booked gaps")
+                         help="confirm a permanent fence or cancel its booked gaps")
 
     cutover = commands.add_parser(
         "cutover", parents=[common],
-        help="record a shipped recipe replacement and apply it now or at the next gap")
+        help="retired: Temporal's fence API has no cutover endpoint")
     cutover.add_argument("lease_id")
     cutover.add_argument("--recipe", required=True,
                          help="shipped recipe name from sparkrun's catalog")
@@ -387,38 +376,41 @@ def main(argv: list[str] | None = None) -> int:
                 raise Refused(
                     "a fence records what it is for (`--for` or `--recipe`) and why "
                     "(`--reason`)")
+            if recipe and args.cluster.strip():
+                print("warning: Temporal fences carry no cluster field; --cluster "
+                      f"{args.cluster.strip()} is ignored (hosts come from the node set)",
+                      file=sys.stderr)
             fleet = load_fleet(url)
             window = read_window()
             known = known_nodes(fleet, extra, window)
             unknown = [node for node in nodes if key_of(node) not in known]
             if unknown:
                 raise Refused(
-                    f"unknown node(s): {','.join(unknown)} -- not in the daemon's fleet, the "
+                    f"unknown node(s): {','.join(unknown)} -- not in the API's fleet, the "
                     f"window lock, {args.fleet} or --nodes; known: "
                     f"{','.join(sorted(known.values())) or '(none)'}")
             ids = resolve(nodes, node_ids(fleet))
-            token = mint_operator_token(url)
-            body: dict = {"node_ids": ids, "reason": reason, "actor": args.by}
-            if recipe:
-                body["recipe"] = recipe
-                if args.cluster.strip():
-                    body["cluster"] = args.cluster.strip()
-            else:
-                body["workload"] = workload
+            token = operator_token()
+            target = recipe or workload
+            body: dict = {
+                "node_ids": ids,
+                "reason": reason,
+                "actor": args.by,
+                # Recipe fences (and production reservations) use Temporal's permanent
+                # kind: keepalive watches them and removal requires --force.
+                "kind": "permanent" if recipe or workload.lower().startswith("production") else "normal",
+                "workload": target,
+            }
             request(url, "POST", "/api/fences", body,
-                    headers={"X-Autofactory-Operator": token} if token else None)
-            print(f"fenced {','.join(ids)} for {recipe or workload} ({args.by}"
+                    headers={OPERATOR_HEADER: token} if token else None)
+            print(f"fenced {','.join(ids)} for {target} ({args.by}"
                   + (", operator-class)" if token else ", agent-class)"))
             return 0
         if args.command == "cutover":
-            request(url, "PATCH", f"/api/fences/{quote(args.lease_id, safe='')}",
-                    {"recipe": args.recipe.strip(),
-                     "cluster": args.cluster.strip(),
-                     "apply": "now" if args.now else "next_gap",
-                     "reason": args.reason.strip(), "actor": args.by})
-            print(f"recorded {args.recipe.strip()} on {args.lease_id} "
-                  f"({'now' if args.now else 'next gap'})")
-            return 0
+            raise Refused(
+                "cutover is unavailable: the Temporal fence API has no fence-edit or "
+                "pending-recipe endpoint; release the fence (tools/fleet-fence.py release "
+                "... --force) and fence the replacement recipe instead")
         if args.command == "release":
             nodes = [node.strip() for node in args.nodes if node.strip()]
             fleet = load_fleet(url)
@@ -426,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
             known = known_nodes(fleet, extra, window)
             unknown = [node for node in nodes if key_of(node) not in known]
             if unknown:
-                raise Refused(f"unknown node(s): {','.join(unknown)} -- not in the daemon's fleet")
+                raise Refused(f"unknown node(s): {','.join(unknown)} -- not in the API's fleet")
             wanted = sorted(set(resolve(nodes, node_ids(fleet))))
             matching = [fence for fence in fences(fleet)
                         if sorted(hosts_of(fence)) == wanted]
@@ -434,8 +426,14 @@ def main(argv: list[str] | None = None) -> int:
                 present = "; ".join(",".join(hosts_of(fence)) for fence in fences(fleet))
                 raise Refused(f"no fence covers exactly {','.join(wanted)}"
                               + (f"; fenced now: {present}" if present else "; nothing is fenced"))
-            request(url, "DELETE", "/api/fences",
-                    {"node_ids": wanted, "actor": args.by, "reason": args.reason.strip(),
+            if len(matching) > 1:
+                raise Refused(f"multiple fences cover exactly {','.join(wanted)}; "
+                              f"release one by id: {', '.join(str(f.get('id')) for f in matching)}")
+            fence_id = str(matching[0].get("id") or "")
+            if not fence_id:
+                raise Refused("the fence covering these nodes has no id; refusing to guess")
+            request(url, "DELETE", f"/api/fences/{quote(fence_id, safe='')}",
+                    {"actor": args.by, "reason": args.reason.strip(),
                      "force": bool(args.force)})
             fleet = load_fleet(url)
             print(f"released {','.join(wanted)} (removal recorded in fence_audit_log)")

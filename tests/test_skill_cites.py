@@ -59,10 +59,10 @@ class SkillCites(unittest.TestCase):
         self.bin.mkdir()
         self.empty_bin.mkdir()
         (self.repo / "pkg" / "mod.py").write_text(module(), encoding="utf-8")
-        fake = self.bin / "autofactory"
+        fake = self.bin / "sparkrun"
         fake.write_text(
             "#!/bin/sh\n"
-            "printf '%s\\n' 'Usage: autofactory <command>' 'Commands:' '  status' '  queue' '  receipts'\n",
+            "printf '%s\\n' 'Usage: sparkrun <command>' 'Commands:' '  status' '  queue' '  receipts'\n",
             encoding="utf-8",
         )
         fake.chmod(0o755)
@@ -125,28 +125,35 @@ class SkillCites(unittest.TestCase):
         self.assertEqual(skill["frontmatter"], "error")
         self.assertIn("no description", skill["frontmatter_detail"])
 
-    def test_nonexistent_autofactory_verb_fails(self) -> None:
-        self.skill("Run `autofactory bogus-verb`.\n")
+    def test_nonexistent_sparkrun_verb_fails(self) -> None:
+        self.skill("Run `sparkrun bogus-verb`.\n")
         out = self.run_tool(path=str(self.bin))
         self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
         cli = self.payload(out)["skills"][0]["cli"]
         self.assertEqual(cli[0]["verb"], "bogus-verb")
         self.assertEqual(cli[0]["status"], "drift")
 
-    def test_known_autofactory_verb_passes(self) -> None:
-        self.skill("Run `autofactory status`.\n")
+    def test_known_sparkrun_verb_passes(self) -> None:
+        self.skill("Run `sparkrun status`.\n")
         out = self.run_tool(path=str(self.bin))
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         cli = self.payload(out)["skills"][0]["cli"]
         self.assertEqual(cli[0]["status"], "ok")
 
     def test_absent_binary_is_skipped_not_passed_silently(self) -> None:
-        self.skill("Run `autofactory status`.\n")
+        self.skill("Run `sparkrun status`.\n")
         out = self.run_tool(path=str(self.empty_bin))
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         data = self.payload(out)
         self.assertEqual(data["skills"][0]["cli"][0]["status"], "skipped")
-        self.assertEqual(data["skipped_cli"], ["autofactory"])
+        self.assertEqual(data["skipped_cli"], ["sparkrun"])
+
+    def test_retired_autofactory_verbs_are_not_checked(self) -> None:
+        """The legacy autofactory CLI retires with its package; only sparkrun is checked."""
+        self.skill("Run `autofactory bogus-verb`.\n")
+        out = self.run_tool(path=str(self.bin))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(self.payload(out)["skills"][0]["cli"], [])
 
     def test_wrong_anchor_on_a_real_line_fails(self) -> None:
         """The negative control: the line exists, the named anchor does not."""

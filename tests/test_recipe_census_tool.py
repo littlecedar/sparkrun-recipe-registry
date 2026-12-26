@@ -16,16 +16,16 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "autofactory"))
+sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-from autofactory.recipe_census import (  # noqa: E402
+from registry_lib.recipe_census import (  # noqa: E402
     CENSUS_PATH,
     build_census,
     census_text,
     live_census,
     normalize_variant,
 )
-from autofactory.recipe_index import recipe_facts  # noqa: E402
+from registry_lib.recipe_index import recipe_facts  # noqa: E402
 
 TOOL = REPO_ROOT / "tools" / "recipe-census.py"
 

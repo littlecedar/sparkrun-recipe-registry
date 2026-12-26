@@ -59,7 +59,9 @@ CITE_RE = re.compile(
     r"(?P<lines>\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)"
 )
 CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
-CLI_RE = re.compile(r"\b(autofactory|sparkrun)\s+([a-z][a-z0-9-]*)")
+# The legacy autofactory CLI retires with its package; Temporal's CLI is a repo-local
+# deploy script, not an installed PATH binary, so only sparkrun's verbs are checked.
+CLI_RE = re.compile(r"\b(sparkrun)\s+([a-z][a-z0-9-]*)")
 SKILL_URI_RE = re.compile(r"skill://([A-Za-z0-9][A-Za-z0-9._-]*)")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
@@ -250,7 +252,7 @@ def valid_anchor(span: str) -> bool:
         return False
     if CITE_RE.search(span) or SKILL_URI_RE.search(span):
         return False
-    if span.startswith(("autofactory ", "sparkrun ")):
+    if span.startswith("sparkrun "):
         return False
     if any(ch in span for ch in "$=<>"):
         return False
