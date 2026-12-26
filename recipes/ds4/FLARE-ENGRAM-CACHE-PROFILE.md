@@ -1857,8 +1857,9 @@ LFS oid `3f96c2f1…`, and `deployments/gb10-tp4-cluster/rank-0..3/*` differ
 from `ff36ca70…` while `weights/` and the Engram shards are identical. The
 snapshot is pre-staged in
 `/mnt/beegfs/huggingface/hub/models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/9a52ea6d839b2d5182b70f145ab680cea111c82b`,
-and both 1214 recipes now pin `9a52ea6d…`. Export evidence:
-`head:~/benchmarks/dsv41-flare-perf-20261224/step5-roce60-20261225/`
+and both 1214 recipes now pin `9a52ea6d…`. Export evidence, harvested from the
+head to
+`.scratch/cluster-receipts/.30/home/red/benchmarks/dsv41-flare-perf-20261224/step5-roce60-20261225/`
 (`COMMAND.txt`, `dry-run.txt`, `export3.log`).
 
 Exact export invocation:
@@ -1877,7 +1878,8 @@ Replace the node placeholders with the quartet addresses (omitted from tracked
 files by the address-hygiene guard); `latest-export.env` and `export.log` record
 the literal run.
 
-Receipts: `head:~/benchmarks/dsv41-flare-perf-20261224/step2-chunk16384/export/evidence.json`,
+Receipts (harvested from the head):
+`.scratch/cluster-receipts/.30/home/red/benchmarks/dsv41-flare-perf-20261224/step2-chunk16384/export/evidence.json`,
 `export/inspect-summary.json`, `export/inspect-all.json`, `export/export.log`,
 and `abba-20261225/SUMMARY.json`.
 
