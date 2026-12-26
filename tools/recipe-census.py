@@ -20,8 +20,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "autofactory"))
-from autofactory.recipe_census import (  # noqa: E402  (repo-local sibling project)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from registry_lib.recipe_census import (  # noqa: E402  (repo-owned shared helper)
     CENSUS_PATH,
     build_census,
     census_text,

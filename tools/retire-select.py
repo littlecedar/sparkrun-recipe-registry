@@ -7,8 +7,9 @@ leave, and an arm leaves safely only when the evidence says nothing is using
 it: no live serve, no work inside the grace window, no open gate, no operator
 hold.  This tool answers that question deterministically — two runs on one tree
 are byte-identical — so the page, the CLI and the conservation gate can all
-quote the same ranked list.  It is read-only except ``--backfill``, which is a
-one-time migration of the head's ``~/benchmarks`` trees into ``receipt_history``.
+quote the same ranked list.  It is read-only: ``--backfill`` previews the
+benchmark-tree mapping with ``--dry-run`` but refuses a real write because the
+Temporal domain store has no ``receipt_history`` table (recorded capability gap).
 
 Usage:
     uv run python -B tools/retire-select.py
@@ -17,11 +18,14 @@ Usage:
     uv run python -B tools/retire-select.py --explain recipes/qwen3/zz-…yaml
     uv run python -B tools/retire-select.py --backfill --dry-run
 
-Inputs (all read-only): the shipped recipes, the factory DB's receipts and
-``receipt_history``, ``hf cache ls --format json`` for whole-repo sizes, live
-arm containers over the fleet SSH transport, the reference scan over
-``tests/ benchmarking/ mods/ tools/ plugins/``, and the operator's
-``retirement_choices`` holds and selections.
+Inputs (all read-only): the shipped recipes, the Temporal domain DB's receipts,
+items, gates and open stage runs (default ``~/.local/share/autofactory-temporal/
+factory.db``, resolved with Temporal's config file and ``AUTOFACTORY_TEMPORAL_*``
+environment overrides), ``hf cache ls --format json`` for whole-repo sizes, live
+arm containers over Temporal's ``fleet.toml`` SSH transport, the reference scan
+over ``tests/ benchmarking/ mods/ tools/ plugins/``, and the operator's holds in
+Temporal's ``<state_dir>/retirement-selection.json``.  A ``receipt_history``
+table is read when an existing database carries one; Temporal's schema does not.
 
 Score (0–100; ``--explain`` prints every component, raw and weighted):
     score = 100 × (0.30·recency + 0.20·verdict + 0.20·duplication
@@ -44,15 +48,13 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "autofactory"))
-
-from autofactory.db import FactoryDB  # noqa: E402  (repo-local sibling project)
 
 
 def _load_cache_audit():
@@ -66,6 +68,32 @@ def _load_cache_audit():
 
 
 cache_audit = _load_cache_audit()
+
+TEMPORAL_APP = "autofactory-temporal"
+DEFAULT_STATE_DIR = Path.home() / ".local" / "share" / TEMPORAL_APP
+DEFAULT_CONFIG_FILE = Path.home() / ".config" / TEMPORAL_APP / "config.toml"
+DEFAULT_FLEET_CONFIG = Path.home() / ".config" / "autofactory" / "fleet.toml"
+ENV_CONFIG_FILE = "AUTOFACTORY_TEMPORAL_CONFIG_FILE"
+ENV_STATE_DIR = "AUTOFACTORY_TEMPORAL_STATE_DIR"
+ENV_DOMAIN_DB_PATH = "AUTOFACTORY_TEMPORAL_DOMAIN_DB_PATH"
+ENV_FLEET_CONFIG_PATH = "AUTOFACTORY_TEMPORAL_FLEET_CONFIG_PATH"
+RETIREMENT_SELECTION = "retirement-selection.json"
+SPARKRUN_CONTAINER_RE = re.compile(
+    r"^sparkrun_(?P<task>[A-Za-z0-9][A-Za-z0-9_.-]*)_(?:solo|node_\d+)$"
+)
+
+
+class ConfigError(ValueError):
+    """Temporal configuration is malformed or unreadable."""
+
+
+class ProbeError(RuntimeError):
+    """The live fleet probe could not prove running containers (fail closed)."""
+
+
+class BackfillUnavailable(RuntimeError):
+    """The Temporal domain store has no receipt_history table to write."""
+
 
 SCHEMA = 1
 WEIGHTS = {
@@ -664,19 +692,140 @@ def _lane_rows(
 # ---------------------------------------------------------------------------
 
 
-def db_path() -> Path:
-    """``<state_dir>/factory.db`` from the operator config, else the default."""
-    from autofactory.config import ConfigError, default_config_dir, default_state_dir, load_app_config
+@dataclass(frozen=True)
+class TemporalConfig:
+    """The Temporal configuration files this tool reads, resolved like Temporal's."""
 
-    config = default_config_dir() / "config.toml"
+    state_dir: Path
+    db_path: Path
+    fleet_config_path: Path
+
+
+def _read_temporal_config_file(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
     try:
-        return load_app_config(config, require_repo_exists=False).paths.db_path
-    except (ConfigError, OSError):
-        return default_state_dir() / "factory.db"
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"cannot read Temporal config {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"Temporal config {path} must hold a TOML table")
+    return data
 
 
-def gather_db(path: Path) -> dict[str, Any]:
-    """Read receipts, history, choices and pending-gate paths; a missing DB is empty."""
+def load_temporal_config(env: Mapping[str, str] | None = None) -> TemporalConfig:
+    """Resolve Temporal's config precedence: defaults, config TOML, env overrides."""
+    environ = os.environ if env is None else env
+    config_choice = str(environ.get(ENV_CONFIG_FILE) or "").strip()
+    config_path = Path(config_choice).expanduser() if config_choice else DEFAULT_CONFIG_FILE
+    values = _read_temporal_config_file(config_path)
+    raw_state = environ.get(ENV_STATE_DIR) or values.get("state_dir")
+    raw_db = environ.get(ENV_DOMAIN_DB_PATH) or values.get("domain_db_path")
+    raw_fleet = environ.get(ENV_FLEET_CONFIG_PATH) or values.get("fleet_config_path")
+    state_text = str(raw_state or "").strip()
+    state_dir = Path(state_text or str(DEFAULT_STATE_DIR)).expanduser().resolve()
+    if raw_db is not None and str(raw_db).strip():
+        domain_db = Path(str(raw_db)).expanduser().resolve()
+    else:
+        domain_db = state_dir / "factory.db"
+    fleet_text = str(raw_fleet or "").strip()
+    fleet_path = Path(fleet_text or str(DEFAULT_FLEET_CONFIG)).expanduser().resolve()
+    return TemporalConfig(state_dir=state_dir, db_path=domain_db,
+                          fleet_config_path=fleet_path)
+
+
+def db_path() -> Path:
+    """The Temporal domain database path from Temporal's config/env."""
+    return load_temporal_config().db_path
+
+
+def _recipe_path_from_spec(raw: Any) -> str:
+    """The recipe path Temporal stores in an item's spec (or imported legacy fields)."""
+    if isinstance(raw, str):
+        try:
+            spec = json.loads(raw)
+        except ValueError:
+            return ""
+    elif isinstance(raw, Mapping):
+        spec = dict(raw)
+    else:
+        return ""
+    if not isinstance(spec, dict):
+        return ""
+    for value in (
+        spec.get("recipe_path"),
+        ((spec.get("legacy_import") or {}).get("legacy_fields") or {}).get("recipe_path")
+        if isinstance(spec.get("legacy_import"), dict)
+        else "",
+        (
+            ((spec.get("support") or {}).get("verification_boot") or {}).get("recipe_path")
+            if isinstance(spec.get("support"), dict)
+            else ""
+        ),
+    ):
+        text = str(value or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def _flatten_hold_values(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, (list, tuple, set)):
+        return [str(value) for value in raw if isinstance(value, str)]
+    return []
+
+
+def load_holds(state_dir: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    """Read operator holds from Temporal's retirement-selection.json."""
+    path = Path(state_dir) / RETIREMENT_SELECTION
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from exc
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        raise ConfigError(f"{path} is not readable JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ConfigError(f"{path} must hold a JSON object")
+    choices: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def add(kind: str, target: str) -> None:
+        clean = target.strip()
+        if not clean:
+            return
+        if kind not in ("arm", "lane"):
+            kind = "arm" if ("/" in clean or clean.endswith((".yaml", ".yml"))) else "lane"
+        choices[(kind, clean)] = {
+            "target_kind": kind,
+            "target": clean,
+            "hold": 1,
+        }
+
+    raw_holds = payload.get("holds") or []
+    if isinstance(raw_holds, Mapping):
+        for key, value in raw_holds.items():
+            key_name = str(key).strip().lower()
+            kind = {"arm": "arm", "arms": "arm", "lane": "lane", "lanes": "lane"}.get(
+                key_name, ""
+            )
+            for target in _flatten_hold_values(value):
+                add(kind, target)
+    else:
+        for target in _flatten_hold_values(raw_holds):
+            add("", target)
+    for row in payload.get("selected") or []:
+        if isinstance(row, Mapping) and row.get("hold"):
+            add(str(row.get("target_kind") or ""), str(row.get("target") or ""))
+    return choices
+
+
+def gather_db(path: Path, *, state_dir: Path | None = None) -> dict[str, Any]:
+    """Read Temporal receipts, gates, stage runs and holds; a missing DB is empty."""
     empty = {
         "receipts": {},
         "history": {},
@@ -687,48 +836,78 @@ def gather_db(path: Path) -> dict[str, Any]:
     }
     if not path.exists():
         return empty
-    db = FactoryDB(path)
     try:
-        receipts_all = db.list_receipts()
-        latest = {receipt.recipe_path: receipt.to_dict() for receipt in db.latest_receipts().values()}
-        history: dict[str, list[dict[str, Any]]] = {}
-        choices: dict[tuple[str, str], dict[str, Any]] = {}
-        try:
-            for row in db.list_receipt_history():
-                history.setdefault(str(row["recipe_path"]), []).append(row)
-            choices = {
-                (str(row["target_kind"]), str(row["target"])): row
-                for row in db.list_retirement_choices()
-            }
-        except sqlite3.OperationalError:
-            # A live DB still on schema 34 has neither table; both are empty.
-            pass
-        gates = [
-            gate
-            for gate in db.list_gates()
-            if gate.status.value in ("pending", "deferred")
-        ]
-        gate_items = db.get_items_by_id(gate.item_id for gate in gates)
-        gate_paths: dict[str, str] = {}
-        for gate in gates:
-            item = gate_items.get(gate.item_id)
-            if item is not None and item.recipe_path:
-                gate_paths.setdefault(item.recipe_path, gate.id)
-        tid_recipe: dict[str, str] = {
-            receipt.sparkrun_task_id: receipt.recipe_path
-            for receipt in receipts_all
-            if receipt.sparkrun_task_id
+        conn = sqlite3.connect(str(path), timeout=10)
+    except sqlite3.Error as exc:
+        raise ConfigError(f"cannot open Temporal database {path}: {exc}") from exc
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        tables = {
+            str(row[0])
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-        for lease in db.list_leases():
-            tid = str(lease.launch_meta.get("sparkrun_task_id") or "")
-            if not tid or not lease.item_id:
-                continue
-            item = db.get_item(lease.item_id)
-            if item is not None and item.recipe_path:
-                tid_recipe[tid] = item.recipe_path
-        db_max = max((receipt.created_at for receipt in receipts_all), default="")
+        items: dict[str, str] = {}
+        if "items" in tables:
+            for row in conn.execute("SELECT id, spec_json FROM items"):
+                items[str(row["id"])] = _recipe_path_from_spec(row["spec_json"])
+        receipts: dict[str, dict[str, Any]] = {}
+        tid_recipe: dict[str, str] = {}
+        db_max = ""
+        if "receipts" in tables:
+            for row in conn.execute(
+                "SELECT id, recipe_path, boot_verdict, oom_verdict, measured, receipt_dir, "
+                "sparkrun_task_id, created_at FROM receipts ORDER BY created_at ASC, id ASC"
+            ):
+                recipe = str(row["recipe_path"] or "").strip()
+                if not recipe:
+                    continue
+                created = str(row["created_at"] or "")
+                receipts[recipe] = {
+                    "id": row["id"],
+                    "recipe_path": recipe,
+                    "created_at": created,
+                    "boot_verdict": row["boot_verdict"],
+                    "oom_verdict": row["oom_verdict"],
+                    "measured": bool(row["measured"]),
+                    "receipt_dir": row["receipt_dir"],
+                    "sparkrun_task_id": str(row["sparkrun_task_id"] or ""),
+                }
+                if created > db_max:
+                    db_max = created
+                tid = str(row["sparkrun_task_id"] or "").strip()
+                if tid:
+                    tid_recipe[tid] = recipe
+        history: dict[str, list[dict[str, Any]]] = {}
+        if "receipt_history" in tables:
+            for row in conn.execute(
+                "SELECT recipe_path, observed_at, verdict, source, pool_used_gb "
+                "FROM receipt_history ORDER BY observed_at ASC, recipe_path ASC, verdict ASC"
+            ):
+                history.setdefault(str(row["recipe_path"]), []).append(dict(row))
+        gate_paths: dict[str, str] = {}
+        if "gates" in tables:
+            for row in conn.execute(
+                "SELECT id, item_id FROM gates WHERE status IN ('pending', 'deferred') "
+                "ORDER BY requested_at ASC, id ASC"
+            ):
+                recipe = items.get(str(row["item_id"]), "")
+                if recipe:
+                    gate_paths.setdefault(recipe, str(row["id"]))
+        if "stage_runs" in tables:
+            for row in conn.execute(
+                "SELECT item_id, remote_task_id FROM stage_runs "
+                "WHERE finished_at = '' AND remote_task_id != '' "
+                "ORDER BY started_at ASC, id ASC"
+            ):
+                recipe = items.get(str(row["item_id"]), "")
+                tid = str(row["remote_task_id"] or "").strip()
+                if recipe and tid:
+                    tid_recipe[tid] = recipe
+        chosen_state = Path(state_dir) if state_dir is not None else load_temporal_config().state_dir
+        choices = load_holds(chosen_state)
         return {
-            "receipts": latest,
+            "receipts": receipts,
             "history": history,
             "choices": choices,
             "gate_paths": gate_paths,
@@ -736,7 +915,7 @@ def gather_db(path: Path) -> dict[str, Any]:
             "db_max": db_max,
         }
     finally:
-        db.close()
+        conn.close()
 
 
 def cache_listing() -> list[dict[str, Any]]:
@@ -780,32 +959,94 @@ def listing_digest(listing: Iterable[dict[str, Any]]) -> str:
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
-def probe_live_tids() -> set[str] | None:
-    """Running arm containers' task ids over SSH; ``None`` when no fleet config.
-
-    A config that exists but cannot be probed fails closed: the live-serve veto
-    cannot be evaluated, so the ranking is refused rather than silently clean.
-    """
-    from autofactory.config import ConfigError, default_config_dir, load_factory_config
-    from autofactory.fleet import extract_task_id, is_arm_container, list_running_containers
-    from autofactory.ssh import SSHClient
-
-    config = default_config_dir() / "config.toml"
-    fleet_path = default_config_dir() / "fleet.toml"
-    if not config.exists() or not fleet_path.exists():
+def _fleet_probe_targets(
+    path: Path,
+) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+    """(cluster table, ssh nodes) from Temporal's fleet.toml; None when absent."""
+    if not path.is_file():
         return None
     try:
-        factory = load_factory_config(require_repo_exists=False)
-    except ConfigError:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ProbeError(f"cannot read fleet config {path}: {exc}") from exc
+    cluster = data.get("cluster")
+    raw_nodes = data.get("nodes")
+    if not isinstance(cluster, dict) or not isinstance(raw_nodes, list):
+        raise ProbeError(f"fleet config {path} must define [cluster] and [[nodes]]")
+    ssh_user = str(cluster.get("ssh_user") or "").strip()
+    if not ssh_user:
+        raise ProbeError(f"fleet config {path} [cluster].ssh_user is required")
+    nodes: list[dict[str, Any]] = []
+    for index, raw in enumerate(raw_nodes):
+        if not isinstance(raw, dict):
+            raise ProbeError(f"fleet config {path} nodes[{index}] must be a TOML table")
+        host = str(raw.get("ssh_host") or raw.get("host") or "").strip()
+        node_id = str(raw.get("node_id") or host).strip()
+        if not host or host.startswith((".", "-")):
+            raise ProbeError(f"fleet config {path} nodes[{index}] has unsafe or missing host: {host!r}")
+        try:
+            port = int(raw.get("ssh_port") or 22)
+        except (TypeError, ValueError) as exc:
+            raise ProbeError(f"fleet config {path} nodes[{index}].ssh_port is invalid") from exc
+        nodes.append({"node_id": node_id, "host": host, "ssh_port": port})
+    return cluster, nodes
+
+
+def _ssh_probe_argv(cluster: Mapping[str, Any], node: Mapping[str, Any]) -> list[str]:
+    argv = [
+        "ssh",
+        "-o", "BatchMode=yes",
+        "-o", f"ConnectTimeout={cluster.get('ssh_connect_timeout_s', 10)}",
+        "-o", f"ServerAliveInterval={cluster.get('ssh_server_alive_interval_s', 15)}",
+        "-o", f"ServerAliveCountMax={cluster.get('ssh_server_alive_count_max', 3)}",
+        "-o", "LogLevel=ERROR",
+        "-p", str(node["ssh_port"]),
+    ]
+    identity = str(cluster.get("ssh_identity_file") or "").strip()
+    if identity:
+        argv.extend(["-i", str(Path(identity).expanduser())])
+    argv.extend(["-n", "--", f"{cluster['ssh_user']}@{node['host']}",
+                 "docker ps --format '{{.Names}}'"])
+    return argv
+
+
+def probe_live_tids() -> set[str] | None:
+    """Running arm containers' task ids over Temporal's fleet SSH transport.
+
+    ``None`` when Temporal's fleet config is absent (legacy parity: no configured
+    fleet means the live-serve veto cannot be evaluated).  A config that exists
+    but cannot be read or probed fails closed: the ranking is refused rather than
+    silently clean.
+    """
+    config = load_temporal_config()
+    targets = _fleet_probe_targets(config.fleet_config_path)
+    if targets is None:
         return None
-    transport = SSHClient(factory.fleet)
+    cluster, nodes = targets
     tids: set[str] = set()
-    for node in factory.fleet.nodes:
-        for name in list_running_containers(node, transport):
-            if is_arm_container(name):
-                tid = extract_task_id(name)
-                if tid:
-                    tids.add(tid)
+    for node in nodes:
+        argv = _ssh_probe_argv(cluster, node)
+        try:
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ProbeError(
+                f"{node['node_id']} ({node['host']}): docker ps probe failed: {exc}"
+            ) from exc
+        if proc.returncode != 0:
+            raise ProbeError(
+                f"{node['node_id']} ({node['host']}): docker ps failed "
+                f"(rc={proc.returncode}): {(proc.stderr or proc.stdout).strip()}"
+            )
+        for line in proc.stdout.splitlines():
+            match = SPARKRUN_CONTAINER_RE.match(line.strip())
+            if match:
+                tids.add(match.group("task"))
     return tids
 
 
@@ -1117,15 +1358,45 @@ def backfill(
     )
     if dry_run:
         return summary
-    db = FactoryDB(db_path_)
-    db.initialize()
-    written = 0
+    if not db_path_.exists():
+        raise BackfillUnavailable(
+            f"Temporal domain database {db_path_} does not exist; there is no "
+            "receipt_history table to write")
     try:
-        for row in rows:
-            if row["observed_at"] and db.add_receipt_history(**row):
-                written += 1
+        conn = sqlite3.connect(str(db_path_), timeout=10)
+    except sqlite3.Error as exc:
+        raise BackfillUnavailable(f"cannot open {db_path_}: {exc}") from exc
+    try:
+        tables = {
+            str(row[0])
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        if "receipt_history" not in tables:
+            raise BackfillUnavailable(
+                "the Temporal domain store has no receipt_history table; --backfill "
+                "cannot write (recorded capability gap -- Temporal receipts are the "
+                "source of record)")
+        written = 0
+        with conn:
+            for row in rows:
+                if not row["observed_at"]:
+                    continue
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO receipt_history "
+                    "(recipe_path, observed_at, verdict, source, pool_used_gb, backfilled) "
+                    "VALUES (?, ?, ?, ?, ?, 1)",
+                    (
+                        row["recipe_path"],
+                        row["observed_at"],
+                        row["verdict"],
+                        row["source"],
+                        row["pool_used_gb"],
+                    ),
+                )
+                if cur.rowcount > 0:
+                    written += 1
     finally:
-        db.close()
+        conn.close()
     return f"{summary} written={written}"
 
 
@@ -1139,6 +1410,7 @@ def main(
     *,
     root: Path | None = None,
     db_file: Path | None = None,
+    state_dir: Path | None = None,
     listing: list[dict[str, Any]] | None = None,
     running_tids: set[str] | None = None,
     benchmarks_dir: Path | None = None,
@@ -1150,26 +1422,32 @@ def main(
     parser.add_argument("--explain", metavar="PATH", default=None, help="Print one arm's components")
     parser.add_argument("--now", default=None, help="Evaluate ages at this ISO time (default: newest evidence)")
     parser.add_argument("--base", default=None, help="Rank the tree at this commit")
-    parser.add_argument("--backfill", action="store_true", help="Migrate ~/benchmarks trees into receipt_history")
+    parser.add_argument("--backfill", action="store_true",
+                        help="Preview/migrate ~/benchmarks trees into receipt_history (write refused on Temporal)")
     parser.add_argument("--dry-run", action="store_true", help="With --backfill: print the counts, write nothing")
     args = parser.parse_args(argv)
     root = Path(root or REPO_ROOT)
 
     if args.backfill:
-        target = db_file or db_path()
-        print(backfill(root, target, dry_run=args.dry_run, benchmarks_dir=benchmarks_dir))
+        try:
+            target = db_file or db_path()
+            print(backfill(root, target, dry_run=args.dry_run, benchmarks_dir=benchmarks_dir))
+        except (BackfillUnavailable, ConfigError) as exc:
+            print(f"retire-select: {exc}", file=sys.stderr)
+            return 2
         return 0
 
-    arms, texts = load_recipes(root, args.base)
-    db = gather_db(db_file or db_path())
+    try:
+        arms, texts = load_recipes(root, args.base)
+        db = gather_db(db_file or db_path(), state_dir=state_dir)
+    except ConfigError as exc:
+        print(f"retire-select: {exc}", file=sys.stderr)
+        return 2
     listing_rows = cache_listing() if listing is None else listing
     if running_tids is None:
-        from autofactory.models import AutofactoryError
-        from autofactory.ssh import SSHError
-
         try:
             tids = probe_live_tids()
-        except (AutofactoryError, SSHError) as exc:
+        except (ProbeError, ConfigError) as exc:
             print(f"retire-select: live probe failed: {exc}", file=sys.stderr)
             return 2
     else:
