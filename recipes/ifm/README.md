@@ -220,7 +220,7 @@ The three shipped recipes pin the container to `lmsysorg/sglang:v1.0.0-cu130` by
 (`sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97` — the **published**
 multi-arch index digest, which `docker buildx imagetools inspect` prints and `docker images` never
 will: that shows a config digest), moved there on 2026-12-01 with the phase B sglang pin pass
-(`mad-science/PIN-CVE-AUDIT-20261201.md` §"Executed — phase B"); the `v0.5.20 → v0.5.22` step of
+(`recipes/PIN-CVE-AUDIT-20261201.md` §"Executed — phase B"); the `v0.5.20 → v0.5.22` step of
 2026-10-22 stays §"Engine bump to SGLang 0.5.22".
 `v1.0.0-cu130` and `v1.0.0` are the same index digest, so the
 `-cu130` spelling is cosmetic and kept for lane continuity. v0.5.20 remains the **version floor**, and

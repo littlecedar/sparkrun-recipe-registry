@@ -56,7 +56,7 @@ for d in sorted(pathlib.Path("recipes").rglob("Dockerfile*")):
     if repo and ref and ref.group(1):
         pins.append((d.as_posix(), repo.group(1), ref.group(1)))
 # The build inside the image sparkrun's llama-cpp runtime advertises for GB10
-# (mad-science/LLAMACPP-GGUF.md; the shipped Mellum GGUF arm's container tag).
+# (recipes/LLAMACPP-GGUF.md; the shipped Mellum GGUF arm's container tag).
 pins.append(("scitrera/dgx-spark-llama-cpp:b10549-cu131", "ggml-org/llama.cpp", "b2e5e9b"))
 
 head = try_fetch(API + "/repos/ggml-org/llama.cpp/commits/master")

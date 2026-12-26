@@ -113,7 +113,7 @@ million-token work — picom answered 3 of 3 cold ~1M requests in the same windo
 
 The c3 candidate line (the #43401 candidate-block indexer-scoring re-port, survey arm 3) **did not
 ship** — terminal arch gate: DeepGEMM's paged-sparse logits family is SM100-only at csrc and GB10
-is SM121 (`mad-science/DEEPSEEK.md` §19.1); the shipped line above is unchanged.
+is SM121 (`DEEPSEEK.md` §19.1); the shipped line above is unchanged.
 
 **Protocol comparability (upstream `aff52fa5`).** Upstream publishes two decode protocols whose c1
 figures are not interchangeable: sparkDash 1.8.8 prose c1 **91.3** (one prose prompt, 256 new tokens,
@@ -464,7 +464,7 @@ and `big_per_million` ≤ 3.67 with `kv_evictable_tokens` reaching ≥ 90 % of
 = the loss is not eviction: first the cheap discriminator
 `-o env.SWA_PREFIX_TAILS=0` (upstream SGLang #35129 records an SWA tombstone veto
 on multi-chunk prefixes, and this serve runs SWA-bounded-replay + 128 tails +
-16,384 chunks — `mad-science/DEEPSEEK.md:807-818`), then a queue row; FAIL (share
+16,384 chunks — `DEEPSEEK.md:807-818`), then a queue row; FAIL (share
 high, pool saturated) = escalate to HiCache. HiCache sizing is **derived, not
 pre-committed**: after a warm ~999k prefill, read `MemAvailable` on all four
 ranks and set
@@ -483,7 +483,7 @@ holds the pre-change census and `census.py` the parser.
 ### Measured: the `aff52fa5` overlay survey arms (2026-10-26 window 4)
 
 All four speedup-survey flag arms measured on this lane's shipped line (boots on `.31`–`.34`,
-receipts `~/benchmarks/tp4-window4-20261026/`, analysis in `mad-science/DEEPSEEK.md` §8.4/§10.3/§10.4/§10.8):
+receipts `~/benchmarks/tp4-window4-20261026/`, analysis in `DEEPSEEK.md` §8.4/§10.3/§10.4/§10.8):
 
 | arm | lever | verdict |
 |:--|:--|:--|
@@ -987,12 +987,12 @@ files beside it).
 
 **What it is.** The ds4/knapcio production arm serves DeepSeek-V4.1-Flash-1017 through a third-party
 stack: SGLang's `dsv4.1` branch pinned at `f80c91a4b` (2026-09-16), staged into the image at build time
-(`mad-science/DEEPSEEK.md:141-145`; `recipes/ds4/Dockerfile.knapcio-dsv41:20-23`), wrapped by an
+(`DEEPSEEK.md:141-145`; `recipes/ds4/Dockerfile.knapcio-dsv41:20-23`), wrapped by an
 adapter overlay from `knapcio/DeepSeek-V4.1-Flash-4x-DGX-Spark-TP4` (our pin `27616bec`, v2.4) that
 bakes to `/opt/dsv41/adapter` on `PYTHONPATH` and installs itself through `sitecustomize.py`
 (`recipes/ds4/mods/dsv41-sglang-overlay/README.md:21-25`). The adapters patch engine symbols at
 import time — weight-loading, attention, collective and speculative-decode paths — and refuse to boot
-on source drift (`mad-science/DEEPSEEK.md:838-839`). Our registry does not carry the adapter source:
+on source drift (`DEEPSEEK.md:838-839`). Our registry does not carry the adapter source:
 the build `COPY`s it from a knapcio clone (`recipes/ds4/Dockerfile.knapcio-dsv41:16-23`), plus one
 patch we do carry locally, and the launcher mod (`recipes/ds4/mods/dsv41-sglang-overlay`) gates the
 result fail-closed and applies the production environment that switches individual adapter modules on
@@ -1004,16 +1004,16 @@ by an in-image test suite before a boot is allowed.
 - **Engram reader** (`adapter/engram_backend.py` + the compiled `row_store.so`; env
   `DSV41_PACKED_DIR`, `DSV41_CACHE_*` — `launcher.py:124,132-138`). Reads the model's Engram tables as
   packed 264-byte per-rank shards from node-local NVMe (2 × 23.6 GiB per rank packed in 57–73 s on a
-  first boot — `mad-science/DEEPSEEK.md:80,227`). The packed shard is an *optional acceleration* with
+  first boot — `DEEPSEEK.md:80,227`). The packed shard is an *optional acceleration* with
   an exact checkpoint fallback, and `row_store.cpp` fails closed on a range mismatch
   (`recipes/ds4/mods/dsv41-sglang-overlay/README.md:111-113`; `launcher.py:49-51`). **Verdict:
   performance convenience** — the arm boots, fits and serves correctly without it.
 - **`replicated_split`** (`adapter/replicated_split.py`; `DSV41_REPLICATED_SPLIT=wqkv_a,engram.wkv`,
   `launcher.py:304`). Slices two per-layer replicated GEMMs — `wqkv_a` 1792×5120 and `engram.wkv`
   25600×6144, on all 42 layers per step — into rank-window GEMMs plus a compact RoCE column gather
-  (`mad-science/DEEPSEEK.md:1529-1531`). Measured state on the shipped line: every rank logs
+  (`DEEPSEEK.md:1529-1531`). Measured state on the shipped line: every rank logs
   `split ON, window GEMMs (no pad)` with zero `split OFF` and zero `slice failed`
-  (`mad-science/DEEPSEEK.md:1612-1617`, receipt `~/benchmarks/tp4-pad-20261023/a1-control-node*.log`
+  (`DEEPSEEK.md:1612-1617`, receipt `~/benchmarks/tp4-pad-20261023/a1-control-node*.log`
   on the head). Upstream never isolated its same-image magnitude (`DEEPSEEK.md:1577`), so no t/s
   number is recorded for the split itself. **Verdict: performance** — it is upstream's production
   shape and we run it on, but the arm would serve without it (the fallback is the stock replicated
@@ -1048,11 +1048,11 @@ by an in-image test suite before a boot is allowed.
   deliberate performance trade** (owner decision 2026-10-22), reversible with `DSV41_FAST_LOAD=0`.
 - **`spec_sync_free`** (`adapter/spec_sync_free.py`; `DSV41_SPEC_SYNC_FREE=all`). Drops and merges
   the spec-decode sync broadcasts; audited bit-identical on greedy rows
-  (`mad-science/CUSTOM_ALL_REDUCE_SM120_EXPERIMENTS.md:123-124`). **Verdict: performance**, small —
+  (`CUSTOM_ALL_REDUCE_SM120_EXPERIMENTS.md:123-124`). **Verdict: performance**, small —
   the whole collective family is ~1.2 % of a step on this lane (`:126-127`).
 - **Anthropic-protocol / Messages-thinking / prefill-bypass hooks** (nine lines added to
   `sitecustomize.py` between knapcio `58f2321` and our pin `27616bec` —
-  `mad-science/DEEPSEEK.md:1554-1556`). Enable the Anthropic-protocol prefill-bypass behaviour for
+  `DEEPSEEK.md:1554-1556`). Enable the Anthropic-protocol prefill-bypass behaviour for
   the Messages API. No throughput or latency measurement for it is recorded anywhere in the tracked
   docs. **Verdict: feature convenience, not load-bearing** — the arm would boot, fit and serve
   without it — but it is the component whose gate test fails behaviourally on candidate 3's tree
@@ -1078,7 +1078,7 @@ by an in-image test suite before a boot is allowed.
 - **Our one local patch, `boot.py.health-port.patch`** (`recipes/ds4/boot.py.health-port.patch`).
   Dynamic port discovery for the image HEALTHCHECK. A plain fresh-clone build silently drops it and
   yields a *different* image — measured 2026-10-14, image `dd9d1c3c…` / digest `ac9bc917…`, never to
-  be pushed as `canary-roce` (`boot.py.health-port.patch:17-20`; `mad-science/DEEPSEEK.md:150-159`).
+  be pushed as `canary-roce` (`boot.py.health-port.patch:17-20`; `DEEPSEEK.md:150-159`).
   **Verdict: load-bearing** for sparkrun's boot and health lifecycle.
 
 **Would the arm run without the adapter set? No, on no stock main tree and at neither MoE backend — measured
@@ -1124,10 +1124,10 @@ rather than gaining a pin. Restore with `git mv attic/ds4/<file> recipes/ds4/<fi
 command, if a tree-bisect wants it later, is in `attic/ds4/AGENTS.md` §"The stock-main-tree S0 arm".
 Upstream knapcio (checked 2026-10-26, HEAD `aff52fa5`) carries no guard or pad for this
 MoE-divisibility case on stock trees — its whole patch stack is pinned to the same `f80c91a4b`
-dsv4.1 branch, where the vendored selection applies (see `mad-science/DEEPSEEK.md` §19).
+dsv4.1 branch, where the vendored selection applies (see `DEEPSEEK.md` §19).
 What the adapter set buys beyond boot remains the upstream production configuration: the RoCEnante
 transport (the lane's single largest measured lever, 1.70× at C1 —
-`mad-science/DEEPSEEK.md:82-84`), packed-Engram boot speed, the split, fast load and the DSpark
+`DEEPSEEK.md:82-84`), packed-Engram boot speed, the split, fast load and the DSpark
 line. What we still do not have is a same-window measurement of the shipped overlay line against
 a stock-tree line — the survey was how we were about to get one.
 
@@ -1138,7 +1138,7 @@ any failure (`recipes/ds4/Dockerfile.knapcio-dsv41:85-110`): `test_anthropic_thi
 `test_thinking_alias`, `test_max_new_tokens`, `test_loop_abort`, `test_replay_guard`,
 `test_replicated_split`, `test_compact_gather`, `test_verify_cap` (with `VC_TEST_N=60000`), and
 `test_spec_sync_free`. Why it exists: the adapters patch engine symbols and refuse to boot on source
-drift (`mad-science/DEEPSEEK.md:838-839`), and the gate is the build-time expression of that refusal
+drift (`DEEPSEEK.md:838-839`), and the gate is the build-time expression of that refusal
 — a build whose adapter no longer matches its tree may carry a silently-wrong adapter and produce
 plausible-but-wrong numbers (`mad-science/TODO.md` §Retry queue — window 4, Build-gate drift
 advisory). Honest
@@ -1169,21 +1169,22 @@ nobody verified.
    (`attic/ds4/AGENTS.md:992-993`), plus push, plus a quartet TTR measured at 545.9 s warm
    (`recipes/ds4/README.md:36`). **~2–4 h** including margin for a failed attempt.
 4. **Re-measure that the shipped line still hits its bars** — C1/C10 ladder, house ≥ 36/37, needle
-   3/3 (the shipped bars: `recipes/ds4/README.md`; `mad-science/DEEPSEEK.md` §17 carries the same
+   3/3 (the shipped bars: `recipes/ds4/README.md`; `DEEPSEEK.md` §17 carries the same
    acceptance shape and the boot-cost precedent) — one boot plus cells at ~45–60 min TTR. This is
    not bureaucracy: an adapter silently mismatched to its tree produces plausible-but-wrong
    numbers, which is exactly what the gate exists to prevent (`mad-science/TODO.md` §Retry queue —
    window 4, Build-gate drift advisory). **~2–4 h.**
 
 Total ~16–24 h; the queue carries it as `ds4-adapter-report-gate`, estimate 20.0 h
-(task `ds4-adapter-report-gate` in `mad-science/queue.json`). What would shorten it: merging the
+(task `ds4-adapter-report-gate` in the archived `autofactory-temporal/docs/legacy/mad-science-queue/queue.json`). What would shorten it: merging the
 adapter semantics upstream as PRs and keeping only a thin shim locally (round-2 option (b),
 `mad-science/GUIDANCE.md` §5), or shrinking the patch surface the adapters touch. The survey's own
 limits section already said it: "the real cost is the re-port, not the flag"
-(`mad-science/DEEPSEEK.md:995-997`).
+(`DEEPSEEK.md:995-997`).
 
 **Consequence for this window.** Arms 3 and 5 are blocked behind this re-port
-(`mad-science/STATUS.md:8`; `mad-science/TODO.md` §Retry queue — window 4, Build-gate drift
+(the frozen board in `autofactory-temporal/docs/legacy/mad-science-queue/STATUS.md:8`;
+`mad-science/TODO.md` §Retry queue — window 4, Build-gate drift
 advisory; queue task `ds4-adapter-report-gate`), while
 the flag-level arms (S0, 1, 2, 6) are not build-gated and run; the b12x parity boot ran, measured
 ~half the shipped C1, and was retired to `attic/ds4/` by owner decision 2026-10-26
@@ -1875,7 +1876,7 @@ pool, so its first attention call raises `ValueError`. Deltas 4 (BF16 query) and
 `:0.2.1` tree (all five patched files `py_compile`), and the tag was **rebuilt** on 2026-11-10
 (`sha256:1d47404119c18e20549ba5f3ad81fbf01d80e63e5f152361adf9f3f4811e5ae6`, 35,143,615,166 B; every
 GPU-less gate passed in the build, nothing booted); the write-up and the evidence classes are in
-`mad-science/SM121-SPARSE-MLA-PORT.md` §"Implementation status". Probe recipe `zz-ds4-1017-sm121-arm5-fi073.yaml` (arm 5's contract and env
+`SM121-SPARSE-MLA-PORT.md` §"Implementation status". Probe recipe `zz-ds4-1017-sm121-arm5-fi073.yaml` (arm 5's contract and env
 pin, control still `arm3-control` on `:0.2.1`) is the measurement: `/health` 200 is not port
 success, and only the canary answer comparison catches a wrong-logits port. Carry the image to each
 booting rank with the `docker save | ssh 'docker load'` command above and check its id there before
@@ -3018,7 +3019,7 @@ Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor 
 | #19/#18 | exactness under `EXACT_SOLO` | folds into the lever ratchet's G5 |
 | `147a984` | `DSGB10_END_EARLY` (post-tag) | boot — the operator authorized the one boot on untagged `main` (2026-12-07, 4 nodes, 2 h) instead of retiring on upstream's v2.8 numbers; the v2.0 image cannot honor the knob, so a `PICOM_REF=147a984` build and a new digest-pinned arm come first (below). Upstream `CHANGES.md` v2.8 measured it on its own served line (SPEED-Bench 16-stream 326 vs 245 tok/s, stream close <1 ms vs 9.3 s median, fixed-length 16-user 413-419 unchanged, quality 73/71 vs 71/71), which is evidence, not this arm's baseline |
 
-The frozen register row named above is authoritative for what was planned (`mad-science/queue.json`, retired 2026-12-06 with no writer); the deciding experiment and cost live there, and a deferral reopens as an autofactory item, not in prose.
+The frozen register row named above is authoritative for what was planned (archived in `autofactory-temporal/docs/legacy/mad-science-queue/queue.json`, retired 2026-12-06 with no writer); the deciding experiment and cost live there, and a deferral reopens as an autofactory item, not in prose.
 
 **#2/#35 rebase evidence (2026-12-07).** PR #2's head is `d09f5d36`; its contribution over
 `c941462^..pr2` is 776 lines across `frontend/src/{encoding,main,server}.rs`. On a fresh extraction of
@@ -3809,7 +3810,7 @@ carries no prefill measurement at all.
 
 A 2026-10-19 search of upstream SGLang / FlashInfer / DeepGEMM / DeepEP work, DeepSeek-V4.1 PRs, and
 published GB10 numbers produced a ranked shortlist, now consolidated in
-[`../../mad-science/DEEPSEEK.md`](../../mad-science/DEEPSEEK.md) §10 — mechanism, expected effect, the
+[`DEEPSEEK.md`](DEEPSEEK.md) §10 — mechanism, expected effect, the
 exact flag or artifact, a dated primary source, and a pre-registered interleaved A/B per candidate.
 None of it is measured on this lane, and none of it is a recipe change:
 

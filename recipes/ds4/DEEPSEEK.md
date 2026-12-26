@@ -73,7 +73,7 @@ Five distinct things, kept apart throughout:
 | **Stack B — TensorFold EXL3** | `LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw`, 210.72 GB, Engram streamed from NVMe; TensorFold fork | TP=2 (`.34`/`.35`) | §11 |
 | **Stack C — vLLM b12x (unbooted)** | official `deepseek-ai/DeepSeek-V4.1-Flash-1017` on `local-inference-lab/vllm` (a fork of upstream vLLM) with b12x kernels and **disk-backed** Engram — the only vLLM route not excluded by memory | TP=4 over four GB10 | §17 |
 | **The TP=1 byte wall** | any 1017-class body on one 128 GB node | TP=1 | §12, §13 |
-| **Excluded artifacts** | `mad-science/FLARE.md` (own consolidated document), the GSQ strata export (§15.2), `recipes/*`, `attic/*`, `tests/`, `tools/`, `benchmarking/` | — | cited, never absorbed |
+| **Excluded artifacts** | `../../attic/ds4/FLARE.md` (own consolidated document), the GSQ strata export (§15.2), `recipes/*`, `attic/*`, `tests/`, `tools/`, `benchmarking/` | — | cited, never absorbed |
 
 The single most important boundary: **Stack A and Stack B differ in engine, quantization and topology
 at once**, so every TP=2-vs-TP=4 ratio in §12 is a lane-vs-lane comparison at matched concurrency, not
@@ -1285,7 +1285,7 @@ cannot boot is not a plan):
    plus a card-measured quality point at or near the parity bar above.
 2. **An engine that loads such a body on GB10.** Three routes, each gated: **llama.cpp** — the pinned
    runtime tier's engine is `0.1.2-dev (build 1, commit b2e5e9b)` and its arch map lists `deepseek4` but
-   not this family's arch (`mad-science/LLAMACPP-GGUF.md` §2); Unsloth's card says to use *their*
+   not this family's arch (`../LLAMACPP-GGUF.md` §2); Unsloth's card says to use *their*
    llama.cpp PR; gate = a boot of an IQ1_S-class 1017 GGUF on the pinned image, which also has to hold
    the Engram in the same 128 GB pool. **`dsx`** (the 148 GB body's runtime) — a Rust + CUDA engine,
    GPU + host-RAM split at 48 GB + 128 GB; a Spark has no second memory tier to spill into; gate = a
@@ -1349,13 +1349,14 @@ Work items live in `TODO.md` §ds4 and stay there; this section is the index, no
 
 ### 15.1 FLARE — its own document
 
-`mad-science/FLARE.md` carries the FLARE `gb10` package and its install decision (2026-10-23): a
+[`../../attic/ds4/FLARE.md`](../../attic/ds4/FLARE.md) carries the FLARE `gb10` package and its install decision (2026-10-23): a
 publisher-signed *runtime package* targeting four DGX Sparks at TP4/c16, a 1,048,576-token per-request
 context and disk-backed Engram; no shipped engine reads it ("Transformers, vLLM, SGLang and llama.cpp
 cannot load this runtime format"), so `flare-inference` from a third-party APT repo plus `flare orbit`
 RoCE pairing is the only route. The install is an owner supply-chain authorization
 (`QUESTIONS.md` `#6`, open, narrowed to `.34`/`.35`), the TP4 cell also needs the `#4` fence lifted, and
-nothing verifies the package on arm64 + CUDA 13. **Not repeated here**; read `FLARE.md`.
+nothing verifies the package on arm64 + CUDA 13. **Not repeated here**; read
+[`../../attic/ds4/FLARE.md`](../../attic/ds4/FLARE.md).
 
 ### 15.2 The GSQ strata export — full fact block, kept
 

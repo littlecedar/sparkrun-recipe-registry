@@ -10,7 +10,7 @@ vendor's Q4_K_M GGUF (§Arms, §Measurement): c1 143.27 tg t/s after the 2026-12
 repin (137.51 at the original 2026-11-07 boot), house 93, and the boot was the
 engine-support test that mattered — the pinned image loads `lfm3`. A bf16 vLLM arm was authored
 and retired the same day, because the pinned vLLM predates the architecture (§Engine routes).
-The remaining collection members are frozen register rows in `mad-science/queue.json` (the live record is autofactory).
+The remaining collection members are frozen register rows in `mad-science/queue.json`, archived in `autofactory-temporal/docs/legacy/mad-science-queue/queue.json` (the live record is autofactory-temporal).
 
 **Instrumented numbers are not comparable with uninstrumented ones:** a metrics-enabled boot may be
 compared only with another instrumented boot of the identical recipe, never with a pre-2026-11-08

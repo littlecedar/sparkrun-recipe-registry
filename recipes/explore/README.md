@@ -72,6 +72,7 @@ under `attic/hy/`.
 - [zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mtp](#zz-mellum21-12b-a25b-q4km-thinking-llamacpp-mtp)
 - [nemotron-3.5-lightning-30b-a3b-nvfp4-vllm — retired 2026-12-22](#nemotron-35-lightning-30b-a3b-nvfp4-vllm)
 - [Kolibri-1 1M constant-state (eval-only, not a recipe)](#kolibri-1-1m-constant-state-eval-only-not-a-recipe)
+- [Kolibri-1.1 (2026-12-01 checkpoint census)](#kolibri-11-2026-12-01-checkpoint-census)
 - [spark-x2.6-4b-bf16-sglang](#spark-x26-4b-bf16-sglang)
 - [ternary-bonsai-2-9b-q2_0-llamacpp](#ternary-bonsai-2-9b-q2_0-llamacpp)
 - [zz-beam-1.0-501b-a23b-nvfp4-tp4-vllm](#zz-beam-10-501b-a23b-nvfp4-tp4-vllm)
@@ -623,7 +624,7 @@ weights**.
   marks the shape TRUNCATED; both tools read the nested window) — receipt note
   `NOTE-needle-tool-fix.md`.
 - **License:** Apache-2.0.
-- **Details:** [`mad-science/LLAMACPP-GGUF.md`](../../mad-science/LLAMACPP-GGUF.md) §5 (bring-up +
+- **Details:** [`recipes/LLAMACPP-GGUF.md`](../LLAMACPP-GGUF.md) §5 (bring-up +
   suite) and §4 (standing policy: a GGUF sibling must beat the lane battery, not the uploader's table).
 
 ## [zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap](../../attic/explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap-loadmode.yaml)
@@ -786,6 +787,36 @@ lane history; nothing here is shippable.)*
   is **1**, not the 4 `state.rows: auto` assumes (four rows would need ~43 GB, and one request left
   3.9 GiB free).
 
+## Kolibri-1.1 (2026-12-01 checkpoint census)
+
+Lane **explore** — Kolibri's tracked home (the retired Kolibri-1 GGUF/vLLM arms sit in
+`attic/explore/`). Paper decision from the 2026-12-01 checkpoint census; no boot ran.
+
+- **New checkpoint, new architecture string**: repo id `Aleph-Alpha/Kolibri-1.1` at sha
+  `bfc33150d363`, `model_type: kolibri1_1`, `Kolibri1_1ForCausalLM`; 50 layers (2 dense + 48 MoE),
+  384 routed experts top-6 plus one shared, hidden 2,560, vocab 128,000, 262,144 native context
+  (card: up to 1,048,576). The card states it continues from a Kolibri-1 mid-training checkpoint
+  and adds 4:1 sliding-window-to-sparse attention. **VERIFIED.**
+- **Weights**: 75,112,665,344 params; 72,721,367,040 FP8_E4M3 plus 2,391,298,304 BF16; 31 shards
+  totalling 77,556,017,718 B. FP8 block 128×128 with gates and `lm_head` unconverted. **VERIFIED**
+  (API + config).
+- **Engine**: vLLM `main` registers `Kolibri1ForCausalLM` only, not `kolibri1_1`. The vendor plugin
+  v2.0.0 (`pyproject`: `vllm>=0.33.0,<0.34.0`, sparse-attention kernels) postdates the resident vLLM
+  0.32.0rc1, and the vendor GHCR image is recorded in `attic/explore/kolibri-1-78b-fp8-vllm.yaml`
+  as amd64-only, so GB10 needs a stock arm64 vLLM 0.33 image plus the plugin. llama.cpp PR #32891
+  (`kolibri1_1`) is **open** at head `5f4d2228`, so the shipped `b80ec40` llama.cpp image cannot
+  load the GGUFs either. **VERIFIED** (vLLM doc, GitHub API).
+- **Quantizations**: FP8 original; GGUF Q3_K_M 35.98 GB, Q4_K_M 45.51 GB, Q8_0 80.0 GB, plus
+  1.75–2.25 bpw packs in `Aleph-Alpha/Kolibri-1.1-GGUF`. **VERIFIED** (tree sizes).
+- **Overlap**: existing arms serve Kolibri-1, not 1.1 — `recipes/explore/kolibri-1-apex-24bpw-llamacpp.yaml`
+  and the `attic/explore/` vLLM/GGUF set, pinned at `258cae8f`. That repo's head is now `59859a13`
+  (2026-11-23), a drift in the retired arms only.
+- **Fit**: 72.2 GiB of weights on a 128 GB node leaves roughly 45 GiB for KV, enough for the native
+  262,144 window at low concurrency; 2 nodes for long context at higher concurrency.
+- **Verdict: needs a build** — vLLM 0.33 arm64 image plus `aleph-alpha-inference` v2, or llama.cpp
+  at PR #32891. Frozen queue row `explore-kolibri-1.1-fp8` (in the archived queue). Not verified:
+  sm121 behavior of the Kolibri vendor plugin.
+
 ## [spark-x2.6-4b-bf16-sglang](spark-x2.6-4b-bf16-sglang.yaml)
 
 SGLang · **1 node (TP=1)** · **measured control, 2026-10-22 — bf16 C1 20.38 fails its own ≥25 t/s bar**.
@@ -932,7 +963,7 @@ arm's whole record, and the lane query they answered is closed.
 `reflection/Beam-1.0-501B-A23B-NVFP4` (501.3B-total / 23.4B-active sparse MoE, 1M window) on
 the quartet, engine `vllm/vllm-openai:reflection-beam` (a non-release vendor dev build — the
 only published runtime for `BeamForCausalLM`). A capability arm, never the easy-traffic
-candidate. Boot-gate PASSED window 3 (kernel falsifier never fired; record `DEEPSEEK.md`
+candidate. Boot-gate PASSED window 3 (kernel falsifier never fired; record `recipes/ds4/DEEPSEEK.md`
 §18.4); the window-4 screen ran the pre-registered cells:
 
 - **Parser engagement PASS (2026-10-26):** the card's `--reasoning-parser beam` /

@@ -2,7 +2,7 @@
 """FlashInfer 0.7.x SM121 deltas for the DSV4 trtllm sparse-MLA backend.
 
 Applied inside ``dsv41-sm121-dg:0.2.1`` after the 0.7.3 wheel overlay. The
-deltas are the ones named in ``mad-science/SM121-SPARSE-MLA-PORT.md`` section
+deltas are the ones named in ``recipes/ds4/SM121-SPARSE-MLA-PORT.md`` section
 Port A and its stop verdict:
 
 * ``backend="trtllm-gen"`` -> ``"auto"``: trtllm-gen is SM100/103-only in every

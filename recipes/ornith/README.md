@@ -62,7 +62,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 | | |
 |---|---|
 | recipe | `ornith-1.5-35b-a3b-nvfp4-dflash2-sglang.yaml` |
-| runtime / container | SGLang — `lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97` (digest-pinned to the **published** multi-arch index — `docker buildx imagetools inspect` prints it, it is not a local `docker images` id; moved from `v0.5.22` to `v1.0.0` on 2026-12-01, and every arm in this family booted ready under it — the 35B probe at TTR 265.9 s — `mad-science/PIN-CVE-AUDIT-20261201.md` §"Executed — phase B") |
+| runtime / container | SGLang — `lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97` (digest-pinned to the **published** multi-arch index — `docker buildx imagetools inspect` prints it, it is not a local `docker images` id; moved from `v0.5.22` to `v1.0.0` on 2026-12-01, and every arm in this family booted ready under it — the 35B probe at TTR 265.9 s — `recipes/PIN-CVE-AUDIT-20261201.md` §"Executed — phase B") |
 | model | [ornith-ai/Ornith-1.5-35B-A3B-NVFP4] — NVFP4 (`modelopt` mixed precision: FP8 on attention / linear-attention projections, W4A16_NVFP4 on experts and `lm_head`); `model_type: qwen3_5_moe`, 40 layers, `full_attention_interval: 4`, 256 experts top-8, `max_position_embeddings: 262144` |
 | checkpoint pin | `model_revision: 94e431d9cc47fa1986a7a1a4e9a80f7f118b03aa` (the engine is offline, so `--revision {model_revision}` is required) |
 | draft | [jzinno/Ornith-1.5-35B-A3B-DFlash2] — DFlash2 spec decode, 4 draft tokens; pin `speculative_draft_model_revision: 9b4852c05fd00b672b7434b1bb105bc03c8682b0` |
@@ -160,7 +160,7 @@ pinned; the verdict is about the serve. Receipt `~/benchmarks/ornith-longrun-202
 | | |
 |---|---|
 | recipe | `ornith-1.5-9b-nvfp4-dflash-sglang.yaml` |
-| runtime / container | SGLang — `lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97` (digest-pinned to the **published** multi-arch index — `docker buildx imagetools inspect` prints it, it is not a local `docker images` id; moved from `v0.5.22` to `v1.0.0` on 2026-12-01, and every arm in this family booted ready under it — the 35B probe at TTR 265.9 s — `mad-science/PIN-CVE-AUDIT-20261201.md` §"Executed — phase B") |
+| runtime / container | SGLang — `lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97` (digest-pinned to the **published** multi-arch index — `docker buildx imagetools inspect` prints it, it is not a local `docker images` id; moved from `v0.5.22` to `v1.0.0` on 2026-12-01, and every arm in this family booted ready under it — the 35B probe at TTR 265.9 s — `recipes/PIN-CVE-AUDIT-20261201.md` §"Executed — phase B") |
 | model | [ornith-ai/Ornith-1.5-9B-NVFP4] — 8.8 GB of weights, dense ~9B, multimodal; `model_revision: 155f200d85ad58464571c77d5e1122ea5d419d7b` |
 | draft | [ornith-ai/Ornith-1.5-9B-DFlash] — first-party plain `DFlashDraftModel` (hidden-state taps 1/5/9/…/29 of the 32-layer target), 8 draft tokens, **deliberately unpinned** |
 | nodes / TP | 1 node, `tensor_parallel: 1` |
@@ -254,7 +254,7 @@ keep the JSON intact. The MTP head is in the target checkpoint, so there is no s
 distribute.
 
 **Boot health.** Booted ready under the pinned nightly on 2026-12-02 (933 s, MTP config active; see
-`mad-science/PIN-CVE-C-VLLM-MAINTENANCE-20261206.md`). Receipts:
+`recipes/PIN-CVE-C-VLLM-MAINTENANCE-20261206.md`). Receipts:
 `~/benchmarks/tplt4-20261024/ornith122b/` (paired 2026-10-25 ladder and house) and
 `~/benchmarks/tp12-20261103/zz-ornith-1.5-122b-nvfp4-mtp-vllm/` (campaign re-measure).
 

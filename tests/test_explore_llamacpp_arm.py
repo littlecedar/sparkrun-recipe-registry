@@ -45,7 +45,7 @@ RECIPE = (REPO_ROOT / "recipes" / "explore"
 # (attic/explore/MELLUM-21.md §5), moved 2026-11-07 to 4159d684 and re-pinned
 # 2026-12-11 to 42f68c5f: only README.md changed, the Q4_K_M blob is byte-identical
 # (ABBA receipt in recipes/explore/README.md). `general.architecture = mellum`
-# re-verified by a Q4_K_M header Range-read 2026-10-17 (LLAMACPP-GGUF.md §2).
+# re-verified by a Q4_K_M header Range-read 2026-10-17 (recipes/LLAMACPP-GGUF.md §2).
 MODEL = "JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF"
 QUANT = "Q4_K_M"
 MODEL_REVISION = "42f68c5f53975b7b88bd6dca61161ae88dc3c149"

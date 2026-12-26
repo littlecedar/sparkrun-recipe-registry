@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Enable the three io_uring syscalls for every container on one Docker node.
 
-Why this exists.  The vLLM b12x parity route (`mad-science/DEEPSEEK.md` §17) puts the Engram table
+Why this exists.  The vLLM b12x parity route (`recipes/ds4/DEEPSEEK.md` §17) puts the Engram table
 on disk, and the fork's `DiskTable` uses io_uring — `io_uring_setup` (425), `io_uring_enter` (426),
 `io_uring_register` (427).  Docker's built-in seccomp profile is an **allowlist**
 (`defaultAction: SCMP_ACT_ERRNO`, `defaultErrnoRet: 1`) and those three names are not on it, so the

@@ -3,7 +3,7 @@
 This note audits the 13 open and closed PRs in the `#21–#34` row of the
 [Picom upstream census](README.md#upstream-census-picom-upstream) (`README.md:2774-2788`) against
 `mods/aneda-launcher/launch.sh` and its README. The census table is the scope; `.scratch/queue.json`
-and the retired `mad-science/queue.json` are frozen snapshots and are not sources. PR #27 is skipped:
+and the retired `mad-science/queue.json` (archived in `autofactory-temporal/docs/legacy/mad-science-queue/queue.json`) are frozen snapshots and are not sources. PR #27 is skipped:
 it belongs to the memory-growth family. The heads below were read on 2026-12-06 and are recorded
 here, so a later state or head change reopens the row; the upstream file citations are against tag
 v2.0 (`22a39ac2`), and the PR bases are mixed: #33's only commit `65c35ec9` parents the pin

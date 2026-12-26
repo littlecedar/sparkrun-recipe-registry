@@ -40,6 +40,7 @@ it is either plugin-owned or swept into `runtime_config`.
   - [Placeholders and JSON](#placeholders-and-json)
   - [What recipe validate can see](#what-recipe-validate-can-see)
   - [Pooling (embedding / reranker) recipes](#pooling-embedding--reranker-recipes)
+  - [Speculative drafters — families and the weights gate](#speculative-drafters--families-and-the-weights-gate)
   - [CLI mechanics](#cli-mechanics)
   - [Env, portability, and distribution](#env-portability-and-distribution)
   - [Engine flag semantics — SGLang/vLLM](#engine-flag-semantics--sglangvllm)
@@ -537,10 +538,82 @@ cache-size effect. Autofactory's `performance_assessment` enforces this for ever
 A manual `sparkrun benchmark` run must also take a cold pass, run the fixed preheat, take
 the warm pass, and quote warm as primary; see `benchmarking/README.md`.
 
+### Speculative drafters — families and the weights gate
+
+Survey (2026-10-26, read-only, no boots): beyond the drafters our arms already run, what
+families exist, which are engine-supported in the images we pin, and which have drafter
+weights for our checkpoints.
+
+| arm | engine | drafter | status |
+|---|---|---|---|
+| ds4 1017 (SGLang TP=4) | SGLang | **DSpark k=5** | engaged, window-3/4 receipts |
+| GLM-5.3-Flash (TensorFold TP=4) | TensorFold | **DFlash2** (`incoai/GLM-5.3-Flash-DFlash2`, CC BY-NC-ND) | shipped, acceptance 76.6 % (trial) |
+| Beam-1.0 501B (vLLM TP=4 probe) | vLLM | **DFlash2** (`…-DFlash2` @`163b276b`, pool snapshot path) | window-4 A/B: C1 +20 %, other cells within noise |
+| qwen3.8-27b (SGLang probe) | SGLang | **DFlash2** | `qwen3.8-27b-nvfp4-dflash2-sglang.yaml` |
+| Ornith-1.5-122B (vLLM TP=4) | vLLM | **MTP graft** (`mtp*` unquantised in the vendor NVFP4) | draft tier |
+| Mellum2.1 12B (llama.cpp) | llama.cpp | **MTP head** (`-md` + `draft-mtp`) | measured-rejected at every length; n=1 retest 2026-10-26, rejection stands |
+| zz ngram / UNO-tree probes | SGLang / llama.cpp | **NGRAM / UNO tree** | probed, retired (`attic/`) |
+
+- **DSpark** (paper 2607.05147; SGLang `sgl-project/sglang#30261` at `692c5f7d`, image
+  `lmsysorg/sglang:dev-dspark`; LMSYS blog 2026-07-06). Semi-autoregressive **block** drafter
+  (dense line e.g. Qwen3, sparse line e.g. DeepSeek-V4) + confidence head + Sequential
+  Temperature Scaling; per-request **variable-length verify** (`static`/`compact`/`cap-accept`)
+  over ragged full-CUDA-graph replay; SPS cost-table scheduler inside the Spec-V2 overlap
+  runtime. LMSYS reproduce the paper's shape on DeepSeek-V4-Flash H200 DP4: best
+  throughput/latency frontier across batch 1–256, ahead of both MTP and non-spec; the dynamic
+  trim's win is a **high-batch effect** (ties at batch 1). Roadmap issue
+  `sgl-project/sglang#30344` (model/parallelism coverage still growing). We already run DSpark
+  k=5 on ds4 — the open cell is whether our engine build carries the ragged-verify/compact
+  path (`SGLANG_RAGGED_VERIFY_MODE`) or a pre-`#30261` DSpark; a `dev-dspark`-class image would
+  buy the high-concurrency trim our C10 aggregate cells measure.
+- **DFlash / DFlash2** (paper 2602.06036; LMSYS blog 2026-06-15 with Modal + Z Lab; SGLang
+  **Spec V2** now default). Lightweight **block diffusion** drafter, parallel drafting,
+  consistently ahead of EAGLE-3 in the paper across tasks and concurrency; the follow-on
+  **DLoop** appears on the HF daily papers as the next iteration. Drafter weights are
+  per-checkpoint artifacts (the reason GLM-Flash and Beam have DFlash2 packs and others do
+  not). Adoption is gated by drafter-weights availability per checkpoint, not engine support —
+  the same gate the Beam A/B hit. For checkpoints without a published pack (ds4 1017, ornith,
+  GLM-5.3-753B), this stays a "when upstream publishes" item.
+- **EAGLE / EAGLE-3 and MTP** — the established baselines both papers beat; already
+  represented in the fleet (MTP graft on ornith, MTP head on Mellum; SGLang
+  `--speculative-algorithm EAGLE` is the MTP spelling in the DSpark repro). No new adoption
+  surface.
+- **Medusa-style multi-heads** (vLLM blog 2026-07-28 "Parallel All the Way Down"; AMD-GPU post
+  2026-08-23 measures vLLM spec paths) — vLLM-side coverage exists, but no Medusa heads for
+  our checkpoints; same weights-availability gate.
+- **Retrieval/tree drafters** (prompt-lookup, ngram, UNO tree) — already probed and retired
+  negative (`attic/`); the 2026-10-22 k2-horizon UNO-tree probe and the spark-x2.6 ngram arm
+  are the repo's own evidence that this family underperforms the block drafters here.
+
+Open follow-ups (separate tasks, none blocking; none ran a boot): check the ds4 engine for
+post-`#30261` DSpark (`SGLANG_RAGGED_VERIFY_MODE` in the image's arg parser / `strings` on
+sglang) — if absent, a `dev-dspark` image boot is the highest-value single boot; watch for
+DFlash2 weight packs for ds4 1017 / ornith (Beam A/B's +20 % C1 within-noise elsewhere; repeat
+with the ≥2 % keeper bar if published); llama.cpp spells `--spec-type draft-dflash` upstream at
+`a37cc4610` (`common/arg.cpp:4314-4324`), so a GGUF-convertible DFlash drafter for any
+llama.cpp checkpoint (Mellum first) fits the zz- probe pattern. Sources: LMSYS DSpark/DFlash
+blogs, arXiv 2607.05147 / 2602.06036, vLLM parallel-drafting blogs, and the repo's window-3/4
+ds4 DSpark engagements, Beam DFlash2 A/B, and Mellum MTP sweep/retest.
+
 ### CLI mechanics
 
 Corpus-derived launch/CLI mechanics (2026-10-09); re-verify flag spellings against the
 installed build before quoting one.
+
+- **Working-copy invocations need an isolated sparkrun home**: every invocation on a working
+  copy needs `HOME=$PWD/.local/sparkrun-home`, else `PermissionError:
+  ~/.config/sparkrun/registries.yaml` fires before a recipe is read; a fresh clone needs
+  `mkdir -p .local/sparkrun-home`. A **fresh** home cannot resolve mods for `run -n` until the
+  tree is registered: `HOME=$H sparkrun registry add file://$PWD` (`add` takes a URL, not a
+  path).
+- **A clean dry-run is not evidence a mod will resolve**: an observed recipe naming a
+  nonexistent mod completed dry-run with exit 0 and said nothing about mods; the trustworthy
+  test is the real launch, which fails fast with `Could not resolve mod '<ref>'. Tried:
+  <paths>`.
+- **Cluster mod delivery needs `transfer_mode: local`** or the node clones the registry itself
+  and an unpushed local mod is invisible. Only `--cluster <name>` carries the ssh user and
+  transfer mode; `--hosts <ip>` carries neither and still makes the node attempt a `file://`
+  clone. Persist with `sparkrun cluster update <name> --transfer-mode local`.
 
 - **`-n`/`--dry-run` is not inert**: it really executes `pre_exec`, but **skips** the
   registry-sync step and the InfiniBand detection step — so a clean dry-run (a) does not
@@ -601,6 +674,11 @@ installed build before quoting one.
 
 ### Env, portability, and distribution
 
+- **A recipe must not set any key in sparkrun's `MANAGED_COMM_ENV_KEYS`** (`NCCL_NET`,
+  `NCCL_IB_HCA`, `NCCL_IB_GID_INDEX`, `NCCL_IB_DISABLE`, `NCCL_CROSS_NIC`,
+  `NCCL_SOCKET_IFNAME`, `NCCL_IGNORE_CPU_AFFINITY`, `UCX_NET_DEVICES`, `NODE_IP`, …). Recipe
+  `env` merges **last**, so it wins over the live InfiniBand probe and pins one machine's
+  adapter naming; `validate` warns `managed-comm-env`.
 - **The portability rule is broader than the managed comm set: *any* env value naming a host
   device is forbidden.** The concrete case was a vendor `B12X_ROCE_HCA:
   rocep1s0f0,roceP2p1s0f0` — not sparkrun-managed, so it looked acceptable, but the engine
@@ -659,6 +737,14 @@ SGLang column:
   index dtype is hardcoded (`index_state_dtype = bfloat16`) and the bytes-per-token helper
   takes no dtype parameter, so fp8 only shrinks the full-attention layers. — src:
   `.swival/HISTORY.md:476`.
+- **KV dtype is not a lever at all on the 1017 line** — it is already `kv_dtype: fp8_e4m3`,
+  `fp8_ds_mla` is vLLM's packed MLA row (zero occurrences in engine commit `103ad321`), and
+  the pool fills every available byte — a narrower dtype doubles tokens and moves the floor by
+  nothing. `nvfp4` KV is unsafe until ported: the sizing path has no fp4 term, so it prints
+  the same 1,670.75 B/token/rank (`pool_configurator.py`, engine lines 1553–1568) while asking
+  kernels for fp4 rows. Real unlock is `deepseek_v4_memory_pool.py` line 197 (`is_sm100` gate) +
+  `kv_layout.cuh` line 38 (`V41`/`V41_FP4`) + `pool_configurator.py` lines 1024–1035; buys
+  2–4× tokens per GiB, zero floor — register `ds4-fp4-kv-layout-sm121-port`.
 - **`--no-ple-offload-embedding` is the right default on GB10** — on unified memory the
   "offloaded" PLE table is a pinned host copy out of the same pool, so it frees nothing and
   costs a host gather per step. — src: `.swival/HISTORY.md:174`.
@@ -725,6 +811,15 @@ modules under `.swival/`):
 
 ### Checkpoint and model-path mechanics
 
+- **A recipe must not pin an HF `snapshots/<hash>` path** — it is ephemeral and vanishes when
+  a shared cache re-resolves `<repo>/refs/main`. Pass the repo id and resolve at runtime. An
+  HF `snapshots/<hash>` path is likewise ephemeral for a launcher: resolve via `<repo>/refs/main`
+  (or the newest snapshot carrying `model.safetensors.index.json`) and pass the repo id, never
+  a hash.
+- **The DS4.1 checkpoint is 48 sharded safetensors plus an index**, a `config.json`, a chat
+  template, and a bundled `inference/` reference runtime (with `engram.py`, `vision.py`, and
+  image examples) — evidence DS4.1 is multimodal with its own reference implementation.
+  (VERIFIED against the published checkpoint tree.)
 - **The HF cache is a two-level layout** (`blobs/<xx>/<sha>` written to, `snapshots/<hash>` as
   symlinks): any mount that exposes only a `models--…` or a snapshot directory leaves
   symlinks dangling — **mount the whole `hub/` directory**. `du` on a model directory lies

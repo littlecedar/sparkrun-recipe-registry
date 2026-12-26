@@ -23,6 +23,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [TP=2 — labquant high-concurrency arm (SGLang, 2 nodes, unmeasured)](#tp2--labquant-high-concurrency-arm-sglang-2-nodes-unmeasured)
 - [TP=1 — solo vLLM (1 node)](#tp1--solo-vllm-1-node)
 - [TP=1 — llama.cpp GGUF viability arm (1 node)](#tp1--llamacpp-gguf-viability-arm-1-node)
+- [Infernix NVFP4-FastQ feasibility note](INFERNIX-QWEN4.md)
 - [Declined updates](#declined-updates)
 - [Attic index](#attic-index)
 

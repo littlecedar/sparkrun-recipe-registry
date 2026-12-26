@@ -8,9 +8,9 @@ on cited figures. (Directory vocabulary maps these to VERIFIED / LIKELY / SPECUL
 and this file use the tighter trio.)
 
 Inputs: the 2026-10-24 13-repo quant census (session artifact, re-derivable from the Hub API) and
-the fleet-constraints brief drawn from [`DEEPSEEK.md`](DEEPSEEK.md),
-[`attic/ds4/DS4-CANDIDATES.md`](../attic/ds4/DS4-CANDIDATES.md) and
-[`LLAMACPP-GGUF.md`](LLAMACPP-GGUF.md). This file covers **DeepSeek-V4-Pro-0813** (`deepseek_v4`,
+the fleet-constraints brief drawn from [`DEEPSEEK.md`](../../recipes/ds4/DEEPSEEK.md),
+[`DS4-CANDIDATES.md`](DS4-CANDIDATES.md) and
+[`LLAMACPP-GGUF.md`](../../recipes/LLAMACPP-GGUF.md). This file covers **DeepSeek-V4-Pro-0813** (`deepseek_v4`,
 the 1.65T MoE) — a different model from the served DeepSeek-V4.1-Flash (`deepseek_v41`) stack, and
 no figure from this file transfers to it without its own boot.
 
@@ -56,7 +56,7 @@ no figure from this file transfers to it without its own boot.
 
 | fact | value | source |
 |---|---|---|
-| device | 121.69 GiB unified | [`DEEPSEEK.md`](DEEPSEEK.md):1362 |
+| device | 121.69 GiB unified | [`DEEPSEEK.md`](../../recipes/ds4/DEEPSEEK.md):1362 |
 | usable per node | **103.7 GiB** (weights + KV + activations) | same |
 | TP=4 aggregate | 414.8 GiB | arithmetic |
 | TP=6 aggregate | 622.2 GiB | arithmetic |
@@ -138,11 +138,11 @@ image this fleet pins today, and at an expected heavy throughput penalty.**
    (https://github.com/ggml-org/llama.cpp/blob/master/src/llama-arch.h). The 6block card's pin —
    llama.cpp @ `4ed2b13`, "needs `LLM_ARCH_DEEPSEEK4`; older builds reject `deepseek4`" — is
    satisfied by current master, and the pinned GB10 image's stock arch map already lists
-   `deepseek4` as loadable ([`LLAMACPP-GGUF.md`](LLAMACPP-GGUF.md):71).
+   `deepseek4` as loadable ([`LLAMACPP-GGUF.md`](../../recipes/LLAMACPP-GGUF.md):71).
 3. **But the pinned image cannot do multi-node**: `scitrera/dgx-spark-llama-cpp:b10549-cu131` ships
    `llama-server` only — "`rpc-server` **absent** — the image ships `llama-server` only, so the
    experimental multi-node RPC path cannot be exercised with this tier"
-   ([`LLAMACPP-GGUF.md`](LLAMACPP-GGUF.md):38). Multi-node GGUF therefore costs a **self-built
+   ([`LLAMACPP-GGUF.md`](../../recipes/LLAMACPP-GGUF.md):38). Multi-node GGUF therefore costs a **self-built
    image** (`-DGGML_RPC=ON` + CUDA) — consistent with the standing owner direction to build our own
    containers rather than install third-party packages (`QUESTIONS.md #6`). Until that build
    exists, every llama.cpp arm in this fleet is single-node, which caps it at 103.7 GiB — no
@@ -150,7 +150,8 @@ image this fleet pins today, and at an expected heavy throughput penalty.**
 4. **Expected penalty: INFERRED, unmeasured here.** RPC is not tensor parallelism: tensors are
    split across devices and every op dispatched to its device crosses the network, with no fused
    TP allreduce and no CUDA-graph equivalent spanning nodes; the docs ship it as proof-of-concept.
-   Against the shipped SGLang dsv41 baseline (C1 69.28 / C10 116.27 t/s, `STATUS.md`) the honest
+   Against the shipped SGLang dsv41 baseline (C1 69.28 / C10 116.27 t/s, the frozen board in
+   `autofactory-temporal/docs/legacy/mad-science-queue/STATUS.md`) the honest
    expectation is a large decode deficit — community consensus and the architecture both point that
    way, but no number exists for this fleet, so the first boot gate below is to measure one.
 
@@ -220,9 +221,10 @@ the dsv41 baseline's role, and the `#4` fence on `.30`–`.33` applies to any bo
   (13 repos; per-repo anomalies flagged in §3 and §1 of the census and restated above where used).
 - Cards: the Hub READMEs of the listed repos (NVIDIA quant-method/dspark cards, 6block requant
   card, wrldsuksgo2mars DS4RT card, unsloth, DevQuasar, ryant0000, pokey2025, bullerwins).
-- Fleet envelope, engine matrix, KV arithmetic: [`DEEPSEEK.md`](DEEPSEEK.md),
-  [`attic/ds4/DS4-CANDIDATES.md`](../attic/ds4/DS4-CANDIDATES.md),
-  [`LLAMACPP-GGUF.md`](LLAMACPP-GGUF.md), [`STATUS.md`](STATUS.md) — line refs inline.
+- Fleet envelope, engine matrix, KV arithmetic: [`DEEPSEEK.md`](../../recipes/ds4/DEEPSEEK.md),
+  [`DS4-CANDIDATES.md`](DS4-CANDIDATES.md),
+  [`LLAMACPP-GGUF.md`](../../recipes/LLAMACPP-GGUF.md), and the frozen board in
+  `autofactory-temporal/docs/legacy/mad-science-queue/STATUS.md` — line refs inline.
 - llama.cpp: `tools/rpc/README.md` and `src/llama-arch.h` / `src/llama-arch.cpp` on master, READ
   2026-10-24 (URLs inline).
 - Not verified here: any boot, any RPC latency, TensorFold's `deepseek_v4` family support, the

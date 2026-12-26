@@ -174,7 +174,7 @@ RECIPE_ENV: dict[str, str] = {
     # saturated ~1500; needle 5/5 PASS at ~999k prompt tokens, so accuracy is intact.
     # Receipts ~/benchmarks/tp4-window-20261024/ (chunk16k-needle.*, boot4-*); the
     # owner's 2026-10-18 [#36] rule (>=2% same-window win, accuracy-neutral flag,
-    # boot receipt + lane-doc record) authorizes the flip. DEEPSEEK.md §9.
+    # boot receipt + lane-doc record) authorizes the flip. recipes/ds4/DEEPSEEK.md §9.
     "CHUNKED_PREFILL_SIZE": "16384",
     # KV pool pin, re-derived for v2.4 from the engine's own budget arithmetic
     # (pool_configurator.DSV4PoolConfigurator.calculate_pool_sizes):
@@ -211,7 +211,7 @@ RECIPE_ENV: dict[str, str] = {
     # the 6,993,408 budget the engine profiles at 0.78) and the engine clamped
     # it to 6,849,792. Under the fast loader every boot profiles a smaller,
     # variable budget (3,424,000 / 3,846,656 / 4,238,080 / 4,355,584 across the
-    # 2026-10-23/24 boots — DEEPSEEK.md §18.2), so a literal there is always
+    # 2026-10-23/24 boots — recipes/ds4/DEEPSEEK.md §18.2), so a literal there is always
     # clamped and inert. Owner 2026-10-24: pins must be ACCURATE — the static
     # entry is gone; apply_recipe_env derives the pin per mode (6,849,792 on
     # the stock loader via MAX_TOTAL_TOKENS_STOCK, unpinned under the fast

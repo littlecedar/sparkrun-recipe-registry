@@ -20,7 +20,7 @@
 # top-k+window page set, the per-row length and the learnable sink intact.
 # Sites, evidence, ladder and falsifier:
 # recipes/explore/mods/ernie55-flashinfer-sparse-sglang/README.md
-# Design note: mad-science/SM121-SPARSE-MLA-PORT.md section "Port B".
+# Design note: recipes/ds4/SM121-SPARSE-MLA-PORT.md section "Port B".
 recipe_version: "2"
 model: baidu/ERNIE-5.5-Flash-Base
 # Pinned staged body, never refs/main: the owner's cache-wide sweep

@@ -37,8 +37,8 @@ restated; that table is folded into §11, so every `[debian.md:…]` and `[gb10:
 |---|---|---|---|
 | mechanism brief (2026-10-22) | `mad-science/FLARE-AGENT-BRIEF.md` | `e1c32a2` | §1–§4, §6–§8, §10–§11 |
 | authorization memo (2026-10-23) | `mad-science/FLARE-INSTALL-DECISION.md` | `1db2090` (scope-gap row `8a35e2e`) | §5, §9, §10, and the two-node narrowing |
-| package research | `mad-science/TODO.md` §ds4 | — | §3.1 |
-| owner question | `mad-science/QUESTIONS.md` `#6` (still open) | `e1c32a2` | what the ask amends |
+| package research | `../../mad-science/TODO.md` §ds4 | — | §3.1 |
+| owner question | `../../mad-science/QUESTIONS.md` `#6` (still open) | `e1c32a2` | what the ask amends |
 
 Evidence words are the sources' own: `[INFERENCE]` marks reasoning rather than a primary source, and
 "unverified" means nothing was executed to check it. Nothing in this document was measured on a GB10.
@@ -357,7 +357,8 @@ Fleet-specific blast radius, per node class:
   *(superseded 2026-10-23/24: the `#4` fence lifted (`TP4-BGFS Q1`) and `.30` is a full cluster member
   (owner, 2026-10-24) — its controller + BeeGFS mgmtd/storage duties are additional, never a fence; the
   port-8000 concern below is the real remaining constraint)*
-  (`STATUS.md` §Now; settled `#4` in `TODO.md` §"Settled questions"). Installing the *package* starts
+  (the frozen board in `autofactory-temporal/docs/legacy/mad-science-queue/STATUS.md` §Now;
+  settled `#4` in `../../mad-science/TODO.md` §"Settled questions"). Installing the *package* starts
   nothing and binds nothing (no maintainer scripts, no system unit), so the marginal risk today is
   supply-chain only: a third-party root-capable APT source that every future `apt upgrade` will exercise.
   Installing the *agent* additionally binds 29900 on all interfaces and leaves a linger-kept user
