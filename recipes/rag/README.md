@@ -256,6 +256,13 @@ arm's 2026-11-07 cells (C1 41.2 · C2 59.6 · C5 141.4 · C10 198.7) this is wit
 rung-for-rung, but the comparison is cross-window and the base cells are the pre-2026-11-08
 uninstrumented baseline, so only the within-ladder shape is directly comparable.
 
+*2026-12-01 checkpoint census (lane **embed**):* 595,776,512 params, F32 weights (2.38 GB), repo
+2,394,589,855 B, 1,024-dimensional output, fine-tuned from `Qwen/Qwen3-Embedding-0.6B`,
+Apache-2.0 (VERIFIED, API + card). The `qwen3` pooling architecture is already served by
+`recipes/embed/qwen3-embedding-0.6b-vllm-b12x.yaml`, so this was a repo-id swap plus the lane's
+`readiness.inference: false` handling; verdict **arm now** — frozen queue row
+`embed-skill-venus-0.6b`.
+
 ## Ports and the `:8010` collision
 
 `beegfs-mgmtd` holds `*:8010` on `.30` (measured 2026-10-30), so a recipe pinned to 8010 can
@@ -313,6 +320,15 @@ into sparkrun (`tools/README.md` §plugins/).
 ## mistral-multimodal-embed-1b-transformers
 
 Measured 2026-12-06 on one DGX Spark (GB10, TP=1), revision `bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff`: 1024-d `/v1/embeddings`, 0 failed requests, TTR 35.8 s, clean OOM. Cells are 32-unit micro-cells — C1 41.8 units/s, C4 277.3 units/s (8 requests per cell; 0.77 s / 0.12 s) — not a C1/C2/C5/C10 ladder, so they are not comparable rung-for-rung with the 100-request sweeps above. The root table's "Units are requests/s" note needs an amendment for this row: this receipt's units are per-input (32 units over 8 requests, 4 inputs per request), so 41.8 is inputs/s, not requests/s. Served by the custom transformers/mod server (`recipes/rag/mods/mistral-multimodal-embed-server`), not vLLM's pooling runner; the receipt records no quality pass (distinct-input, repeat-stability, retrieval) and no image-input check, so 👀 is the model's documented capability, not a verified path. Two earlier boots failed preflight the same day; the third is the receipt above.
+
+*2026-12-01 checkpoint census (lane **embed**):* 1,241,620,225 params (vision tower 409M,
+spatio-temporal encoder 50M, text tower 783M); one 2.48 GB safetensors; repo 2,500,481,719 B;
+1,024-dimensional shared space, no fixed text limit (131k-entry tokenizer). Apache-2.0, ungated
+(VERIFIED, API/config/card). Model type `mistral_contrastive` with custom `modeling_*.py` — no
+vLLM, SGLang, or TEI path; the card tests transformers 4.57–5.23. Fit: 2.33 GiB on one node; lane
+**embed**, as a `*-transformers-script` arm with `readiness.inference: false`. Verdict **needs a
+build** — a transformers script arm, no image work (frozen queue row
+`embed-mistral-multimodal-embed-1b`).
 
 ## Reranker recipes
 

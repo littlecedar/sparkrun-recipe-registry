@@ -55,7 +55,7 @@ Rules codified in `mad-science/METHODOLOGY.md`, `campaign/sparkrun_campaign/evid
 
 ### 1. Git and Cross-Host File Replication Used as a Live Distributed Database
 
-Using tracked files (`mad-science/queue.json`, `mad-science/STATUS.md`) and replicated dotfiles (`.local/fleet-leases.json`) as operational mutable state across hosts caused 4–5 minute replication lag, `.sync-conflict-*` corruption in runnable directories, broken `.git/index` entries, and an SSH outbox bridge (`register-publish.py`) that still drifted from the live worktree. Because cross-host replication broke every agent in the repository, it had to be retired on head `.30`, severing the legacy campaign daemon completely.
+Using tracked files (`mad-science/queue.json`, `mad-science/STATUS.md`; both archived as frozen copies in `autofactory-temporal/docs/legacy/mad-science-queue/` on 2026-12-25) and replicated dotfiles (`.local/fleet-leases.json`) as operational mutable state across hosts caused 4–5 minute replication lag, `.sync-conflict-*` corruption in runnable directories, broken `.git/index` entries, and an SSH outbox bridge (`register-publish.py`) that still drifted from the live worktree. Because cross-host replication broke every agent in the repository, it had to be retired on head `.30`, severing the legacy campaign daemon completely.
 
 ### 2. Competing Git Writers and Infinite Commit Loops
 
@@ -67,7 +67,7 @@ Combining work items, owner questions (`ask`), parking governance, recipes, leas
 
 ### 4. Confused Agents via Context Bloat and Unstructured I/O
 
-`authoring-runner.py` invoked `omp -p` directly inside the repo root without `--no-context-files`, `--no-extensions`, `--mode=json`, or `--max-cost`. Agents ingested tens of thousands of tokens of layered, self-contradictory prose (for example, `mad-science/AGENTS.md:215` notes *"The digest's entry calling the shared HF cache stale is itself stale"*), returned paths scraped via `DONE <path>` stdout text, and passed a loose token-overlap check that let a CVE task queue an unrelated 1.7B smoke arm.
+`authoring-runner.py` invoked `omp -p` directly inside the repo root without `--no-context-files`, `--no-extensions`, `--mode=json`, or `--max-cost`. Agents ingested tens of thousands of tokens of layered, self-contradictory prose (for example, the 2026-12-03 `mad-science/AGENTS.md:215` noted *"The digest's entry calling the shared HF cache stale is itself stale"* — that line was trimmed in the 2026-12-25 disposition and the stale-claims list now lives in [`../../mad-science/AGENTS.md`](../../mad-science/AGENTS.md)), returned paths scraped via `DONE <path>` stdout text, and passed a loose token-overlap check that let a CVE task queue an unrelated 1.7B smoke arm.
 
 ### 5. Incomplete Pipeline and Bash Monolith
 

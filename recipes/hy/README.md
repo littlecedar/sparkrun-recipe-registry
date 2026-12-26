@@ -12,6 +12,7 @@ retired to [`attic/hy/`](../../attic/hy/) on 2026-12-22 (the vehicle after its 2
 ## Contents
 
 - [Arms](#arms)
+- [Hy-MT3-30B-A3B — the model](#hy-mt3-30b-a3b--the-model)
 - [hy-mt3-30b-a3b-q4km-llamacpp](#hy-mt3-30b-a3b-q4km-llamacpp)
 - [hy-mt3-30b-a3b-bf16-translation-vllm](#hy-mt3-30b-a3b-bf16-translation-vllm)
 - [hy4-flash-220b-nvfp4-tp2-vllm](#hy4-flash-220b-nvfp4-tp2-vllm)
@@ -27,6 +28,22 @@ retired to [`attic/hy/`](../../attic/hy/) on 2026-12-22 (the vehicle after its 2
 
 Flags are defined in [Recipe Flags](../../README.md#recipe-flags); `zz-` marks a trial probe. The
 Hy4-flash NVFP4 arm's lane-local patch mod is [`mods/hy4-sm121-patch`](mods/hy4-sm121-patch/README.md).
+
+## Hy-MT3-30B-A3B — the model
+
+2026-12-01 checkpoint census (lane call: propose new lane `mt` — translation is a capability no
+other lane covered; the lane split out as `hy` on 2026-12-16). No boot ran in the census.
+
+- 30,064,725,888 params, 48 layers, hidden 2,048, 128 experts top-8, vocab 120,832,
+  `max_position_embeddings` 262,144; the card's generation guidance recommends `max_context: 8192`
+  per translation call. Repo 60,144,285,893 B BF16; GGUF IQ2 13.08 GB, Q4_K_M 19.50 GB, Q8_0
+  32.79 GB. Apache-2.0. **VERIFIED** (config, tree, card).
+- **Engine**: `HYV3ForCausalLM` is on the vLLM supported roster (`tencent/Hy3` family); llama.cpp
+  has `src/models/hy-v3.cpp`, present in the shipped `upstream-b80ec40` image (2026-11-29). Card
+  also lists an FP8 variant. **VERIFIED.**
+- **Fit**: 56.01 GiB BF16 or 19.50 GB at Q4_K_M on one node.
+- **Verdict: arm now** — start with the Q4_K_M GGUF on the resident llama.cpp image, one node
+  (frozen queue row `mt-hy-mt3-30b-a3b`).
 
 ## [hy-mt3-30b-a3b-q4km-llamacpp](hy-mt3-30b-a3b-q4km-llamacpp.yaml)
 

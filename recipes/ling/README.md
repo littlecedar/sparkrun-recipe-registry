@@ -2,15 +2,15 @@
 
 Recipes for the **Ling** family from inclusionAI on NVIDIA DGX Spark (GB10, sm_121): the
 one-node **Ling-3.0-flash-int4** accuracy leader and the four-node **LingSante-3.1-flash-MXFP4**
-arm. The lane was split out of [`recipes/explore/`](../explore/) on 2026-12-15; the
-checkpoint survey is [`mad-science/MODEL-CENSUS-20261201.md`](../../mad-science/MODEL-CENSUS-20261201.md)
-§5.
+arm. The lane was split out of [`recipes/explore/`](../explore/) on 2026-12-15; the 2026-12-01
+checkpoint census (`ling` lane call) is folded into this README.
 
 ## Contents
 
 - [Arms](#arms)
 - [Ling-3.0-flash-int4-dspark-sglang](#ling-30-flash-int4-dspark-sglang)
 - [LingSante-3.1-flash-MXFP4](#lingsante-31-flash-mxfp4)
+- [Ling-3.2-air (2026-12-01 checkpoint census)](#ling-32-air-2026-12-01-checkpoint-census)
 - [Footnotes from root README](#footnotes-from-root-readme)
 
 ## Arms
@@ -97,6 +97,36 @@ Two diagnostic siblings are retired in [`attic/ling/`](../../attic/ling/ARMS-MAN
 
 The primary recipe remains frozen in
 [`attic/explore/lingsante-3.1-flash-mxfp4-tp4-sglang.yaml`](../../attic/explore/lingsante-3.1-flash-mxfp4-tp4-sglang.yaml).
+
+*2026-12-01 checkpoint census:* config reports 294,289,983,808 stored params — 277,830,696,960 I8
+values that unpack two MXFP4 weights each, so the card's ~560B total / ~25B active is right (72
+layers, hidden 4,096, 512 experts top-8, 262,144 context, KDA linear attention plus MLA); repo
+313,231,877,012 B, MIT, ungated (VERIFIED, config/card/tree). The card's launch line needs SGLang
+with the `humming` MoE runner and Humming 0.1.12; SGLang `main` carries `configs/bailing_hybrid.py`
+and `layers/moe/moe_runner/humming.py` but no published image named that build, and vLLM registers
+`bailing_hybrid` only in speculative/arch-conversion paths (VERIFIED, code search). Fit: 291.72 GiB
+across TP4/EP4 is 72.9 GiB per node, leaving about 37 GiB per node (roughly 150 GiB total) for KV at
+262,144 context. Lane **ling** (proposed for candidates 5 and 7). Verdict: **needs a build** — an
+SGLang-main image carrying Humming, then a TP4 boot (frozen queue row
+`ling-lingsante-3.1-flash-mxfp4`; sm121 behavior not verified).
+
+## Ling-3.2-air (2026-12-01 checkpoint census)
+
+Lane **ling** candidate; the frozen TP4 recipe is
+[`attic/explore/ling-3.2-air-tp4-sglang.yaml`](../../attic/explore/ling-3.2-air-tp4-sglang.yaml)
+(no boot ran in the census).
+
+- Hybrid-linear MoE VL: 124B total / 5.5B active, 2 dense layers, 262,144 context,
+  `bailing_moe_v3_vl`, `BailingMoeV3VLForConditionalGeneration`. Repo 129,299,950,046 B FP8
+  (126,609,211,392 E4M3). MIT. **VERIFIED.**
+- **Engine**: the card's day-0 image `lmsysorg/sglang:dev-Ling-3.0-flash-VL` exists and publishes an
+  arm64 manifest, with a TP4 launch, NEXTN MTP, and `ling3` parsers; vLLM `main` also lists the
+  architecture. **VERIFIED** (Docker Hub manifest, vLLM roster).
+- **Fit**: 120.42 GiB across TP4 is 30.1 GiB per node, leaving roughly 80 GiB per node for KV —
+  comfortable; the card's own recipe is TP4. TP2 is plausible (60.2 GiB per node, roughly 50 GiB
+  left) but unproven on GB10.
+- **Verdict: arm now** — clone the card's TP4 recipe onto the day-0 image (frozen queue row
+  `ling-3.2-air-tp4`).
 
 ## Footnotes from root README
 

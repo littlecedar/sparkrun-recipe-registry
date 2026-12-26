@@ -132,7 +132,14 @@ below are by design, not missing measurements.
 | `inworld-voice-isolator-gpu-script` | **RTF 0.2314** (1 s fixture, 0.255 s wall) | 489 MB checkpoint · 0.49 GB | `POST /v1/audio/isolate` on the tracked fixture: HTTP 200, 192,080 B 48 kHz mono float32 WAV, `/health` offline/cuda; **quality unscored** — no isolation-quality instrument or clean reference; 10 s-clip falsifier not separately measured | `head:~/benchmarks/campaign-20261122/inworld-voice-isolator-first-boot/run.md`; PIN-CVE-C PASS `head:~/benchmarks/media-boot-20261202/` |
 
 **What is not here.** indra-ocr remains a research-only entry in `mad-science/TODO.md`
-(no recipe, no download, no boot). MOSS-Image ships twice: `kromoss-mossimage-5b-bf16-diffusers-script`
+(no recipe, no download, no boot). GigaChat3.5-Omni-432B-A28B (2026-12-01 checkpoint census,
+media lane call) is **no-fit on a quartet** and has no recipe: 433,568,418,560 params (430.28B
+FP8_E4M3 + BF16 encoders), 40 layers, hidden 7,168, 256 experts top-8, MLA + GatedDeltaNet, three
+MTP heads, 131,072 context, InternViT 300M vision + GigaAM audio encoders, repo 436,987,523,943 B,
+MIT; engine support rides on SGLang PR #51276 (open at `73fe0577`), vLLM has no `gigachat3_5_omni`,
+and the card's reference launch is TP8 on eight H100s — 406.98 GiB of weights over TP4 is 101.7 GiB
+per node against ~110–118 GiB usable, leaving 8–16 GiB before KV/activations/encoders; it would
+need eight nodes. MOSS-Image ships twice: `kromoss-mossimage-5b-bf16-diffusers-script`
 is the `lodestones` fine-tune, and `moss-image-sft-5b-bf16-diffusers-script` is the vendor pair's
 serving half; Timestral, the time-series forecaster, ships in the
 [decision lane](../decision/README.md#timestral-209m-forecast-cpu).
@@ -1015,7 +1022,7 @@ kokoro/phonon/pyannote shape (`runtime: vllm` as the launcher contract,
 - **PIN-CVE-C PASS (2026-12-01, `.32`):** the same argument fixture on the pinned base
   `vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e`
   returned a 192,080 B WAV; receipt `head:~/benchmarks/media-boot-20261202/` (in the inworld arm
-  directory), corroborated by `mad-science/PIN-CVE-C-VLLM-MAINTENANCE-20261206.md` row 2.
+  directory), corroborated by `recipes/PIN-CVE-C-VLLM-MAINTENANCE-20261206.md` row 2.
 - **Quality-instrument gap:** quality is unscored — there is no clean reference and no registry
   isolation-quality instrument, so the arm's gate is fixture round-trip plus RTF (the card's VIBE
   board is distribution-scored); the old 10 s-clip RTF falsifier was not separately measured.

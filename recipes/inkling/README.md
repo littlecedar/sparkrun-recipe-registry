@@ -4,9 +4,8 @@ Serving recipes for **Inkling** from Thinking Machines Lab on NVIDIA DGX Spark (
 128 GB unified LPDDR5X per node). Two arms ship: two **Inkling 2 Mini** (26.4B total / 3.4B
 active) routes — SGLang with IncoAI's DFlash2 drafter and llama.cpp over the **pi RL adapter's**
 merged Q8_0 GGUF. The authored **Inkling 2 Small** TP4 probe (594B) retired to the attic on
-2026-12-21 in batch `retire-abac56e6a401`. The checkpoint survey
-behind the lane — shape, bytes, license, engine support and node fit — is
-[`mad-science/MODEL-CENSUS-20261201.md`](../../mad-science/MODEL-CENSUS-20261201.md).
+2026-12-21 in batch `retire-abac56e6a401`. The 2026-12-01 checkpoint census material for the
+pi-adapted LoRA now lives in this README (§The model / §Revision pins).
 
 **Instrumented numbers are not comparable with uninstrumented ones:** a metrics-enabled boot may be
 compared only with another instrumented boot of the identical recipe, never with a pre-2026-11-08
@@ -46,6 +45,18 @@ The official release is the only tier: **one 19,526,019,168 B mixed-quantization
 (routed experts NVFP4 in layers 0–19, MXFP8 in layers 20–23) plus a bundled **635,801,416 B DSpark
 MTP draft head** (`mtp.safetensors`). There is no bf16 release. The model is multimodal — a
 `mmproj-F16.gguf` projector (0.639 GB) exists — but no arm here wires vision (§Not yet measured).
+
+**Pi-adapted LoRA (2026-12-01 checkpoint census).** A PEFT LoRA for `thinkingmachines/Inkling-2-Mini`:
+`adapter_model.safetensors` 53,507,400 B plus an identical `vllm/adapter_model.safetensors`; repo
+116,065,714 B of weights and card media, Apache-2.0 (VERIFIED). vLLM lists
+`Inkling2LoopForConditionalGeneration` (base 26,388,646,440 params), so the serving route is vLLM
+LoRA (`--enable-lora`) or llama.cpp with `harness-hub/Inkling-2-Mini-pi-adapted-GGUF` (Q8_0 27.82 GB
+plus a 26.75 MB F16 LoRA) (VERIFIED). **Drift:** the lane's arms pin base `c9d02830`; the base repo
+head moved to `fcd43a42` on 2026-11-30 22:50 UTC and the adapter card names no base revision
+(VERIFIED, API `lastModified`). Fit: one node, lane **inkling**, TP1 like both shipped arms. Census
+verdict: **arm now** — author the LoRA variant, then one 7-turn tool-calling trial (frozen queue
+row `inkling-2-mini-pi-lora`). Census did not verify whether the adapter binds `c9d02830`, whether
+llama.cpp applies the pi-adapted LoRA GGUF to the Q8_0 GGUF, or any throughput (no boots).
 
 Inkling 2 Small is the same family at 594.05B text+vision plus a 1.71B MTP head, 48 layers at hidden
 4608, 384 routed experts top-8, 1M positions; its vendor ModelOpt mix is 366.47 GiB of files. It is

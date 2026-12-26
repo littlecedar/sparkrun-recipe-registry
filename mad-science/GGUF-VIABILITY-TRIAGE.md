@@ -1,2 +1,0 @@
-Merged 2026-10-29 into [`LLAMACPP-GGUF.md`](LLAMACPP-GGUF.md) — see its `## Merged from GGUF-VIABILITY-TRIAGE.md (2026-10-29)` section, content preserved verbatim.
-This file is a tombstone: add new GGUF-viability findings to the survivor, not here.

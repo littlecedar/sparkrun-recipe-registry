@@ -6,7 +6,7 @@
 Why this exists
 ---------------
 Two survey arms need a cell no shipped harness measures. Candidate-only indexer
-scoring (DEEPSEEK.md section 10.5) is a 1,039,999-token retrieval prompt, greedy,
+scoring (recipes/ds4/DEEPSEEK.md section 10.5) is a 1,039,999-token retrieval prompt, greedy,
 >=128 output tokens, reporting ms/step *and* the needle result. The TRT-LLM
 sparse-MLA backend (section 10.7) is a 128K prompt at C5/C10. The campaign
 executor measures a short-context ladder and a house battery; this tool is the

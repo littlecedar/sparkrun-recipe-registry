@@ -1,5 +1,11 @@
 # Cutover Guide: Legacy Automation to `autofactory/`
 
+> **Path note (2026-12-25):** the queue/board files referenced below (`mad-science/queue.json`,
+> `queue.schema.json`, `QUEUE.md`, `REGISTER-DESIGN.md`, `STATUS.md`, `import-legacy-20261206.json`)
+> were dispositioned out of `sparkrun-recipe-registry` and are archived byte-identically in
+> `autofactory-temporal/docs/legacy/mad-science-queue/`. The paths and commands below are kept as
+> the historical cutover record; read them against that archive.
+
 > **Status 2026-12-05: complete, with the operator's override of step 5's one-week hold.** The
 > head's `sparkrun-campaign.service` is gone (unit not-found, no process, no leases), the live
 > production fence was re-applied into `autofactoryd` (`node-30`, `node-35`), and the legacy
@@ -8,7 +14,7 @@
 > `import-legacy` command has since been retired; see Step 4. The steps below stay as the record
 > of how the cutover was made.
 
-The legacy `sparkrun-campaign.service` on head `.30` polled a head-local copy of `mad-science/queue.json` and cannot see live updates. It may still act on that last copy, so it must be stopped rather than assumed harmless. Cutover also requires migrating active fences and backlog rows and validating the fully wired `autofactoryd` on a controlled item.
+The legacy `sparkrun-campaign.service` on head `.30` polled a head-local copy of `mad-science/queue.json` (archived in `autofactory-temporal/docs/legacy/mad-science-queue/queue.json`) and cannot see live updates. It may still act on that last copy, so it must be stopped rather than assumed harmless. Cutover also requires migrating active fences and backlog rows and validating the fully wired `autofactoryd` on a controlled item.
 
 ## Step 1: Stop and Remove Legacy Units and Editor Hooks (Urgent)
 
@@ -52,18 +58,18 @@ Re-apply every active production fence into `autofactoryd` so fenced nodes are p
 ## Step 4: One-Time Read-Only Backlog Import (Completed; `import-legacy` retired)
 
 The one-time importer and its `autofactory import-legacy` CLI command were removed after the
-cutover; the frozen receipt is `mad-science/import-legacy-20261206.json`. The historical invocation
-(dry-run first; imports open/backlogged rows and dependency edges from `mad-science/queue.json`,
-strictly read-only; skips closed rows and recursive `ask-permit-park-*` noise) is kept as the
-record:
+cutover; the frozen receipt is `autofactory-temporal/docs/legacy/mad-science-queue/import-legacy-20261206.json`.
+The historical invocation (dry-run first; imports open/backlogged rows and dependency edges from
+`autofactory-temporal/docs/legacy/mad-science-queue/queue.json`, strictly read-only; skips closed
+rows and recursive `ask-permit-park-*` noise) is kept as the record:
 ```bash
 ./autofactory/bin/autofactory import-legacy \
-  --queue-json mad-science/queue.json \
+  --queue-json autofactory-temporal/docs/legacy/mad-science-queue/queue.json \
   --db ~/.local/share/autofactory/factory.db \
   --dry-run
 
 ./autofactory/bin/autofactory import-legacy \
-  --queue-json mad-science/queue.json \
+  --queue-json autofactory-temporal/docs/legacy/mad-science-queue/queue.json \
   --db ~/.local/share/autofactory/factory.db
 ```
 

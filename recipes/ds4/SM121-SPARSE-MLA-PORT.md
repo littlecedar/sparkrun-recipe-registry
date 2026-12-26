@@ -6,7 +6,7 @@ corrected in the lane READMEs on 2026-11-10 (`recipes/ds4/README.md` arm-5 parag
 form of those corrections: what to change, what the change must be accepted against, and the
 falsifier that catches the failure mode both ports can produce — **silent wrong logits.**
 
-Evidence vocabulary is `mad-science/AGENTS.md`'s: VERIFIED / LIKELY / SPECULATIVE.
+Evidence vocabulary is `../../mad-science/AGENTS.md`'s: VERIFIED / LIKELY / SPECULATIVE.
 
 ## The one fact both ports rest on (VERIFIED, measured 2026-11-10)
 

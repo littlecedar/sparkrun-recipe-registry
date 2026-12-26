@@ -1,7 +1,7 @@
 # llama.cpp on GB10 — the runtime tier, the GGUF arch map, and the standing policy
 
 Registry-level working note for the `## Runtimes (registry-level)` item in
-[`TODO.md`](TODO.md). The *lane* arm built on it is
+[`TODO.md`](../mad-science/TODO.md). The *lane* arm built on it is
 `recipes/explore/mellum2.1-12b-a2.5b-q4km-thinking-llamacpp.yaml`; its measured numbers go in
 `recipes/explore/README.md` and the root index, not here.
 

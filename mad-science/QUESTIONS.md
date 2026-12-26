@@ -3,10 +3,12 @@
 **Open owner questions are `awaiting_approval` items in autofactory.** Owner directive 2026-11-22:
 an owner input is a row — the question in `title`, the options and the answer procedure in `spec`,
 and every row that needs the answer blocked on it. Since 2026-12-06 the live work record is
-autofactory (`http://127.0.0.1:8420/board/`); `mad-science/queue.json` is frozen provenance. This
-file is an **index**, not a register: it holds no open rows.
+the live factory — now **autofactory-temporal** (`/home/siv/src/autofactory-temporal`; the legacy
+autofactory board was `http://127.0.0.1:8420/board/`); `mad-science/queue.json` is frozen
+provenance, archived in `autofactory-temporal/docs/legacy/mad-science-queue/queue.json`. This file
+is an **index**, not a register: it holds no open rows.
 
-- read the open set: `./autofactory/bin/autofactory queue list --status awaiting_approval --track support`
+- read the open set (legacy autofactory path as recorded): `./autofactory/bin/autofactory queue list --status awaiting_approval --track support`
 - create one: `POST /api/items` with `track=support`, `status=awaiting_approval`, and the question
   in `title` (`queue add` has no `--status`/`--spec` flag)
 - answer one: `./autofactory/bin/autofactory queue reassess <ask-id> --stage done --status done

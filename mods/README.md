@@ -29,6 +29,7 @@ mount owner is inferred from `stat`), `log`/`log_var`/`log_cmd`, and log rotatio
 - [pip-install-fastsafetensors](#pip-install-fastsafetensors)
 - [flare-glp-launcher](#flare-glp-launcher)
 - [glp-vector-stage](#glp-vector-stage)
+- [Authoring mechanics and failure modes](#authoring-mechanics-and-failure-modes)
 - [Unmounted mods](#unmounted-mods)
 
 ## mod-template
@@ -93,6 +94,52 @@ mismatched file, copies it atomically to `/cache/runtime/glp/vector.gguf`, and
 logs the digest and size. It never downloads. Used by the ds4, mistral and muse
 weightless arms; recipe env pins select the DeepSeek-V4.1, NemoChonk-Nano or
 Muse-Glimmer vector. Full contract: [`glp-vector-stage/README.md`](glp-vector-stage/README.md).
+
+## Authoring mechanics and failure modes
+
+- **Execution model.** Mods run as `pre_exec` in every container, sequentially, fail-fast; a
+  non-zero exit tears the whole launch down, so a patch must be idempotent and is re-applied on
+  every launch (fresh container).
+- **Root and ownership.** Mods run as root and cannot learn the real uid from the environment.
+  Infer ownership from a known path (`stat -c '%u' /cache/runtime`) and `reown()` anything
+  created under `/cache/runtime`, or downstream user processes fail on root-owned leftovers.
+  Idempotence is content-based, not timestamp-based; writes are `tmp` + `os.replace` restoring
+  owner/mode.
+- **Never import the inference engine (or any JIT-heavy library) from a `pre_exec` hook** — the
+  highest-cost trap here. `import sglang` triggers flashinfer JIT, which writes root-owned build
+  artifacts under `/cache/runtime`; the uid-1000 server then dies at launch with
+  `PermissionError`, and **every later launch of that recipe fails identically** because the
+  poisoning persists. Recovery needs `sudo chown -R 1000:1000 <runtime-cache dir>`. `torch` +
+  `safetensors` are safe for byte-level checkpoint rewriting; if an import is unavoidable,
+  `chown -R` the **whole** runtime-cache mount (reowning only your subdirectory misses the JIT
+  cache).
+- **Three ways a `pre_exec` mod passes dry-run and dies on the cluster:** a `python3 - <<'PY'`
+  heredoc has its own scope, so the bash `warn`/`die` helpers are invisible (`NameError`); `find`
+  on a nonexistent directory aborts the whole mod under `set -euo pipefail` (`mkdir -p` first and
+  comment it as load-bearing); and a **self-deleting** config-file workaround splits the group,
+  because `pre_exec` runs once **per node** against one shared host-mounted dir — the first node
+  gets the override and every later node the default, surfacing as a numerical mystery.
+- **Hook deadline.** A `pre_exec` hook is bounded by `hooks.timeout_s` (default 3600 s) or the
+  entry's own `timeout:` (`timeout: 0` = unbounded); 0.4.2's hardcoded 600 s cap was removed
+  upstream (`orchestration/hooks.py:181-187`, issue #326). A mod's own `MOD_TIMEOUT` cannot
+  extend it. A fetch or pack that can outlive the hook must detach (`setsid nohup`) and be
+  resumable.
+- **Verify the artifact, not the log or exit status.** A pidfile or a started loop reads as
+  success while the actual write never happened; verify the effect from the artifact the mod
+  wrote in the runtime cache.
+- **Fail closed, and assert numeric contracts:** unknown state → `die`; refuse to patch when
+  anchors are missing rather than guessing. A vendored patcher must prove its anchor
+  byte-matches the **real** file extracted from the image (`--check` → compatible → apply →
+  `--check` → already patched), md5 the file, and back the target up once. Read a vendored mod's
+  README for its **own no-op condition** before claiming it helps.
+- **A mod that looks alive can be doing nothing** (the `drop-caches` lesson: rootless `/proc/sys`
+  is read-only, and left-to-right shell redirects sent the `3` to the log). Cache hygiene belongs
+  at point of use as `posix_fadvise(DONTNEED)`, not as a node-wide drop.
+- **Resolution order.** An unscoped mod reference resolves against the recipe's own directory,
+  not the repo root (the run-from directory's `mods` symlink participates, so repo-root `mods/`
+  is reachable that way). The registry-scoped `@registry/mods/name` form resolves **only** from
+  the node's registry git clone, so an uncommitted or unpushed mod is invisible. Order: write mod
+  → `git add <dir> && git commit` → `registry update <registry>` → re-render.
 
 ## Unmounted mods
 

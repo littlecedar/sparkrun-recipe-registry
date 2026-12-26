@@ -161,7 +161,7 @@ class now costs one serve per occurrence instead of a node.
   (C≥5 aggregate-identity finding), SESSION-RECORD.md §2026-10-18 (ds4 TP=4 + TP=2 ladders).
 - `recipes/glm/README.md` §Boot receipt (Flash) + window-3 paragraphs (3bpw ladder + house);
   `attic/glm/AGENTS.md` (runbook lines).
-- `mad-science/TODO.md` §"Retry queue — window 4" + queue `w4-beam-cells-remainder`
+- `../mad-science/TODO.md` §"Retry queue — window 4" + queue `w4-beam-cells-remainder`
   (Beam cells (b)-(d) receipts), `recipes/explore/zz-beam-1.0-501b-a23b-nvfp4-tp4-vllm.yaml`
   (the probe arm).
 - Receipts roots: `~/benchmarks/tp4-20261018/`, `~/benchmarks/tp4-window3-20261024/`,

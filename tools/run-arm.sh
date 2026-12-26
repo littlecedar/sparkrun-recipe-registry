@@ -1672,7 +1672,7 @@ fi
 # `defaults:` key counts as well as a command token. The tensorfold launcher ships /metrics
 # unconditionally (`server/http.py:106`, `server/metrics.py`), so those arms are probed on the serve
 # port with no flag to look for. llama.cpp serves it only with --metrics
-# (mad-science/LLAMACPP-GGUF.md:37), on the port it launched with. One exec per host, connect 3 s /
+# (recipes/LLAMACPP-GGUF.md:37), on the port it launched with. One exec per host, connect 3 s /
 # total 5 s, no retries.
 # Four states, never conflated. captured: a Prometheus body -- a `# TYPE`/`# HELP` line or a
 # known runtime family prefix -- so a 200 from something that is not the engine is wrong_port.

@@ -180,7 +180,7 @@ and `TMPDIR` to a mod-owned `/cache/runtime/ernie55-flashinfer-sparse-sglang-ver
 before the verifier runs, and refuses the launch if the shared tree gains a
 root-owned entry newer than its stamp or is not owned by the cache owner —
 a root-owned `flashinfer_jit.log` kills every later uid-1000 serve
-(`mad-science/AGENTS.md` §Mods). Repairing a tree already left root-owned is a
+(`mods/README.md` §Authoring mechanics and failure modes). Repairing a tree already left root-owned is a
 `chown -R` at boot, not this mod's job.
 
 The other half of rung (i) is the boot's own parameter block: the serve prints

@@ -34,10 +34,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # `conflict_copies`, since it is neither a launcher tree nor a subdirectory worth re-walking.
 WATCHED = ("recipes", "mods", "tools", "tests", "benchmarking", "plugins", "tuning", ".sparkrun",
            ".github",
-           # `mad-science/` holds the frozen register and its evidence docs, so a copy there
-           # cannot shadow live state -- but on 2026-11-08 nine `queue.sync-conflict-*.json`
-           # copies had accumulated with nothing to report them, and a register copy is exactly
-           # the file a human opens when a tool's output looks wrong.
+           # `mad-science/` holds frozen register-era docs and evidence (the register itself
+           # moved to autofactory-temporal on 2026-12-25), so a copy there cannot shadow live
+           # state -- but on 2026-11-08 nine `queue.sync-conflict-*.json` copies had accumulated
+           # with nothing to report them, and a stale copy is exactly the file a human opens when
+           # a tool's output looks wrong.
            "mad-science")
 PATTERN = "*sync-conflict*"
 # The one documented exemption: tracked on purpose (27 lines of header explain it), never deleted.

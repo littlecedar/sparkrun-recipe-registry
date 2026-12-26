@@ -1,7 +1,7 @@
 # FlashInfer 0.7.3 + the sm121a AOT provider over the SM121 knapcio image,
 # with the adapter's 0.7.x deltas (recipes/ds4/patch_dsv41_fi073.py).
 # Port A probe for the ds4 arm-5 sparse-MLA route; see
-# mad-science/SM121-SPARSE-MLA-PORT.md section Port A and its stop verdict.
+# recipes/ds4/SM121-SPARSE-MLA-PORT.md section Port A and its stop verdict.
 #
 # Base is the byte-identical image the arm-3 control boots
 # (sha256:85c1ffc3e3a08742615307a94679af4f2c0a795dfd9bf4065c3a1c0009195dc7);

@@ -8,7 +8,8 @@ Models whose deliverable is **3D content**, not a picture or a paragraph: intera
 [`attic/3d/`](../../attic/3d/) on 2026-12-22 ([manifest](../../attic/3d/ARMS-MANIFEST.md)). The lane is
 registered by two frozen queue rows, `3d-qwen35-4b-3d-coder-arm` (build the first recipe) and
 `3d-model-survey` (find the other candidates), both in `mad-science/queue.json` (retired 2026-12-06;
-the live record is autofactory); receipts and measured cells land in this file as they are taken. The survey row's output is the
+archived in `autofactory-temporal/docs/legacy/mad-science-queue/queue.json`; the live record is
+autofactory-temporal); receipts and measured cells land in this file as they are taken. The survey row's output is the
 [two tables below](#candidates--the-survey-rows-table): six candidates that clear all four gates, and
 a rejects table that records which gate each family failed so the census is never repeated. Those are
 candidate rows to draft, not recipes.
