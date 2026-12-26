@@ -782,7 +782,7 @@ repo, itself a downstream of MiaAI-Lab's).
 | Recipe | `recipes/ds4/deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` |
 | Runtime | `flare-glp` — `plugins/flare_glp_runtime.py`: stock Hyperflare `flare` behind the Rust `flare-glp-proxy` model-alias proxy |
 | Plugin | Out-of-tree; [install and enable it](FLARE-GLP-PLUGIN-INSTALL.md) on the host that runs sparkrun before the first boot |
-| Model | [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) at `1589ebaa…` for runtime-cache identity; serves the published `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` TP=4 GLP core at `ff36ca70…` |
+| Model | [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) at `1589ebaa…` for runtime-cache identity; serves the published `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` TP=4 GLP core at `9a52ea6d…` |
 | Second name | `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`, the same loaded core with the GLP-L40 spec-v3 vector (layers 1-30) applied per request at `steering_scale=1.0` |
 | Topology | TP=4, four GB10 nodes, one rank per node, switched ConnectX-7 RoCEv2 |
 | Context / concurrency | 1,048,576-token scheduler ceiling; `max_num_seqs: 16` and `kv_cache_limit: 8388608` (nominally 65,536 KV pages; desktop-full host safe default) |
@@ -899,8 +899,8 @@ Operator selected `promote=publish_cutover` and published the signed revision
 `ff36ca70ba088f733c220940948d35fece1ad077` on 2026-12-25 (observed HF commit
 differs from `94496e4…`: `model.safetensors` is 16,717,849 bytes with LFS oid
 `caf8ba7f…`, and the signed tree carries 199 files plus `.gitattributes`,
-including `weights/tp4/rank-0..3` and `deployments/`). Both 1214 recipes now
-pin that revision.
+including `weights/tp4/rank-0..3` and `deployments/`). Both 1214 recipes
+pinned that revision until the 2026-12-26 RoCE spin-limit publication below.
 
 | Pair | Cold TTFT s cand/base | Prefill tok/s cand/base | Decode tok/s cand/base | KV pages cand/base | `.31` min MemAvailable cand/base |
 |:--|:--|:--|:--|:--|:--|
@@ -944,8 +944,22 @@ and in the four ranks' `runtime-cache/.../step2-dev/flare` directories. The
 published signed snapshot at `ff36ca70ba088f733c220940948d35fece1ad077` is
 pre-staged in the shared HF cache on all four ranks
 (`/mnt/beegfs/huggingface/hub/models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/ff36ca70ba088f733c220940948d35fece1ad077`,
-200 files including `.gitattributes`, model sha256 `caf8ba7f…`). Both 1214
-recipes pin `ff36ca70…`.
+200 files including `.gitattributes`, model sha256 `caf8ba7f…`). That snapshot
+backed the 2026-12-25 promotion.
+
+**RoCE spin-limit 60000000 publication (2026-12-26).** A re-export of the same
+`sparkarena-longctx` profile with `--roce-spin-limit 60000000` (prepare image
+`littlecedar-flare-prepare:dsv41-weightless-49e0afef-roce-diag`, exported cache
+entry `gb10-tp4-202612260043`) was published as signed HF revision
+`9a52ea6d839b2d5182b70f145ab680cea111c82b` on 2026-12-26. The HF tree has 200
+files including `.gitattributes`; `model.safetensors` is 16,742,425 bytes with
+LFS oid `3f96c2f1…`, and `deployments/gb10-tp4-cluster/rank-0..3/*` differ
+from `ff36ca70…` while `weights/` and the Engram shards are identical. The
+published snapshot is pre-staged in the shared HF cache on all four ranks
+(`/mnt/beegfs/huggingface/hub/models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/9a52ea6d839b2d5182b70f145ab680cea111c82b`),
+and both 1214 recipes now pin `9a52ea6d…`. Export evidence:
+`head:~/benchmarks/dsv41-flare-perf-20261224/step5-roce60-20261225/`
+(`COMMAND.txt`, `dry-run.txt`, `export3.log`).
 
 Export invocation used for the winning core:
 
@@ -3849,7 +3863,7 @@ lane can serve:
   (`deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaad349c28fa53ee02584ff0b48c1728522`)
   is only the runtime-cache leaf and served metadata, while the serving weights
   come from `flare_glp.source`
-  (`littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` @ `ff36ca70ba088f733c220940948d35fece1ad077`).
+  (`littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` @ `9a52ea6d839b2d5182b70f145ab680cea111c82b`).
 - **receipt and contract** — swapping the top-level model would break the
   runtime-cache-leaf/published-source contract and orphan the 2026-12-19
   measured receipt.

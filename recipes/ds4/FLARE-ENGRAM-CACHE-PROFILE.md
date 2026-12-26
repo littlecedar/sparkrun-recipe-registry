@@ -11,8 +11,11 @@ profile-only notes.
 **Chunk-16384 promotion (published 2026-12-25).** The Step 2 ABBA accepted the
 `sparkarena-longctx` core (payload sha256 `30e7d8d2…`, chunk 16384). Operator
 selected `promote=publish_cutover`; the signed revision
-`ff36ca70ba088f733c220940948d35fece1ad077` is published and both 1214
-recipes now pin it. The `.31` MemAvailable minima (`5.1945%` / `5.1570%`) and
+`ff36ca70ba088f733c220940948d35fece1ad077` was published on 2026-12-25 and
+both 1214 recipes pinned it. A RoCE spin-limit 60000000 re-export of the same
+profile was published as `9a52ea6d839b2d5182b70f145ab680cea111c82b` on
+2026-12-26 and is the revision both 1214 recipes now pin. The `.31` MemAvailable
+minima (`5.1945%` / `5.1570%`) and
 KV admission drop (`~80k` to `~70k` pages) remain recorded; see
 [Chunk-16384 promotion (2026-12-25)](#chunk-16384-promotion-2026-12-25).
 
@@ -1796,7 +1799,7 @@ same image, quartet, and serving flags. Operator selected
 `ff36ca70ba088f733c220940948d35fece1ad077`; HF verification shows the signed
 tree's 199 files plus `.gitattributes`, `model.safetensors` 16,717,849 bytes
 with LFS oid `caf8ba7f…`, `weights/tp4/rank-0..3`, and `deployments/`, with a
-different payload than `94496e4…`. Both 1214 recipes now pin `ff36ca70…`, and
+different payload than `94496e4…`. Both 1214 recipes pinned `ff36ca70…`, and
 the published snapshot is pre-staged in the shared HF cache on all four ranks.
 Candidate/base pairs (ABBA):
 
@@ -1842,7 +1845,21 @@ and on `.31-.34` under `runtime-cache/.../step2-dev/flare`. The published
 signed snapshot at `ff36ca70ba088f733c220940948d35fece1ad077` is pre-staged in
 `/mnt/beegfs/huggingface/hub/models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/ff36ca70ba088f733c220940948d35fece1ad077`
 on all four ranks (200 files including `.gitattributes`; model sha256
-`caf8ba7f…`). Both 1214 recipes pin `ff36ca70…`.
+`caf8ba7f…`). That snapshot backed the 2026-12-25 promotion.
+
+**RoCE spin-limit 60000000 publication (2026-12-26).** A re-export of the same
+`sparkarena-longctx` profile with `--roce-spin-limit 60000000` (prepare image
+`littlecedar-flare-prepare:dsv41-weightless-49e0afef-roce-diag`, exported cache
+entry `gb10-tp4-202612260043`) was published as signed HF revision
+`9a52ea6d839b2d5182b70f145ab680cea111c82b` on 2026-12-26. The HF tree has 200
+files including `.gitattributes`; `model.safetensors` is 16,742,425 bytes with
+LFS oid `3f96c2f1…`, and `deployments/gb10-tp4-cluster/rank-0..3/*` differ
+from `ff36ca70…` while `weights/` and the Engram shards are identical. The
+snapshot is pre-staged in
+`/mnt/beegfs/huggingface/hub/models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/9a52ea6d839b2d5182b70f145ab680cea111c82b`,
+and both 1214 recipes now pin `9a52ea6d…`. Export evidence:
+`head:~/benchmarks/dsv41-flare-perf-20261224/step5-roce60-20261225/`
+(`COMMAND.txt`, `dry-run.txt`, `export3.log`).
 
 Exact export invocation:
 
